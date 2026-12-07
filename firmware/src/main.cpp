@@ -16,6 +16,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <Wire.h>
+#include <esp_partition.h>
 #include <esp_sntp.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
@@ -31,6 +32,7 @@
 #include "fdc2214.h"
 #include "heater.h"
 #include "icedetect.h"
+#include "lfsguard.h"
 #include "lm75b.h"
 #include "mcp3426.h"
 #include "resistive_model.h"
@@ -80,6 +82,20 @@ struct Settings {
 
 // ---- on-device data log (own LittleFS partition, untouched by uploadfs) and wall clock
 static fs::LittleFSFS LogFS;
+// A LittleFS image bigger than its partition (left over after the partition table shrank it) makes
+// esp_littlefs assert at mount -> endless reboots. Erase its two superblock blocks instead: the mount
+// then fails cleanly and LittleFS.begin(true) formats the partition. Returns true if it erased.
+static bool dropOversizedFs(const char* label) {
+  const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
+  if (!p) return false;
+  static uint8_t blk[2][4096];
+  if (esp_partition_read(p, 0, blk[0], 4096) != ESP_OK || esp_partition_read(p, 4096, blk[1], 4096) != ESP_OK) return false;
+  const uint32_t have = lfsguard::blockCount(blk[0], blk[1], 4096), fit = p->size / 4096;
+  if (have <= fit) return false;
+  Serial.printf("WARNING: filesystem \"%s\" is from an older, bigger partition layout (%lu > %lu blocks): "
+                "formatting it, its old content is lost\n", label, (unsigned long)have, (unsigned long)fit);
+  return esp_partition_erase_range(p, 0, 2 * 4096) == ESP_OK;
+}
 static size_t fsFreeBytes() {
   const size_t total = LogFS.totalBytes(), used = LogFS.usedBytes();
   return total > used ? total - used : 0;
@@ -228,13 +244,15 @@ static void setNum(JsonObject o, const char* k, double v, int dec) {
 }
 
 // ============================================================================ persistence
+// getFloat() on a key that was never saved logs "nvs_get_blob len fail ... NOT_FOUND" on the device.
+static float prefFloat(const char* key, float def) { return prefs.isKey(key) ? prefs.getFloat(key, def) : def; }
 static void loadSettings() {
   cfg.version = prefs.getUInt("cfgver", 0);
   cfg.windowMs = prefs.getUInt("winms", DEFAULT_WINDOW_S * 1000UL);
   if (cfg.windowMs < MIN_WINDOW_S * 1000UL || cfg.windowMs > MAX_WINDOW_S * 1000UL) cfg.windowMs = DEFAULT_WINDOW_S * 1000UL;
-  cfg.capBase = prefs.getFloat("capbase", NAN);
+  cfg.capBase = prefFloat("capbase", NAN);
   if (!(cfg.capBase > 0)) cfg.capBase = NAN;
-  cfg.resBase = prefs.getFloat("resbase", NAN);
+  cfg.resBase = prefFloat("resbase", NAN);
   cfg.baseTs = prefs.getULong64("basets", 0);
   cfg.relayEnabled = prefs.getUInt("relayen", 0) == 1;
   cfg.logEnabled = prefs.getUInt("log_en", LOG_DEFAULT_ENABLED) == 1;
@@ -245,7 +263,7 @@ static void loadSettings() {
     cfg.logRetentionH = LOG_DEFAULT_RETENTION_H;
   }
   P p;
-  for (int i = 0; i < NPARAMS; i++) paramSet(p, PARAMS[i], prefs.getFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i])));
+  for (int i = 0; i < NPARAMS; i++) paramSet(p, PARAMS[i], prefFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i])));
   det.setParams(p);
   gWindowMs = cfg.windowMs;
 }
@@ -1300,6 +1318,8 @@ void setup() {
   Serial.printf("\n%s fw %s boot #%lu\n", deviceId, FW_VERSION, (unsigned long)bootCount);
   if (!strcmp(UI_PASS, "change-me-now")) Serial.println("WARNING: default UI password, change it in secrets.h");
 
+  dropOversizedFs("spiffs");
+  dropOversizedFs(LOG_PARTITION_LABEL);
   if (!LittleFS.begin(true)) Serial.println("WARNING: web filesystem mount failed, no web page");
   if (!LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL))
     Serial.println("WARNING: log filesystem mount failed (partition \"" LOG_PARTITION_LABEL "\" missing?), no data log");

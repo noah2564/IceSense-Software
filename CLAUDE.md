@@ -18,6 +18,9 @@
   table `firmware/partitions_icesense.csv` (no OTA): log in its own LittleFS partition `logfs` (`LogFS` in main.cpp),
   web pages in `spiffs`. PlatformIO's uploadfs writes the LAST spiffs/fat/littlefs data partition, so `spiffs` must
   stay last in the CSV; then uploadfs keeps the log (the host check simulates this at t=320).
+- Changing a partition's size under an existing LittleFS makes esp_littlefs assert at mount (it can grow,
+  not shrink) -> boot loop. `dropOversizedFs()` + `lib/lfsguard` read the superblock and erase it first, so the
+  partition gets formatted (content lost). Seen on the board after the logfs/spiffs split (1248 > 1184 blocks).
 - Simulator mirrors `/api/log*` and `/api/time` in memory; keep firmware, simulator and `tests/test_simulator.py` in step.
 - Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
   touch the PC clock.
