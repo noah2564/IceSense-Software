@@ -15,8 +15,13 @@
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
-- `firmware/hostcheck/run.sh` currently fails to compile: stubs lack WiFi/WebServer/String members main.cpp uses.
-- `pytest tests`: `test_test_vectors_are_up_to_date_with_the_python_reference` fails (algorithm/testvectors.csv is
-  stale). Both failures were there before 2026-12-07.
+- `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found
+  before `include/secrets.h`) and replays a frost cycle; needs `jsonschema`. When main.cpp uses a new Arduino API,
+  extend the stub, never `#ifdef` main.cpp. Build outputs there are git-ignored.
+- `pytest tests` (needs requirements-dev.txt). `algorithm/testvectors.csv` inputs are rounded to 9 decimals so the
+  file is identical on every platform; regenerate with `python -m algorithm.gen_testvectors` after algorithm changes.
+- No system pytest on this Mac: use a venv (`python3 -m venv`, `pip install -r requirements-dev.txt`).
+- Connected board (2026-12-07): ESP32-S3 rev v0.2, embedded 8 MB PSRAM, 8 MB quad flash = N8R8, on the UART port
+  `/dev/cu.usbserial-*`.
 - Reference docs: TI TIDA-01465 (TIDUD79) and SNOA973 describe the same capacitive frost method (FDC2214, mesh
   electrode, grounded evaporator as the second plate).

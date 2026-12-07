@@ -64,7 +64,14 @@ for path in ("/generate_204", "/hotspot-detect.html", "/connecttest.txt"):
 redirect = find(0, "GET", "/redirect", "noauth")
 check(redirect[4] == "302" and "Location: http://www.msftconnecttest.com/" in redirect[5],
       "/redirect sends unauthenticated clients to the Microsoft connectivity test URL")
-check(find(7, "GET", "/")[4] == "200" and "gz" in find(7, "GET", "/")[5], "page served")
+root = find(0, "GET", "/", "noauth")
+check(root[4] == "302" and "Location: /login" in root[5], "/ without a session redirects to /login")
+logins = [r for r in rows if r[1] == "POST" and r[2] == "/login"]
+check(len(logins) == 2 and logins[0][4] == "303" and "Location: /login?e=wrong" in logins[0][5],
+      "wrong password is refused")
+check(len(logins) == 2 and logins[1][4] == "303" and "Set-Cookie: ice_sess=" in logins[1][5]
+      and "HttpOnly" in logins[1][5], "correct password sets an HttpOnly session cookie")
+check(find(7, "GET", "/")[4] == "200" and "gz" in find(7, "GET", "/")[5], "page served with the session cookie")
 check(find(8, "POST", "/api/params")[4] == "200", "valid parameter change accepted")
 bad = [r for r in rows if r[2] == "/api/params" and r[4] == "400"]
 check(len(bad) == 3, "invalid parameter changes rejected (wrong type, unknown name, hysteresis violated)")

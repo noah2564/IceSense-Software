@@ -17,9 +17,16 @@ TwoWire Wire(false), Wire1(true);
 struct Row { double temp, cap, log10r; };
 static std::vector<Row> trace;
 static FILE* httpLog;
+static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
 
 static void http(const char* method, const char* path, const char* body = "", bool auth = true) {
-  web.request(method, path, body, auth);
+  web.request(method, path, body, auth, auth ? sessionCookie : std::string());
+  size_t c = web.headers.find("Set-Cookie: ice_sess=");
+  if (c != std::string::npos) {
+    size_t start = c + 12, end = web.headers.find(';', start);
+    sessionCookie = web.headers.substr(start, end - start);
+    if (sessionCookie == "ice_sess=") sessionCookie.clear();
+  }
   std::string o = web.headers + web.out;
   for (auto& c : o) if (c == '\n' || c == '\t') c = ' ';
   fprintf(httpLog, "%u\t%s\t%s\t%s\t%d\t%s\n", g_millis / 1000, method, path, auth ? "auth" : "noauth", web.code, o.c_str());
@@ -49,6 +56,11 @@ int main() {
   http("GET", "/hotspot-detect.html", "", false);
   http("GET", "/connecttest.txt", "", false);
   http("GET", "/redirect", "", false);
+  http("GET", "/", "", false);                                                      // no session -> login page
+  std::string wrong = std::string("user=") + UI_USER + "&pass=wrong-password";
+  http("POST", "/login", wrong.c_str(), false);
+  std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
+  http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
   uint32_t nextSensor = 0; bool did[24] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };

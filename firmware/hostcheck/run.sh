@@ -2,7 +2,7 @@
 # Compiles the REAL firmware/src/main.cpp on your PC against fake hardware (no ESP32, no PlatformIO),
 # replays one synthetic frost/defrost cycle, issues HTTP requests and MQTT commands, then checks the
 # outcome and validates every MQTT message against the JSON schema.
-# Needs: g++ (C++17), git, python3 with `pip install jsonschema`.
+# Needs: g++ (C++17), git, python3 with `pip install jsonschema`. Uses stubs/secrets.h, not include/secrets.h.
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -d .deps/ArduinoJson ] || git clone -q --depth 1 --branch v7.2.0 https://github.com/bblanchon/ArduinoJson.git .deps/ArduinoJson

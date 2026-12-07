@@ -23,6 +23,18 @@ class String {
   String() {}
   String(const char* c) : s(c ? c : "") {}
   String(const std::string& x) : s(x) {}
+  explicit String(int v) : s(std::to_string(v)) {}
+  explicit String(unsigned v) : s(std::to_string(v)) {}
+  explicit String(long v) : s(std::to_string(v)) {}
+  explicit String(unsigned long v) : s(std::to_string(v)) {}
+  explicit String(unsigned long long v) : s(std::to_string(v)) {}
+  int indexOf(const char* p) const { size_t i = s.find(p); return i == std::string::npos ? -1 : (int)i; }
+  String substring(unsigned from, unsigned to) const {
+    if (from > s.size()) return String();
+    if (to > s.size()) to = (unsigned)s.size();
+    return to > from ? String(s.substr(from, to - from)) : String();
+  }
+  String substring(unsigned from) const { return substring(from, (unsigned)s.size()); }
   size_t length() const { return s.size(); }
   const char* c_str() const { return s.c_str(); }
   bool startsWith(const char* p) const { return s.rfind(p, 0) == 0; }

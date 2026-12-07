@@ -6,3 +6,4 @@ out.tsv
 err.log
 err0.log
 trace.csv
+http.tsv

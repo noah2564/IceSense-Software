@@ -34,9 +34,11 @@ def section(lines: list[str], title: str, overrides: dict, inputs: list[tuple]) 
 
 
 def cycle(seed: int, cycle_s: float, step_s: float) -> list[tuple]:
+    # Inputs are rounded to 9 decimals: math.sin/exp differ in the last bit between platforms and libm
+    # versions, and unrounded inputs made the file depend on the machine that generated it.
     rng = random.Random(seed)
     n = int(cycle_s / step_s)
-    return [(v["cap_delta_pct"], v["log10_ohm"], v["temp_c"])
+    return [(round(v["cap_delta_pct"], 9), round(v["log10_ohm"], 9), round(v["temp_c"], 9))
             for v in (scenario.at(i * step_s, cycle_s, rng) for i in range(n))]
 
 

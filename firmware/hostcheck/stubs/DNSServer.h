@@ -1,11 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
-
-struct IPAddress {
-  uint8_t bytes[4];
-  IPAddress(uint8_t a, uint8_t b, uint8_t c, uint8_t d) : bytes{a, b, c, d} {}
-};
+#include "IPAddress.h"
 
 struct DNSServer {
   bool started = false;
