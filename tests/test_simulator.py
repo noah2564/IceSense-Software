@@ -140,3 +140,35 @@ def test_state_file_persists_settings(tmp_path):
     d1.set_params({"ice_pct": 33})
     d2 = VirtualDevice(state_file=f)
     assert d2.relay_enabled and d2.params.ice_pct == 33 and d2.boot_count == d1.boot_count + 1
+
+
+def test_data_log_records_boot_periodic_and_changes(dev):
+    dev.set_log({"interval_s": 10})
+    run_windows(dev, 300)
+    rows = list(dev.log)
+    assert rows[0]["trigger"] == "boot"
+    periodic = [r["uptime_s"] for r in rows if r["trigger"] == "periodic"]
+    assert all(10 <= b - a <= 12 for a, b in zip(periodic, periodic[1:]))
+    assert {"frost", "ice", "melting"} <= {r["state_name"] for r in rows if r["trigger"] == "change"}
+
+
+def test_data_log_api(dev, api):
+    assert call(api + "/api/log", {"interval_s": 1})[0] == 400
+    assert call(api + "/api/log", {"retention_h": 0.5})[0] == 400
+    assert call(api + "/api/log", {"enabled": "yes"})[0] == 400
+    code, body = call(api + "/api/log", {"interval_s": 2, "retention_h": 1})
+    assert code == 200 and json.loads(body)["log"]["interval_s"] == 2
+    run_windows(dev, 2000)                                   # 4000 s > 1 h retention
+    assert len(dev.log) == 1800
+    code, body = call(api + "/api/log.csv")
+    lines = body.decode().strip().split("\n")
+    assert lines[0].startswith("boot,uptime_s,time_utc,trigger") and len(lines) == 1801
+    s = json.loads(call(api + "/api/log/clear", {})[1])
+    assert s["log"]["records"] == 0
+
+
+def test_browser_time(dev, api):
+    assert json.loads(call(api + "/api/state")[1])["clock"]["source"] == "none"
+    assert call(api + "/api/time", {"epoch_ms": 12})[0] == 400
+    s = json.loads(call(api + "/api/time", {"epoch_ms": 1800000000000})[1])
+    assert s["clock"]["source"] == "manual" and s["clock"]["utc"].startswith("2027-01-15")

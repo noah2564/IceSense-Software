@@ -14,6 +14,10 @@
   `algorithm/testvectors.csv` (generated from Python) is replayed through the C++ port by `tests/test_cpp_equivalence.py`.
 * **One schema.** `schema/ice-sensing.schema.jsonc` (commented source) -> `.json` via `build_schema.py`. MQTT messages carry `ice_assessment`.
 * **Same UI everywhere.** `firmware/web/index.html` is served by the ESP32 and by `python -m simulator.device`, same HTTP API.
+* **Data log:** `lib/datalog` appends CSV records to segment files in LittleFS `/log` (closed segments carry their
+  line count in the file name, so boot only counts lines of the open segment). Retention = `retention_h * 3600 /
+  interval_s` records; whole oldest segments are deleted, and also whenever free flash drops below 64 kB.
+  **Decision:** retention by record count, not timestamps, because the device often has no wall clock.
 * **Decision:** the page polls `/api/state` every second instead of WebSocket/SSE (simpler, robust on the ESP32 WebServer). Revisit if latency matters.
 
 ## Main board and sensors
@@ -71,7 +75,10 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 
 ## HTTP API
 `GET /` page, `GET /api/state`, `GET /api/history.csv`, `POST /api/baseline`, `POST /api/params` (partial JSON), `POST /api/params/defaults`,
-`POST /api/relay {"enabled":bool}`. HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
+`POST /api/relay {"enabled":bool}`, `GET /api/log.csv` (on-device data log), `POST /api/log` (`enabled`, `interval_s`,
+`retention_h`, partial), `POST /api/log/clear`, `POST /api/time {"epoch_ms"}` (sets the clock from the browser
+unless NTP has synced; MQTT then reports `ts_source: "manual"`). `/api/state` includes `log` and `clock`.
+Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 
 ## MQTT commands (optional)
 `set_config` (`config.algorithm.parameters`, `config.reporting.telemetry_interval_s` = window length 1-60 s), `capture_baseline`,

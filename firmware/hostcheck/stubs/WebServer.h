@@ -47,7 +47,7 @@ struct WebServer {
   void sendContent(const String& b) { out += b.s; }
   void sendContent(const char* b) { out += b; }
   void sendContent(const char* b, size_t n) { out.append(b, n); }
-  void streamFile(File& f, const char* t) { code = 200; ctype = t; out += f.content.empty() ? "<gz-page>" : f.content; }
+  void streamFile(File& f, const char* t) { code = 200; ctype = t; out += f.stubReadAll(); }
   // harness side: path may carry a ?query
   void request(const char* method, const char* path, const char* body, bool auth, const std::string& cookie = "") {
     code = 0; out.clear(); headers.clear(); ctype.clear(); body_ = body; authOk_ = auth; cookie_ = cookie;

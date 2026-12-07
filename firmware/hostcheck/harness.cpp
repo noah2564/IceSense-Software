@@ -10,6 +10,8 @@
 
 SerialStub Serial; EspStub ESP; WiFiStub WiFi; MDNSStub MDNS; LittleFSStub LittleFS;
 uint32_t g_millis = 0;
+int64_t g_set_time_ms = -1;
+sntp_sync_time_cb_t g_sntp_cb = nullptr;
 double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
 bool g_fdc_high_address = false, g_broker_up = false;
 TwoWire Wire(false), Wire1(true);
@@ -45,6 +47,8 @@ int main() {
   httpLog = fopen("http.tsv", "w");
   g_broker_up = true;
   prefs.putFloat("capbase", 0);  // simulate the persisted "no baseline" sentinel
+  LittleFS.files["/index.html.gz"] = "<gz-page>";   // what `pio run -t uploadfs` puts on the device
+  LittleFS.files["/login.html.gz"] = "<gz-login>";
   setup();
   if (!dnsServer.started || dnsServer.port != 53 || dnsServer.domain != "*" ||
       dnsServer.address.bytes[0] != 192 || dnsServer.address.bytes[1] != 168 ||
@@ -68,6 +72,18 @@ int main() {
     feed(g_millis / 1000.0);
     if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
     if (at(1, 0))  http("POST", "/api/baseline");                                  // too early: not enough samples
+    if (at(2, 18)) http("POST", "/api/log", R"({"interval_s":10,"retention_h":1})");
+    if (at(3, 19)) { http("POST", "/api/log", R"({"interval_s":1})"); http("POST", "/api/log", R"({"enabled":"yes"})");
+                     http("POST", "/api/log", R"({"retention_h":0.5})"); }
+    if (at(4, 20)) { http("POST", "/api/time", R"({"epoch_ms":12})"); http("POST", "/api/time", R"({"epoch_ms":1800000000000})"); }
+    if (at(13, 21)) {                                                               // NTP syncs: browser time no longer applied
+      if (g_sntp_cb) g_sntp_cb(nullptr);
+      g_set_time_ms = -1;
+      http("POST", "/api/time", R"({"epoch_ms":1800000000000})");
+      if (g_set_time_ms != -1) { fprintf(stderr, "browser time overrode NTP time\n"); return 1; }
+    }
+    if (at(631, 22)) http("GET", "/api/log.csv");
+    if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }
     if (at(5, 1))  http("POST", "/api/baseline");
     if (at(6, 2))  http("GET", "/api/state", "", false);                           // no credentials -> 401
     if (at(7, 3))  http("GET", "/");

@@ -17,6 +17,17 @@ cd firmware && cp include/secrets.h.example include/secrets.h   # set UI passwor
 pio run -t upload && pio run -t uploadfs                         # firmware, then web page
 ```
 Join WiFi `icesense-xxxx` (password in `secrets.h`), open http://192.168.4.1/ (user `service`). Clean and dry sensor -> "Capture baseline".
+Use the DevKit's **UART** USB port. The firmware uses its own partition table (`partitions_icesense.csv`: one 3 MB app
+slot, ~4.9 MB LittleFS), so after switching to it run both commands once.
+
+### Data log on the device
+The device logs to its flash (LittleFS) and keeps the log across power cycles: one CSV record per interval plus one
+at every state or defrost change; the first record after power-up is marked `boot`. Interval (2-3600 s, default
+60 s), retention (1-8784 h, default 7 days) and on/off are set on the web page ("Data log on the device") and stored
+in NVS. At 60 s the ~4.9 MB filesystem holds about 5 weeks. Retention counts logged time: without a battery-backed
+clock, power-off time is not counted. Wall-clock time comes from NTP when the device is on a WiFi network, otherwise
+from the technician's browser when the page is opened; records without a set clock have an empty `time_utc` but
+always carry `boot` and `uptime_s`. **`pio run -t uploadfs` erases the log: download it first.**
 
 ## Main board
 Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in

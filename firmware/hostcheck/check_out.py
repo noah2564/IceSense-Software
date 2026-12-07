@@ -85,5 +85,34 @@ s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
 csv = find(630, "GET", "/api/history.csv")[5]
 check(csv.startswith("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts"), "history CSV has the agreed columns")
+# ---- on-device data log and wall clock
+def posts(path, t): return [r for r in rows if r[1] == "POST" and r[2] == path and int(r[0]) == t]
+cfg = posts("/api/log", 2)
+check(cfg and cfg[0][4] == "200" and json.loads(cfg[0][5])["log"]["interval_s"] == 10, "log interval set to 10 s")
+check([r[4] for r in posts("/api/log", 3)] == ["400", "400", "400"],
+      "invalid log settings rejected (interval below 2 s, non-boolean enabled, fractional retention)")
+tm = posts("/api/time", 4)
+check([r[4] for r in tm] == ["400", "200"] and json.loads(tm[1][5])["clock"]["source"] == "manual",
+      "browser time accepted only when plausible, clock source 'manual'")
+check(json.loads(posts("/api/time", 13)[0][5])["clock"]["source"] == "ntp", "NTP sync takes precedence over browser time")
+log_resp = find(631, "GET", "/api/log.csv")[5]
+check('Content-Disposition: attachment; filename="' in log_resp, "data log downloads as a file")
+log_rows = log_resp[log_resp.index("boot,uptime_s"):].split(" ")
+header = log_rows[0].split(",")
+recs = [dict(zip(header, l.split(","))) for l in log_rows[1:] if l]
+check(header == ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
+                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c"], "data log CSV has the agreed columns")
+check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
+periodic = [float(r["uptime_s"]) for r in recs if r["trigger"] == "periodic"]
+gaps = [b - a for a, b in zip(periodic, periodic[1:])]
+check(len(periodic) > 50 and all(10 <= g <= 12.1 for g in gaps), f"periodic log records every 10 s ({len(periodic)} records)")
+changes = [r for r in recs if r["trigger"] == "change"]
+check(len(changes) >= 6 and {"frost", "ice", "melting"} <= {r["state_name"] for r in changes},
+      f"every state/defrost change logged ({len(changes)} change records)")
+check(all(r["time_utc"].endswith("Z") for r in recs), "records carry UTC time once the clock is set")
+check(any(r["defrost_request"] == "1" for r in recs), "defrost request visible in the log")
+cleared = [r for r in rows if r[2] == "/api/log/clear"]
+check(cleared and json.loads(cleared[0][5])["log"]["records"] == 0 and
+      find(634, "GET", "/api/log.csv")[5].strip().endswith(" " + ",".join(header)), "clearing the log leaves only the header")
 print("biggest MQTT message bytes:", max(len(json.dumps(m, separators=(',', ':'))) for _, m, _ in msgs))
 sys.exit(1 if fails else 0)

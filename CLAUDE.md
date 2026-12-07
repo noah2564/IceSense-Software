@@ -13,6 +13,13 @@
   `config.h` (candidate 0x2002 / RCOUNT 0x30D4) once the tank frequency is measured. Register values are left unchanged
   on purpose.
 
+## Data log (feat/device-logging)
+- `lib/datalog` + `logWindow()` in main.cpp; settings in NVS keys `log_en`, `log_int`, `log_ret_h`. Custom partition
+  table `firmware/partitions_icesense.csv` (no OTA, ~4.9 MB LittleFS). `uploadfs` erases the log.
+- Simulator mirrors `/api/log*` and `/api/time` in memory; keep firmware, simulator and `tests/test_simulator.py` in step.
+- Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
+  touch the PC clock.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

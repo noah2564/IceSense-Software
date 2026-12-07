@@ -30,7 +30,8 @@ button:disabled{opacity:.5;cursor:default}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .params{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
 .params label{display:flex;flex-direction:column;font-size:12px;color:var(--mut)}
-.params input{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px;font-size:14px}
+.params input,.params select{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px;font-size:14px}
+.warn{color:var(--warn)}
 .note{font-size:13px;color:var(--mut);margin-top:6px}
 #msg{min-height:1.4em;font-size:13px}.err{color:var(--bad)}
 details summary{cursor:pointer;font-weight:600}
@@ -56,13 +57,31 @@ details summary{cursor:pointer;font-weight:600}
     <div class="row"><span>Baseline</span><b id="base">&ndash;</b></div>
     <div class="row"><span>Relay output</span><b id="relay">&ndash;</b></div>
     <div class="row"><span>Uptime</span><b id="up">&ndash;</b></div>
+    <div class="row"><span>Device clock (UTC)</span><b id="clk">&ndash;</b></div>
   </section>
 </div>
 
 <section class="card">
   <div class="mut">Last <span id="span">&ndash;</span></div>
   <canvas id="c1"></canvas><canvas id="c2"></canvas><canvas id="c3"></canvas>
-  <div class="btns"><a href="/api/history.csv" download="ice-sense-history.csv"><button>Download CSV</button></a></div>
+  <div class="btns"><a href="/api/history.csv" download="ice-sense-history.csv"><button>Download chart data (CSV)</button></a></div>
+</section>
+
+<section class="card">
+  <b>Data log on the device</b>
+  <div class="mut" id="logInfo" style="margin-top:4px">&ndash;</div>
+  <div class="note">Saved in the device's flash memory and kept when the power is switched off. One record per interval, plus one at every state or defrost change; the first record after power-up is marked <i>boot</i>. Power-off time does not count towards the retention. Without a network the device clock is set from this browser.</div>
+  <div class="params" style="margin-top:10px">
+    <label>Logging<select id="logEn"><option value="1">on</option><option value="0">off</option></select></label>
+    <label>Interval (seconds, 2&ndash;3600)<input type="number" id="logInt" min="2" max="3600" step="1"></label>
+    <label>Keep (hours, 1&ndash;8784)<input type="number" id="logRet" min="1" max="8784" step="1"></label>
+  </div>
+  <div class="btns">
+    <button class="primary" id="bLogSave">Save logging settings</button>
+    <a href="/api/log.csv" download><button>Download data log (CSV)</button></a>
+    <button id="bLogClear">Clear data log</button>
+  </div>
+  <div class="note" id="logMsg"></div>
 </section>
 
 <section class="card">
@@ -87,7 +106,7 @@ details summary{cursor:pointer;font-weight:600}
 <script>
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null?"–":Number(v).toFixed(d);
-let cur=null, paramsBuilt=false;
+let cur=null, paramsBuilt=false, logBuilt=false, timeSent=false;
 
 function loggedOut(r){if(r.status===401)location.replace("/login");}  // session expired or device rebooted
 function say(t,bad){const m=$("msg");m.textContent=t;m.className=bad?"err":"";}
@@ -114,7 +133,20 @@ function render(s){
   $("relay").textContent=s.relay.enabled?(s.relay.on?"enabled, ON":"enabled, off"):"disabled";
   $("bRelay").textContent="Relay: "+(s.relay.enabled?"disable":"enable");
   $("up").textContent=hms(s.uptime_s);
+  if(s.clock){$("clk").textContent=s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set";
+    if(s.clock.source==="none"&&!timeSent){timeSent=true;api("/api/time",{epoch_ms:Date.now()}).catch(()=>{timeSent=false;});}}
+  if(s.log)renderLog(s.log);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
+}
+function renderLog(l){
+  const kb=l.bytes/1024, size=kb>=1024?(kb/1024).toFixed(1)+" MB":kb.toFixed(0)+" kB";
+  let t=!l.ready?"data log not available (flash filesystem failed)":
+    (l.enabled?"on":"off")+" · "+l.records+" records ("+size+") · every "+l.interval_s+" s · keeping "+l.retention_h+" h · flash holds about "+Math.round(l.capacity_h)+" h";
+  const short=l.ready&&l.capacity_h<l.retention_h;
+  if(short)t+=" · flash is too small for the retention at this interval: older data is deleted sooner";
+  if(l.write_errors)t+=" · "+l.write_errors+" write errors";
+  const i=$("logInfo");i.textContent=t;i.className=(short||l.write_errors||!l.ready)?"warn":"mut";
+  if(!logBuilt){$("logEn").value=l.enabled?"1":"0";$("logInt").value=l.interval_s;$("logRet").value=l.retention_h;logBuilt=true;}
 }
 function buildParams(p){
   const box=$("params");box.innerHTML="";
@@ -185,6 +217,16 @@ $("bSave").onclick=async()=>{
   const body={};for(const k of Object.keys(cur.params))body[k]=parseFloat($("p_"+k).value);
   try{const r=await api("/api/params",body);buildParams(r.params);say("Parameters saved.");}
   catch(e){say("Rejected: "+e.message,true);}
+};
+$("bLogSave").onclick=async()=>{
+  const body={enabled:$("logEn").value==="1",interval_s:parseInt($("logInt").value,10),retention_h:parseInt($("logRet").value,10)};
+  try{const r=await api("/api/log",body);logBuilt=false;render(r);$("logMsg").textContent="Logging settings saved.";$("logMsg").className="note";}
+  catch(e){$("logMsg").textContent="Rejected: "+e.message;$("logMsg").className="note err";}
+};
+$("bLogClear").onclick=async()=>{
+  if(!confirm("Delete the whole data log on the device? Download it first if you still need it."))return;
+  try{render(await api("/api/log/clear",{}));$("logMsg").textContent="Data log cleared.";$("logMsg").className="note";}
+  catch(e){$("logMsg").textContent="Failed: "+e.message;$("logMsg").className="note err";}
 };
 $("bDef").onclick=async()=>{
   if(!confirm("Restore default parameters?"))return;

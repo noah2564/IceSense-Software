@@ -15,6 +15,12 @@ HTTP API (identical on the firmware):
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
     POST /api/relay {"enabled"} enable / disable the defrost-request relay output
+    GET  /api/log.csv           on-device data log (firmware: LittleFS, survives power cycles)
+    POST /api/log               {"enabled", "interval_s", "retention_h"} (partial)
+    POST /api/log/clear         delete the data log
+    POST /api/time {"epoch_ms"} set the wall clock from the browser (ignored once NTP has synced)
+
+The simulator keeps the data log in memory and counts uptime in simulated seconds.
 """
 from __future__ import annotations
 
@@ -38,6 +44,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_INDEX = os.path.join(ROOT, "firmware", "web", "index.html")
 CLEAN_COUNTS = 60000.0          # raw touch counts of the clean sensor (illustrative)
 HISTORY_LEN = 900
+LOG_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
+               "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c"]
+LOG_LIMITS = {"interval_s": (2, 3600), "retention_h": (1, 24 * 366)}   # firmware: DataLog::kMin*/kMax*
+LOG_FS_BYTES = 0x4E0000 - 64 * 1024                                    # firmware LittleFS minus reserve
+LOG_BYTES_PER_RECORD = 90
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request",
                "cap_delta_pct", "res_log10", "temp_c", "cap_counts"]
 
@@ -61,6 +72,12 @@ class VirtualDevice:
         self.relay_enabled = False
         self.history = collections.deque(maxlen=HISTORY_LEN)
         self.last = None
+        self.log_enabled, self.log_interval_s, self.log_retention_h = True, 60, 168
+        self.log = collections.deque()
+        self._log_boot_pending = True
+        self._log_last_periodic = None
+        self.clock_source = "none"             # "manual" (browser) or "ntp"
+        self.clock_offset_s = 0.0
         self.listeners = []                    # called with every new window dict (MQTT bridge, tests)
         self._load_state()
         if auto_baseline and self.baseline_counts is None:
@@ -77,13 +94,50 @@ class VirtualDevice:
         self.params = Params(**{k: v for k, v in d.get("params", {}).items() if k in asdict(Params())})
         self.det.p = self.params
         self.boot_count = int(d.get("boot_count", 0)) + 1
+        lg = d.get("log", {})
+        self.log_enabled = bool(lg.get("enabled", True))
+        self.log_interval_s = int(lg.get("interval_s", 60))
+        self.log_retention_h = int(lg.get("retention_h", 168))
 
     def _save_state(self):
         if not self.state_file:
             return
         with open(self.state_file, "w", encoding="utf-8") as fh:
             json.dump({"baseline_counts": self.baseline_counts, "relay_enabled": self.relay_enabled,
-                       "params": asdict(self.params), "boot_count": self.boot_count}, fh)
+                       "params": asdict(self.params), "boot_count": self.boot_count,
+                       "log": {"enabled": self.log_enabled, "interval_s": self.log_interval_s,
+                               "retention_h": self.log_retention_h}}, fh)
+
+    # ---- data log (same records and triggers as firmware logWindow()) ----
+    def _utc(self) -> str:
+        if self.clock_source == "none":
+            return ""
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + self.clock_offset_s))
+
+    def _log_max_records(self) -> int:
+        return max(1, self.log_retention_h * 3600 // self.log_interval_s)
+
+    def _log_window(self, w: dict, changed: bool) -> None:
+        if not self.log_enabled:
+            return
+        if self._log_boot_pending:
+            trigger = "boot"
+        elif changed:
+            trigger = "change"
+        elif self._log_last_periodic is None or w["uptime_s"] - self._log_last_periodic >= self.log_interval_s:
+            trigger = "periodic"
+        else:
+            return
+        self.log.append({"boot": self.boot_count, "uptime_s": w["uptime_s"], "time_utc": self._utc(),
+                         "trigger": trigger, "state": w["state"], "state_name": w["state_name"],
+                         "thickness_mm": w["thickness_mm"], "defrost_request": w["defrost_request"],
+                         "heater_on": False, "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
+                         "res_log10": w["res_log10"], "temp_c": w["temp_c"]})
+        while len(self.log) > self._log_max_records():
+            self.log.popleft()
+        if trigger != "change":
+            self._log_last_periodic = w["uptime_s"]
+        self._log_boot_pending = False
 
     # ---- one measurement window ----
     def tick(self) -> dict:
@@ -102,8 +156,12 @@ class VirtualDevice:
                  "cap_delta_pct": None if math.isnan(cap_pct) else round(cap_pct, 3),
                  "res_log10": round(v["log10_ohm"], 4), "temp_c": round(v["temp_c"], 3),
                  "cap_counts": round(counts, 1)}
+            prev = self.last
+            changed = prev is not None and (prev["state"] != w["state"] or
+                                            prev["defrost_request"] != w["defrost_request"])
             self.history.append(w)
             self.last = w
+            self._log_window(w, changed)
             self.t += self.window_s
             self.seq += 1
         for fn in list(self.listeners):
@@ -130,7 +188,64 @@ class VirtualDevice:
                 "relay": {"enabled": self.relay_enabled, "on": bool(w["relay_on"])},
                 "params": asdict(self.params),
                 "net": {"sta_connected": False, "mqtt_connected": False},
+                "clock": {"set": self.clock_source != "none", "source": self.clock_source,
+                          "utc": self._utc() or None},
+                "log": self.log_status(),
             }
+
+    def log_status(self) -> dict:
+        n = len(self.log)
+        used = n * LOG_BYTES_PER_RECORD
+        cap_records = n + max(0, LOG_FS_BYTES - used) // LOG_BYTES_PER_RECORD
+        return {"ready": True, "enabled": self.log_enabled, "interval_s": self.log_interval_s,
+                "retention_h": self.log_retention_h, "records": n, "bytes": used,
+                "segments": (n + 511) // 512, "write_errors": 0,
+                "capacity_h": round(cap_records * self.log_interval_s / 3600, 1),
+                "fs_total_bytes": 0x4E0000, "fs_used_bytes": used + 24000}
+
+    def log_csv(self) -> str:
+        with self.lock:
+            rows = list(self.log)
+        lines = [",".join(LOG_COLUMNS)]
+        for r in rows:
+            lines.append(",".join(
+                "" if r[c] is None else ("1" if r[c] is True else "0" if r[c] is False else str(r[c]))
+                for c in LOG_COLUMNS))
+        return "\n".join(lines) + "\n"
+
+    def set_log(self, d: dict) -> dict:
+        enabled = d.get("enabled", self.log_enabled)
+        if not isinstance(enabled, bool):
+            raise ValueError("'enabled' must be true or false")
+        vals = {}
+        for k, (lo, hi) in LOG_LIMITS.items():
+            v = d.get(k, getattr(self, "log_" + k))
+            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                raise ValueError(f"{k} must be a whole number {lo}..{hi}")
+            vals[k] = v
+        with self.lock:
+            self.log_enabled = enabled
+            self.log_interval_s, self.log_retention_h = vals["interval_s"], vals["retention_h"]
+            while len(self.log) > self._log_max_records():
+                self.log.popleft()
+            self._save_state()
+        return self.state_json()
+
+    def clear_log(self) -> dict:
+        with self.lock:
+            self.log.clear()
+            self._log_last_periodic = None
+        return self.state_json()
+
+    def set_time(self, d: dict) -> dict:
+        ms = d.get("epoch_ms")
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not 1.7e12 <= ms <= 4.1e12:
+            raise ValueError("'epoch_ms' must be the current time in ms since 1970")
+        with self.lock:
+            if self.clock_source != "ntp":
+                self.clock_offset_s = ms / 1000.0 - time.time()
+                self.clock_source = "manual"
+        return self.state_json()
 
     def history_csv(self) -> str:
         with self.lock:
@@ -236,6 +351,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._json(dev.state_json())
             elif self.path == "/api/history.csv":
                 self._send(200, dev.history_csv().encode(), "text/csv")
+            elif self.path == "/api/log.csv":
+                self._send(200, dev.log_csv().encode(), "text/csv")
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -254,6 +371,12 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     if not isinstance(body.get("enabled"), bool):
                         raise ValueError("'enabled' must be true or false")
                     self._json(dev.set_relay(body["enabled"]))
+                elif self.path == "/api/log":
+                    self._json(dev.set_log(body))
+                elif self.path == "/api/log/clear":
+                    self._json(dev.clear_log())
+                elif self.path == "/api/time":
+                    self._json(dev.set_time(body))
                 else:
                     self._send(404, b"not found", "text/plain")
             except (ValueError, json.JSONDecodeError) as e:

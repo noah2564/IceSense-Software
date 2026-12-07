@@ -16,6 +16,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <Wire.h>
+#include <esp_sntp.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -26,6 +27,7 @@
 #include <deque>
 
 #include "config.h"
+#include "datalog.h"
 #include "fdc2214.h"
 #include "heater.h"
 #include "icedetect.h"
@@ -71,7 +73,20 @@ struct Settings {
   float resBase = NAN;      // mean front/back MCP3426 differential voltage at baseline (informational)
   uint64_t baseTs = 0;
   bool relayEnabled = false;   // default OFF: the relay never switches until a technician enables it
+  bool logEnabled = LOG_DEFAULT_ENABLED != 0;
+  uint32_t logIntervalS = LOG_DEFAULT_INTERVAL_S;
+  uint32_t logRetentionH = LOG_DEFAULT_RETENTION_H;
 } cfg;
+
+// ---- on-device data log (LittleFS) and wall clock
+static size_t fsFreeBytes() {
+  const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+  return total > used ? total - used : 0;
+}
+static DataLog dataLog(LittleFS, LOG_DIR, LOG_FS_RESERVE_BYTES, fsFreeBytes);
+static bool logReady = false, logBootPending = true;
+enum class ClockSource : uint8_t { None, Manual, Ntp };   // Manual = set from the technician's browser
+static volatile ClockSource clockSource = ClockSource::None;
 
 static icedetect::Detector det;
 static volatile uint32_t gWindowMs = DEFAULT_WINDOW_S * 1000UL;   // read by the sensor task
@@ -162,6 +177,18 @@ static uint32_t rebootAt = 0, nextStatusMs = 0;
 // ============================================================================ helpers
 static double rnd(double x, int decimals) { double f = pow(10.0, decimals); return round(x * f) / f; }
 static bool timeSynced() { return time(nullptr) > 1700000000; }
+static const char* clockSourceName() {
+  if (!timeSynced()) return "none";
+  return clockSource == ClockSource::Manual ? "manual" : "ntp";
+}
+static void utcIso(char* out, size_t n) {   // "" while the clock is not set
+  out[0] = 0;
+  if (!timeSynced()) return;
+  time_t t = time(nullptr);
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  strftime(out, n, "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
 static uint64_t epochMs() { struct timeval tv; gettimeofday(&tv, nullptr); return (uint64_t)tv.tv_sec * 1000ULL + tv.tv_usec / 1000; }
 static uint64_t stampMs() { return timeSynced() ? epochMs() : (uint64_t)millis(); }
 [[maybe_unused]] static String topicFor(const char* suffix) { return String("ice/v1/") + deviceId + "/" + suffix; }
@@ -202,6 +229,13 @@ static void loadSettings() {
   cfg.resBase = prefs.getFloat("resbase", NAN);
   cfg.baseTs = prefs.getULong64("basets", 0);
   cfg.relayEnabled = prefs.getUInt("relayen", 0) == 1;
+  cfg.logEnabled = prefs.getUInt("log_en", LOG_DEFAULT_ENABLED) == 1;
+  cfg.logIntervalS = prefs.getUInt("log_int", LOG_DEFAULT_INTERVAL_S);
+  cfg.logRetentionH = prefs.getUInt("log_ret_h", LOG_DEFAULT_RETENTION_H);
+  if (!DataLog::validConfig({cfg.logEnabled, cfg.logIntervalS, cfg.logRetentionH})) {
+    cfg.logIntervalS = LOG_DEFAULT_INTERVAL_S;
+    cfg.logRetentionH = LOG_DEFAULT_RETENTION_H;
+  }
   P p;
   for (int i = 0; i < NPARAMS; i++) paramSet(p, PARAMS[i], prefs.getFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i])));
   det.setParams(p);
@@ -211,6 +245,9 @@ static void saveSettings() {
   prefs.putUInt("cfgver", cfg.version);
   prefs.putUInt("winms", cfg.windowMs);
   prefs.putUInt("relayen", cfg.relayEnabled ? 1 : 0);
+  prefs.putUInt("log_en", cfg.logEnabled ? 1 : 0);
+  prefs.putUInt("log_int", cfg.logIntervalS);
+  prefs.putUInt("log_ret_h", cfg.logRetentionH);
   prefs.putFloat("capbase", isnan(cfg.capBase) ? 0.0f : cfg.capBase);   // 0 = not captured
   prefs.putFloat("resbase", isnan(cfg.resBase) ? 0.0f : cfg.resBase);
   prefs.putULong64("basets", cfg.baseTs);
@@ -396,6 +433,32 @@ static void heaterTick(uint32_t now) {
   digitalWrite(PIN_HEATER, on ? HEATER_ACTIVE_LEVEL : !HEATER_ACTIVE_LEVEL);
 }
 
+static DataLog::Config logConfig() { return {cfg.logEnabled, cfg.logIntervalS, cfg.logRetentionH}; }
+
+// One CSV record per due interval, plus one on every state or defrost-request change. The first record
+// after power-up is marked "boot", so power cycles are visible in the log.
+static void logWindow(bool changed) {
+  if (!logReady || !cfg.logEnabled) return;
+  const uint32_t now = millis();
+  const char* trigger;
+  if (logBootPending) trigger = "boot";
+  else if (changed) trigger = "change";
+  else if (dataLog.periodicDue(now)) trigger = "periodic";
+  else return;
+  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", line[200];
+  utcIso(ts, sizeof ts);
+  if (!isnan(last.cap)) snprintf(cap, sizeof cap, "%.3f", last.cap);
+  if (!isnan(last.counts)) snprintf(counts, sizeof counts, "%.1f", last.counts);
+  if (!isnan(last.resl)) snprintf(resl, sizeof resl, "%.4f", last.resl);
+  if (!isnan(last.temp)) snprintf(temp, sizeof temp, "%.2f", last.temp);
+  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
+           ts, trigger, (int)last.state, icedetect::stateName(last.state), last.thick, last.defrost ? 1 : 0,
+           heater.isOn() ? 1 : 0, cap, counts, resl, temp);
+  dataLog.append(line);
+  if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(now);
+  logBootPending = false;
+}
+
 static void histPush(const Hist& h) {
   hist[(histHead + histN) % HISTORY_LEN] = h;
   if (histN < HISTORY_LEN) histN++; else histHead = (histHead + 1) % HISTORY_LEN;
@@ -413,7 +476,7 @@ static void beginMessage(JsonDocument& doc, const char* type) {
   doc["seq"] = s;
   doc["boot_count"] = bootCount;
   doc["ts"] = stampMs();
-  doc["ts_source"] = timeSynced() ? "ntp" : "uptime_only";
+  doc["ts_source"] = !timeSynced() ? "uptime_only" : (clockSource == ClockSource::Manual ? "manual" : "ntp");
   doc["uptime_ms"] = (uint64_t)millis();
   doc["config_version"] = cfg.version;
   if (!mqttUp()) doc["buffered"] = true;
@@ -639,6 +702,7 @@ static void processWindow(RawWindow& w) {
   last.resFrontLog10 = w.resFrontLog10; last.resBackLog10 = w.resBackLog10; last.temp = in.temp_c;
   last.counts = w.cap.n ? w.cap.mean : NAN;
   relayApply();
+  logWindow(out.state != prev || out.defrost_request != prevDefrost);
 
   Serial.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
 
@@ -734,6 +798,19 @@ static void stateJson(String& out) {
   d["baseline"]["captured"] = !isnan(cfg.capBase) && cfg.capBase > 0;
   d["baseline"]["cap_counts"] = isnan(cfg.capBase) ? 0.0 : (double)cfg.capBase;
   d["relay"]["enabled"] = cfg.relayEnabled; d["relay"]["on"] = last.relayOn;
+
+  char iso[24];
+  utcIso(iso, sizeof iso);
+  d["clock"]["set"] = timeSynced();
+  d["clock"]["source"] = clockSourceName();
+  if (iso[0]) d["clock"]["utc"] = iso; else d["clock"]["utc"] = nullptr;
+  JsonObject lg = d["log"].to<JsonObject>();
+  lg["ready"] = logReady; lg["enabled"] = cfg.logEnabled;
+  lg["interval_s"] = cfg.logIntervalS; lg["retention_h"] = cfg.logRetentionH;
+  lg["records"] = dataLog.records(); lg["bytes"] = dataLog.bytes(); lg["segments"] = dataLog.segments();
+  lg["write_errors"] = dataLog.writeErrors();
+  lg["capacity_h"] = rnd((double)dataLog.capacityRecords() * cfg.logIntervalS / 3600.0, 1);
+  lg["fs_total_bytes"] = (uint64_t)LittleFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LittleFS.usedBytes();
 
   d["heater"]["on"] = heater.isOn();
   if (gHeaterTempMs != 0) d["heater"]["temp_c"] = rnd(gHeaterTempC, 2);
@@ -883,6 +960,66 @@ static void setupWeb() {
     setRelay(d["enabled"].as<bool>());
     sendState();
   });
+  web.on("/api/log", HTTP_POST, []() {
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
+    DataLog::Config c = logConfig();
+    JsonVariantConst en = d["enabled"], in = d["interval_s"], re = d["retention_h"];
+    if (!en.isNull()) { if (!en.is<bool>()) { web.send(400, "text/plain", "'enabled' must be true or false"); return; } c.enabled = en.as<bool>(); }
+    if (!in.isNull()) { if (!in.is<uint32_t>()) { web.send(400, "text/plain", "'interval_s' must be a whole number"); return; } c.intervalS = in.as<uint32_t>(); }
+    if (!re.isNull()) { if (!re.is<uint32_t>()) { web.send(400, "text/plain", "'retention_h' must be a whole number"); return; } c.retentionH = re.as<uint32_t>(); }
+    if (!DataLog::validConfig(c)) {
+      char m[96];
+      snprintf(m, sizeof m, "interval_s must be %lu..%lu, retention_h %lu..%lu",
+               (unsigned long)DataLog::kMinIntervalS, (unsigned long)DataLog::kMaxIntervalS,
+               (unsigned long)DataLog::kMinRetentionH, (unsigned long)DataLog::kMaxRetentionH);
+      web.send(400, "text/plain", m);
+      return;
+    }
+    cfg.logEnabled = c.enabled; cfg.logIntervalS = c.intervalS; cfg.logRetentionH = c.retentionH;
+    cfg.version++;
+    saveSettings();
+    dataLog.setConfig(c);
+    sendState();
+  });
+  web.on("/api/log/clear", HTTP_POST, []() {
+    if (!authed()) return;
+    dataLog.clear();
+    sendState();
+  });
+  web.on("/api/log.csv", HTTP_GET, []() {
+    if (!authed()) return;
+    char disp[80];
+    snprintf(disp, sizeof disp, "attachment; filename=\"%s-log.csv\"", deviceId);
+    web.sendHeader("Content-Disposition", disp);
+    web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    web.send(200, "text/csv", "");
+    web.sendContent(LOG_CSV_HEADER);
+    dataLog.stream([](const char* b, size_t n) { web.sendContent(b, n); });
+    web.sendContent("");
+  });
+  // The access point has no internet, so without a WiFi network the device never gets NTP time. The
+  // page sends the browser's clock; NTP, when available, always wins.
+  web.on("/api/time", HTTP_POST, []() {
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    JsonVariantConst ms = d["epoch_ms"];
+    if (!ms.is<double>() || ms.as<double>() < 1.7e12 || ms.as<double>() > 4.1e12) {
+      web.send(400, "text/plain", "'epoch_ms' must be the current time in ms since 1970");
+      return;
+    }
+    if (clockSource != ClockSource::Ntp) {
+      const uint64_t v = (uint64_t)ms.as<double>();
+      struct timeval tv;
+      tv.tv_sec = (time_t)(v / 1000ULL);
+      tv.tv_usec = (suseconds_t)((v % 1000ULL) * 1000ULL);
+      if (settimeofday(&tv, nullptr) == 0) clockSource = ClockSource::Manual;
+    }
+    sendState();
+  });
   web.onNotFound([]() { web.send(404, "text/plain", "not found"); });
   web.begin();
 }
@@ -1008,7 +1145,12 @@ void setup() {
   Serial.printf("\n%s fw %s boot #%lu\n", deviceId, FW_VERSION, (unsigned long)bootCount);
   if (!strcmp(UI_PASS, "change-me-now")) Serial.println("WARNING: default UI password, change it in secrets.h");
 
-  LittleFS.begin(true);
+  if (!LittleFS.begin(true)) Serial.println("WARNING: LittleFS mount failed, no web page and no data log");
+  logReady = dataLog.begin(logConfig());
+  Serial.printf("Data log %s: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
+                logReady ? "ready" : "FAILED", (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(),
+                cfg.logEnabled ? "on" : "off", (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
+                (unsigned long)LittleFS.usedBytes(), (unsigned long)LittleFS.totalBytes());
 
   WiFi.mode(WIFI_AP_STA);
   char ap[40];
@@ -1016,6 +1158,7 @@ void setup() {
   WiFi.softAP(ap, AP_PASS);
   if (!dnsServer.start(53, "*", IPAddress(192, 168, 4, 1)))
     Serial.println("WARNING: DNS responder failed to start");
+  sntp_set_time_sync_notification_cb([](struct timeval*) { clockSource = ClockSource::Ntp; });
   if (strlen(WIFI_SSID)) { WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); configTime(0, 0, "pool.ntp.org", "time.google.com"); }
   MDNS.begin(ap);
 #if MQTT_ENABLED

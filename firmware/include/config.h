@@ -168,6 +168,19 @@
 #define LOGIN_MAX_FAILS             5     // wrong passwords in a row before a short lockout
 #define LOGIN_LOCKOUT_S             30
 
+// ---- On-device data log (LittleFS, survives power cycles; see lib/datalog)
+// Defaults only: interval, retention and on/off are changed on the web page and stored in NVS.
+// Records are written at most once per detection window, so the effective interval is rounded up to
+// the window length. State and defrost changes are always logged in addition to the periodic records.
+// NOTE: `pio run -t uploadfs` rewrites the whole filesystem and deletes the log: download it first.
+#define LOG_DIR                     "/log"
+#define LOG_DEFAULT_ENABLED         1
+#define LOG_DEFAULT_INTERVAL_S      60    // 2..3600 s
+#define LOG_DEFAULT_RETENTION_H     168   // 1..8784 h; the log also stops growing when flash is full
+#define LOG_FS_RESERVE_BYTES        (64UL * 1024UL)  // kept free for the web pages and LittleFS itself
+#define LOG_CSV_HEADER "boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request," \
+                       "heater_on,cap_delta_pct,cap_counts,res_log10,temp_c\n"
+
 // ---- MQTT (optional, research phase)
 #define OUTQ_MAX            20      // messages kept in RAM while offline (oldest dropped first)
 #define MQTT_BUFFER_BYTES   4096

@@ -8,6 +8,15 @@
 #include <ctime>
 #include <string>
 #include <algorithm>
+#include <sys/time.h>
+// Never touch the PC's clock: the firmware's settimeofday() lands here (sys/time.h is already included,
+// so main.cpp's own #include <sys/time.h> does not undo the rename).
+extern int64_t g_set_time_ms;   // last value set by the firmware, -1 = never
+inline int host_settimeofday(const struct timeval* tv, const void*) {
+  g_set_time_ms = (int64_t)tv->tv_sec * 1000 + tv->tv_usec / 1000;
+  return 0;
+}
+#define settimeofday host_settimeofday
 typedef uint8_t byte;
 #define HIGH 1
 #define LOW 0

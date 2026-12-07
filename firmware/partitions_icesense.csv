@@ -1,0 +1,8 @@
+# ICE-SENSE, 8 MB flash (ESP32-S3-N8R8). No OTA: one 3 MB app slot (firmware is ~0.9 MB) and the rest
+# for LittleFS (web pages + on-device data log). nvs keeps its default offset, so settings survive the
+# change; the filesystem moves, so run `pio run -t uploadfs` once after switching to this table.
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+factory,  app,  factory,  0x10000,  0x300000,
+spiffs,   data, spiffs,   0x310000, 0x4E0000,
+coredump, data, coredump, 0x7F0000, 0x10000,
