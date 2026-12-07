@@ -213,6 +213,7 @@ class VirtualDevice:
         st = {"sta_ssid": self.sta_ssid, "sta_connected": up,
               "sta_status": "not configured" if not self.sta_ssid else "connected" if up else "network not found",
               "ap_ssid": "icesense-" + self.device_id[-4:], "ap_ip": "192.168.4.1", "hostname": self.hostname,
+              "device_name": "icesense-" + self.device_id[-4:],
               "mqtt_connected": False}
         if up:
             st.update(sta_ip="192.168.1.77", rssi_dbm=known[self.sta_ssid]["rssi_dbm"])

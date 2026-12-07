@@ -181,6 +181,7 @@ def test_wifi_settings(tmp_path):
     try:
         net = json.loads(call(api + "/api/state")[1])["net"]
         assert net["sta_status"] == "not configured" and net["hostname"] == "icesense" and net["ap_ip"] == "192.168.4.1"
+        assert net["device_name"] == net["ap_ssid"]
         scan = json.loads(call(api + "/api/wifi/scan")[1])
         assert not scan["running"] and "FactoryNet" in [n["ssid"] for n in scan["networks"]]
         for bad in ({"ssid": "FactoryNet"}, {"ssid": "FactoryNet", "pass": "short"}, {"hostname": "-x"},

@@ -125,7 +125,7 @@ check([r[4] for r in wifi] == ["400", "400", "400", "400", "200"],
       "WiFi settings validated (password for a new network, 8-64 chars, hostname format, pass without ssid)")
 net = json.loads(wifi[-1][5])["net"]
 check(net["sta_ssid"] == "FactoryNet" and net["hostname"] == "line3-evap" and net["ap_ip"] == "192.168.4.1" and
-      net["ap_ssid"].startswith("icesense-"), "state shows the joined network, the .local name (lower case) and the access point")
+      net["ap_ssid"].startswith("icesense-") and net["device_name"] == net["ap_ssid"], "state shows the joined network, the .local name (lower case) and the access point")
 check(not any("factory-secret-9" in r[5] for r in rows), "WiFi password never sent back to the browser")
 check(state_at(16)["net"]["sta_status"] == "rejected, wrong password?" and not state_at(16)["net"]["sta_connected"],
       "wrong WiFi password reported on the page")

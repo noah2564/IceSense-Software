@@ -88,7 +88,7 @@ details summary{cursor:pointer;font-weight:600}
   <b>Network</b>
   <div class="mut" id="netInfo" style="margin-top:4px">&ndash;</div>
   <div class="btns" id="netLinks"></div>
-  <div class="note">The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</div>
+  <div class="note">The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local, and always also <i>device-name</i>.local, e.g. icesense-1328.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</div>
   <div class="params" style="margin-top:10px">
     <label>WiFi network (SSID)<input id="wSsid" list="wList" maxlength="32" autocomplete="off" spellcheck="false"><datalist id="wList"></datalist></label>
     <label>Password<input type="password" id="wPass" maxlength="64" autocomplete="new-password" placeholder="unchanged"></label>
@@ -164,7 +164,7 @@ function renderNet(n){
   i.textContent=!n.sta_ssid?"Own WiFi only: not joined to another network.":
     `“${n.sta_ssid}”: ${n.sta_status}`+(n.sta_connected?` · ${n.sta_ip} · ${n.rssi_dbm} dBm`:"");
   i.className=n.sta_ssid&&!n.sta_connected?"warn":"mut";
-  const links=n.sta_connected?[`http://${n.hostname}.local`,`http://${n.sta_ip}`]:[];
+  const links=n.sta_connected?[`http://${n.hostname}.local`,...(n.device_name&&n.device_name!==n.hostname?[`http://${n.device_name}.local`]:[]),`http://${n.sta_ip}`]:[];
   const box=$("netLinks"), key=links.join(" ");
   if(box.dataset.k!==key){box.dataset.k=key;box.replaceChildren(...links.map(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.marginRight="14px";return a;}));}
   if(!netBuilt){$("wSsid").value=n.sta_ssid;$("wHost").value=n.hostname;$("wPass").value="";netBuilt=true;}

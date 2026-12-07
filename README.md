@@ -34,8 +34,10 @@ can erase it.
 ### Joining the factory WiFi
 The device always keeps its own access point `icesense-xxxx` (http://192.168.4.1). On the web page, card "Network",
 it can also join another WiFi ("Search networks", pick one, password, "Save & connect"). It is then reachable on that
-network at **http://icesense.local** and at its IP address (both shown on the page and on the serial port). The
-`.local` name can be changed there; give each device its own name when several share a network. mDNS (`.local`)
+network at **http://icesense.local**, at **http://icesense-xxxx.local** (its access-point name, unique per device)
+and at its IP address (all shown on the page and on the serial port). The first name can be changed there; give
+each device its own when several share a network. `icesense-xxxx.local` points to the factory-network IP while
+joined (ESP-IDF announces such an extra name with one address for both networks), else to 192.168.4.1. mDNS (`.local`)
 works on Windows 10+, macOS, iOS and Linux; some Android browsers and networks with client isolation do not resolve
 it, so the IP address is the fallback. Credentials are stored in NVS (`secrets.h` `WIFI_SSID`/`WIFI_PASS` are only
 the default until the page saves a network) and never sent back to a browser. While joining, the access point moves

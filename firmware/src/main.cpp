@@ -18,6 +18,7 @@
 #include <Wire.h>
 #include <esp_partition.h>
 #include <esp_sntp.h>
+#include <mdns.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -298,12 +299,34 @@ static const char* staStatusText() {
   }
   return WiFi.status() == WL_NO_SSID_AVAIL ? "network not found" : "connecting";
 }
+// mDNS: the configurable name (default icesense.local) is the main hostname and answers on both
+// interfaces with their own IP. The fixed per-device name icesense-xxxx.local (= access point name) is a
+// delegate hostname, which ESP-IDF announces with one address list for all interfaces: the factory-network
+// IP while joined (where it is needed), otherwise 192.168.4.1.
+static bool mdnsStarted = false;
+static uint32_t uniqueNameIp = 0;   // address announced for apSsid.local, 0 = not announced
+static void updateUniqueName() {
+  if (!mdnsStarted) return;
+  const bool wanted = strcmp(apSsid, hostName) != 0;
+  const IPAddress ip = WiFi.status() == WL_CONNECTED && staSsid[0] ? WiFi.localIP() : WiFi.softAPIP();
+  const uint32_t v = wanted ? (uint32_t)ip : 0;
+  if (v == uniqueNameIp) return;
+  if (uniqueNameIp) mdns_delegate_hostname_remove(apSsid);
+  uniqueNameIp = 0;
+  if (!v) return;
+  mdns_ip_addr_t a = {};
+  a.addr.type = ESP_IPADDR_TYPE_V4;
+  a.addr.u_addr.ip4.addr = v;                       // IPAddress keeps network byte order, like lwIP
+  if (mdns_delegate_hostname_add(apSsid, &a) == ESP_OK) uniqueNameIp = v;
+  else Serial.printf("WARNING: mDNS name %s.local not announced\n", apSsid);
+}
 static void startMdns() {
-  static bool started = false;
-  if (started) MDNS.end();
-  started = MDNS.begin(hostName);
-  if (started) MDNS.addService("http", "tcp", 80);
+  if (mdnsStarted) MDNS.end();                      // also drops the delegate name
+  uniqueNameIp = 0;
+  mdnsStarted = MDNS.begin(hostName);
+  if (mdnsStarted) MDNS.addService("http", "tcp", 80);
   else Serial.println("WARNING: mDNS failed to start");
+  updateUniqueName();
 }
 // Serial overview of the network setup (boot and after every change from the page). No passwords.
 static void printNetSummary() {
@@ -315,7 +338,11 @@ static void printNetSummary() {
     Serial.printf("  other network    : \"%s\" connected, http://%s, RSSI %d dBm, channel %u\n", staSsid,
                   WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
   else Serial.printf("  other network    : \"%s\" %s\n", staSsid, staStatusText());
-  Serial.printf("  name             : http://%s.local (also on the access point)\n", hostName);
+  char second[80] = "";
+  if (strcmp(apSsid, hostName))
+    snprintf(second, sizeof second, ", http://%s.local (%s)", apSsid,
+             WiFi.status() == WL_CONNECTED && staSsid[0] ? "other network" : "own access point");
+  Serial.printf("  names            : http://%s.local (both networks)%s\n", hostName, second);
 }
 // (Re)start the station with the current credentials; an empty SSID just disconnects.
 static void staStart() {
@@ -907,6 +934,7 @@ static void stateJson(String& out) {
   net["sta_ssid"] = (const char*)staSsid; net["sta_status"] = staStatusText(); net["sta_connected"] = staUp;
   if (staUp) { net["sta_ip"] = (const char*)staIp; net["rssi_dbm"] = WiFi.RSSI(); }
   net["ap_ssid"] = (const char*)apSsid; net["ap_ip"] = (const char*)apIp; net["hostname"] = (const char*)hostName;
+  net["device_name"] = (const char*)apSsid;         // also answers as <device_name>.local
   net["mqtt_connected"] = mqttUp();
   serializeJson(d, out);
 }
@@ -1260,6 +1288,7 @@ static void serviceNetwork(uint32_t now) {
   static uint32_t lastMqttTry = (uint32_t)-5000;
   static bool staUp = false;
   static uint8_t apClients = 0;
+  updateUniqueName();                               // follows the station IP
   const uint8_t nowClients = WiFi.softAPgetStationNum();
   if (nowClients != apClients) {
     Serial.printf("WiFi: %u device(s) connected to the access point \"%s\"\n", nowClients, apSsid);

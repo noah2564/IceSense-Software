@@ -28,6 +28,8 @@
 ## WiFi (feat/wifi-provisioning)
 - AP `icesense-xxxx` always on; station credentials + mDNS name from the web page (`/api/wifi`, NVS `sta_ssid`,
   `sta_pass`, `mdns_host`; `secrets.h` WIFI_SSID only until NVS has `sta_ssid`). Default name `icesense.local`.
+- `icesense-xxxx.local` (= AP SSID, as before the WiFi feature) is an mDNS delegate hostname
+  (`updateUniqueName()`): one address for all interfaces, so it gets the STA IP while joined, else the AP IP.
 - Retries: 6 x 10 s, then 60 s (each attempt disturbs the AP). New credentials are applied 800 ms after the HTTP
   reply. `WiFi.persistent(false)`; hostname set before `WiFi.mode()`.
 - ArduinoJson is pinned to 7.4.3 in platformio.ini and hostcheck/run.sh: string storage differs between 7.x

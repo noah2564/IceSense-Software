@@ -19,6 +19,8 @@ TwoWire Wire(false), Wire1(true);
 struct Row { double temp, cap, log10r; };
 static std::vector<Row> trace;
 static FILE* httpLog;
+static uint32_t ip4(int a, int b, int c, int d) { return (uint32_t)IPAddress(a, b, c, d); }
+static bool delegateIs(const char* name, uint32_t ip) { auto& m = g_mdns_delegates(); return m.size() == 1 && m.count(name) && m[name] == ip; }
 static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
 
 static void http(const char* method, const char* path, const char* body = "", bool auth = true) {
@@ -94,6 +96,7 @@ int main() {
       if (WiFi.hostname != MDNS_DEFAULT_HOSTNAME || MDNS.host != MDNS_DEFAULT_HOSTNAME || MDNS.services != 1 || WiFi.begins != 0) {
         fprintf(stderr, "boot: hostname/mDNS not set up, or a station started without credentials\n"); return 1;
       }
+      if (!delegateIs("icesense-5678", ip4(192, 168, 4, 1))) { fprintf(stderr, "icesense-xxxx.local not announced with the AP address\n"); return 1; }
       http("GET", "/api/wifi/scan"); http("GET", "/api/wifi/scan"); http("GET", "/api/wifi/scan");
       http("POST", "/api/wifi", R"({"ssid":"FactoryNet"})");                        // new network without password
       http("POST", "/api/wifi", R"({"ssid":"FactoryNet","pass":"short"})");
@@ -107,6 +110,13 @@ int main() {
           MDNS.host != "line3-evap" || WiFi.hostname != "line3-evap") {
         fprintf(stderr, "new WiFi credentials / name not applied\n"); return 1;
       }
+      serviceNetwork(g_millis);
+      if (!delegateIs("icesense-5678", ip4(192, 168, 1, 50))) { fprintf(stderr, "icesense-xxxx.local does not follow the station IP\n"); return 1; }
+      http("POST", "/api/wifi", R"({"hostname":"icesense-5678"})");                 // same as the device name: one name only
+      if (!g_mdns_delegates().empty() || MDNS.host != "icesense-5678") { fprintf(stderr, "duplicate device name announced\n"); return 1; }
+      http("POST", "/api/wifi", R"({"hostname":"line3-evap"})");
+      serviceNetwork(g_millis);
+      if (!delegateIs("icesense-5678", ip4(192, 168, 1, 50))) { fprintf(stderr, "device name lost after renaming\n"); return 1; }
       WiFi.st = WL_DISCONNECTED;                                                    // wrong password reported by the driver
       WiFiEventInfo_t info{}; info.wifi_sta_disconnected.reason = 202;
       WiFi.onDisconnect(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, info);
