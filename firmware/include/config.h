@@ -7,28 +7,49 @@
 #define SCHEMA_VERSION  "1.0.0"
 #define MQTT_TOPIC_PREFIX "ice/v1"
 
-// ---- ESP32-S3-DevKitC-1-N8R8 board pins
+// ---- Main-board pin map (MainBoard schematic, ESP32-S3-DevKitC-1-N8R8 = U1)
+// Every GPIO the main board routes is listed here; change pins only in this block.
+// Connector pinouts as drawn on the schematic (2x4 headers, MH1/MH2 = GND):
+//   J1 CapSensor (sensor board: FDC2214 + LM75A): 1 GPIO5, 2 GND, 3 GPIO6, 4 +5V, 5 GND, 6 GND, 7 GPIO7, 8 GPIO4
+//      Only +5V is supplied: the sensor board must regulate its own 3.3 V (FDC2214 VDD max 3.6 V).
+//   J2 I2C (resistive/MCP3426 board):  1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
+//   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
+//   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
+//   J7 test pad on the heater MOSFET drain. U5 LM75B (A2..A0 = GND -> 0x48) is on Wire.
+//   No I2C pull-up resistors exist on the main board or the DevKit (see I2C_CLOCK_HZ).
 #if !CONFIG_IDF_TARGET_ESP32S3
   #error "ICE-SENSE firmware requires ESP32-S3"
 #endif
-#define PIN_I2C_A_SDA       2   // Wire: LM75B + MCP3426
-#define PIN_I2C_A_SCL       1
-#define PIN_I2C_B_SDA       6   // Wire1: FDC2214
-#define PIN_I2C_B_SCL       5
-#define PIN_FDC2214_SD      4   // Active HIGH shutdown; hold LOW to run
-#define PIN_FDC2214_INTB    7   // Input only; status is polled instead of using this pin
-#define PIN_ESP_ADC_J3_2   19   // Defined for the J3 connector; unused (USB D- / ADC2)
-#define PIN_ESP_ADC_J3_4   20   // Defined for the J3 connector; unused (USB D+ / ADC2)
-#define PIN_SPARE_J6        3   // Spare screw-terminal GPIO; unused
-// WARNING: GPIO36 may be used by octal PSRAM on ESP32-S3-N8R8 modules. Keep this as one
-// obvious board-specific define so it can be changed if the module routing requires it.
-#define PIN_HEATER         36   // BS107 gate -> heater, active HIGH; gate pull-down keeps it off at boot
+#define PIN_I2C_A_SDA       2   // Wire:  U5 LM75B + J2 pin 6 (MCP3426 board)
+#define PIN_I2C_A_SCL       1   // Wire:  U5 LM75B + J2 pin 4
+#define PIN_I2C_B_SDA       6   // Wire1: J1 pin 3 -> sensor board (FDC2214, LM75A)
+#define PIN_I2C_B_SCL       5   // Wire1: J1 pin 1
+#define PIN_FDC2214_SD      4   // J1 pin 8. FDC2214 SD is active HIGH shutdown; hold LOW to run
+#define PIN_FDC2214_INTB    7   // J1 pin 7. Input only; STATUS is polled and INTB is disabled
+// J3 analog inputs, unused. U4 (powered from +5V) actively drives these pins, which are also the
+// DevKit's native USB D-/D+: native USB is unusable on this board, so Serial runs on the UART port
+// (ARDUINO_USB_CDC_ON_BOOT=0 in platformio.ini). They are ADC2 pins, unreliable while WiFi runs.
+// Keep J3 inputs <= 3.3 V: a +5V-powered buffer can push more than 3.3 V into the ESP32.
+#define PIN_ESP_ADC_J3_2   19   // J3 pin 2 -> U4B (pins 5/6/7) -> GPIO19 (USB D-, ADC2_CH8)
+#define PIN_ESP_ADC_J3_4   20   // J3 pin 4 -> U4A (pins 3/2/1) -> GPIO20 (USB D+, ADC2_CH9)
+#define PIN_SPARE_J6        3   // J6 pin 1, unused. Strapping pin (JTAG source select); sits next to Vin
+// Heater: GPIO36 -> R3 -> Q1 BS107 gate (R4 pull-down); drain switches R5 = 120 ohm from +5V
+// (~42 mA, ~0.2 W) plus indicator LED D1 via R6 = 1k18.
+// WARNING: on N8R8 modules GPIO33..37 are wired inside the module to the octal PSRAM. The PCB is
+// already made, so the heater stays on GPIO36; this only works while PSRAM stays disabled (no
+// BOARD_HAS_PSRAM / no qio_opi memory type). The guard below breaks the build if that changes.
+#define PIN_HEATER         36   // active HIGH; R4 gate pull-down keeps it off at boot
 #define HEATER_ACTIVE_LEVEL HIGH
 #define PIN_RELAY          -1   // no defrost-request output on this board
 #define RELAY_ACTIVE_LEVEL HIGH
+#if defined(BOARD_HAS_PSRAM) && (PIN_HEATER >= 33) && (PIN_HEATER <= 37)
+  #error "PIN_HEATER is an octal-PSRAM pin on ESP32-S3-N8R8: disable PSRAM or move the heater"
+#endif
 
 // ---- I2C buses and device addresses
-#define I2C_CLOCK_HZ              400000UL
+// 100 kHz because no external pull-ups are fitted and the ESP32 internal ones (~45 kOhm) are far too
+// weak for 400 kHz. Add 4.7 kOhm pull-ups to 3.3 V on both buses before raising this again.
+#define I2C_CLOCK_HZ              100000UL
 #define I2C_TIMEOUT_MS            20
 
 
@@ -116,6 +137,11 @@
 #define FDC2214_RCOUNT_CH0        0x60AC // ~100 SPS at fREF=40 MHz: (24748*16+4)/40 MHz = 9.9 ms. Must be >= 0x0100
 #define FDC2214_SETTLECOUNT_CH0   0x000A // datasheet value, margin over the computed ~8
 #define FDC2214_CLOCK_DIVIDERS_CH0 0x1001 // FIN_SEL=01 (differential, up to 8.75 MHz), FREF_DIVIDER=1 -> fREF=40 MHz
+// TODO(datasheet SNOSCZ5 Table 7-1): single-channel mode (autoscan off) allows fREF <= 35 MHz, so
+// 40 MHz is out of spec; fIN must also stay < fREF/4. A plate on one IN pin against a grounded target
+// is the "single-ended" configuration, for which the datasheet asks FIN_SEL=b10. Candidate once the
+// sensor board's tank frequency is measured: 0x2002 (FIN_SEL=b10, fREF=20 MHz) with RCOUNT 0x30D4
+// (~10 ms). FIN_SEL x fREF stays 40 MHz, so raw codes keep the same scale.
 #define FDC2214_DRIVE_CURRENT_CH0 0x7800 // IDRIVE=01111b; confirm amplitude on a scope
 #define FDC2214_TANK_SETTINGS_VALID 1
 #define FDC2214_MUX_CONFIG_CH0    0x020D // Autoscan off; TI's required reserved/deglitch field values

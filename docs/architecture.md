@@ -17,22 +17,23 @@
 * **Decision:** the page polls `/api/state` every second instead of WebSocket/SSE (simpler, robust on the ESP32 WebServer). Revisit if latency matters.
 
 ## Main board and sensors
-The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run initially at 400 kHz; startup scans log discovered
+The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 100 kHz (no pull-ups are fitted); startup scans log discovered
 addresses. Scanning and all sensor transactions run in the sensor task. FDC2214 address `0x2A` and `0x2B` are both
 probed. Its GPIO4 SD input is active HIGH shutdown: firmware holds it LOW and waits at least 2 ms before I2C. Firmware
 polls STATUS and disables INTB because its polarity is not confirmed.
 
 | Bus / signal | GPIO | Device or purpose |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | LM75B `0x48`; MCP3426 expected `0x68` (CH1 front, CH2 back differential voltage) |
-| Wire1 SDA / SCL | 6 / 5 | FDC2214 `0x2A` or `0x2B` (LC-tank frequency code) |
-| FDC2214 SD / INTB | 4 / 7 | Active-HIGH shutdown / unused input; STATUS polling instead |
-| Relay request | 36 | Active-HIGH BS107 gate; relay output remains disabled by default |
+| Wire SDA / SCL | 2 / 1 | LM75B `0x48` (U5); via J2 pins 6/4: MCP3426 expected `0x68` (CH1 front, CH2 back) |
+| Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2A`/`0x2B` (LC-tank frequency code), LM75A `0x48` |
+| FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
+| Heater | 36 | Active-HIGH BS107 gate, R5 120 ohm from +5 V; thermostat on the main-board LM75B |
 | J3 ADC pins 2 / 4 | 19 / 20 | Defined but intentionally unused: USB D-/D+ and ADC2 |
-| Spare J6 | 3 | Defined but unused |
+| Spare J6 pin 1 | 3 | Defined but unused; J6 pin 3 is the Vin supply input |
 
-GPIO36 is used as drawn, but may be allocated to octal PSRAM on some N8R8 modules. Verify the exact module pinout
-before enabling the output. The thermistor and touch-pad acquisition have been removed.
+GPIO36 is one of the octal-PSRAM pins (GPIO33-37) on N8R8 modules. The PCB is already made, so PSRAM stays disabled
+and `config.h` fails the build if `BOARD_HAS_PSRAM` is set. The J3 buffers drive GPIO19/20 (native USB), so Serial
+runs on UART0 and the DevKit's UART port is used for flashing and monitoring.
 
 The FDC2214 measures LC-tank frequency code. Because tank capacitance is proportional to $1/f^2$ and frequency is
 proportional to code, firmware reports total-tank capacitance change as:
@@ -59,11 +60,13 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 - Confirm the MCP3426 address (`0x68` is expected; firmware probes `0x68` through `0x6F`) and verify CH1/front and CH2/back wiring.
 - Validate the front/back combination rule: firmware currently selects the lower resistance as the wetter side.
 - Validate the MCP3426 input-impedance model with known resistors, particularly above 10 MOhm.
-- Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. They remain unprogrammed placeholders.
+- Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. Current values in `config.h` are first estimates (L 18.5 uH, C 39 pF); confirm the drive amplitude (1.2-1.8 Vpk) on a scope.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
-- Check for I2C pull-ups; none are visible on the main-board schematic.
 - Verify the MCP3426 address (`0x68` is expected, not confirmed) and FDC2214 INTB polarity. Firmware scans addresses and polls STATUS instead of relying on INTB.
-- Confirm GPIO36 availability on the exact ESP32-S3-N8R8 module before enabling the relay output.
+- Add 4.7 kOhm pull-ups to 3.3 V on both I2C buses (none on the main board or DevKit), then I2C may go back to 400 kHz.
+- FDC2214 runs single-channel with fREF = 40 MHz, but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
+- Check that Q1 (BS107, VGS(th) up to 3 V) fully switches the heater with a 3.3 V gate: measure the drain (J7) with the heater on.
+- Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 
 ## HTTP API

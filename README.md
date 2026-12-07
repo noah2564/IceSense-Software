@@ -19,31 +19,38 @@ pio run -t upload && pio run -t uploadfs                         # firmware, the
 Join WiFi `icesense-xxxx` (password in `secrets.h`), open http://192.168.4.1/ (user `service`). Clean and dry sensor -> "Capture baseline".
 
 ## Main board
-Firmware targets the ESP32-S3-DevKitC-1-N8R8. Bus A (`Wire`, 400 kHz) connects the LM75B coil-temperature sensor
-at `0x48` and MCP3426 resistive-channel ADC (expected `0x68`, scanned at boot). Bus B (`Wire1`, 400 kHz) connects
-the FDC2214 at `0x2A` or `0x2B`; its address is probed at boot. FDC2214 SD is active HIGH, so GPIO4 is driven LOW
-and allowed to settle for at least 2 ms before access. STATUS is polled and INTB is disabled.
+Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
+[firmware/include/config.h](firmware/include/config.h), checked against the MainBoard schematic (connector pinouts
+are listed there). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
+GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
-| Signal | GPIO | Use |
+Bus A (`Wire`) connects the main-board LM75B at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
+scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2A`/`0x2B` (probed) and an LM75A at
+`0x48`. Both buses run at 100 kHz because no I2C pull-ups are fitted. FDC2214 SD is active HIGH, so GPIO4 is driven
+LOW and allowed to settle for at least 2 ms before access. STATUS is polled and INTB is disabled.
+
+| Signal | GPIO | Connector / use |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | LM75B and MCP3426, 3.3 V logic |
-| Wire1 SDA / SCL | 6 / 5 | FDC2214 |
-| FDC2214 SD / INTB | 4 / 7 | Shutdown output / unused status input |
-| Relay request | 36 | Active-HIGH BS107 gate; disabled by default |
-| J3 ADC pins 2 / 4 | 19 / 20 | Defined but unused (USB D-/D+, ADC2) |
-| Spare J6 | 3 | Defined but unused |
+| Wire SDA / SCL | 2 / 1 | U5 LM75B, J2 pins 6 / 4 (MCP3426 board) |
+| Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
+| FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
+| Heater | 36 | Active-HIGH BS107 gate; switches R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
+| J3 ADC pins 2 / 4 | 19 / 20 | Via U4 buffers; unused (USB D-/D+, ADC2) |
+| Spare J6 pin 1 | 3 | Unused (J6 pin 3 is the Vin supply input) |
 
-GPIO36 may be consumed by octal PSRAM on N8R8 modules. Confirm availability on the exact module before enabling the
-relay output. See [docs/architecture.md](docs/architecture.md) for the full pin map and open hardware items.
+GPIO36 is one of the octal-PSRAM pins (GPIO33-37) of N8R8 modules. The PCB is already made, so the heater stays there
+and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is set. Check the module with
+`esptool.py --chip esp32s3 flash_id` ("Embedded PSRAM 8MB" = R8). See [docs/architecture.md](docs/architecture.md)
+for open hardware items.
 
 The FDC2214 returns LC-tank frequency code, not capacitance. The existing code-delta feature is retained unchanged;
 `deposit_pct`, `ice_pct`, and `mm_per_pct` must be recalibrated using real sensor data. The MCP3426 voltage is reported,
 but resistance and `res_log10` remain unavailable on-device until the resistive front-end circuit is identified.
 
-Open hardware items: identify the resistive excitation/reference/input channel; measure the FDC tank L/C, electrode
-channel and channel timing/drive values; verify whether the FDC board powers itself and has pull-ups (its connector J1
-provides +5 V while the chip limit is 3.6 V); verify main-board I2C pull-ups; confirm the MCP3426 address and FDC2214
-INTB polarity; and confirm GPIO36 is free on the N8R8 module. Do not infer these from the current placeholders.
+Open hardware items: add 4.7 kOhm I2C pull-ups (then 400 kHz is possible); check that Q1 turns fully on with a 3.3 V gate
+(BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); identify the resistive
+excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 40 MHz single-channel
+reference clock (see the TODO in `config.h`); confirm the MCP3426 address. Do not infer these from placeholders.
 
 ## Research phase
 `docker compose -f lab/docker-compose.yml up -d`, set `MQTT_ENABLED 1`, then `python lab/logger.py`, later `python lab/replay.py data/windows.csv`.
