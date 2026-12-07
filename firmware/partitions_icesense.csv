@@ -1,8 +1,12 @@
-# ICE-SENSE, 8 MB flash (ESP32-S3-N8R8). No OTA: one 3 MB app slot (firmware is ~0.9 MB) and the rest
-# for LittleFS (web pages + on-device data log). nvs keeps its default offset, so settings survive the
-# change; the filesystem moves, so run `pio run -t uploadfs` once after switching to this table.
+# ICE-SENSE, 8 MB flash (ESP32-S3-N8R8). No OTA: one 3 MB app slot (firmware is ~0.9 MB).
+# Two LittleFS partitions so `pio run -t uploadfs` never touches the data log:
+#   logfs  - on-device data log, mounted by label in main.cpp (LOG_PARTITION_LABEL)
+#   spiffs - web pages; PlatformIO's uploadfs writes the LAST data partition with subtype
+#            spiffs/fat/littlefs, so it must stay the last one listed (and keep the label "spiffs").
+# nvs keeps its default offset, so settings survive table changes.
 # Name,   Type, SubType,  Offset,   Size,     Flags
 nvs,      data, nvs,      0x9000,   0x5000,
 factory,  app,  factory,  0x10000,  0x300000,
-spiffs,   data, spiffs,   0x310000, 0x4E0000,
+logfs,    data, spiffs,   0x310000, 0x4A0000,
+spiffs,   data, spiffs,   0x7B0000, 0x40000,
 coredump, data, coredump, 0x7F0000, 0x10000,

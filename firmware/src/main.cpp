@@ -78,12 +78,13 @@ struct Settings {
   uint32_t logRetentionH = LOG_DEFAULT_RETENTION_H;
 } cfg;
 
-// ---- on-device data log (LittleFS) and wall clock
+// ---- on-device data log (own LittleFS partition, untouched by uploadfs) and wall clock
+static fs::LittleFSFS LogFS;
 static size_t fsFreeBytes() {
-  const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+  const size_t total = LogFS.totalBytes(), used = LogFS.usedBytes();
   return total > used ? total - used : 0;
 }
-static DataLog dataLog(LittleFS, LOG_DIR, LOG_FS_RESERVE_BYTES, fsFreeBytes);
+static DataLog dataLog(LogFS, LOG_DIR, LOG_FS_RESERVE_BYTES, fsFreeBytes);
 static bool logReady = false, logBootPending = true;
 enum class ClockSource : uint8_t { None, Manual, Ntp };   // Manual = set from the technician's browser
 static volatile ClockSource clockSource = ClockSource::None;
@@ -810,7 +811,7 @@ static void stateJson(String& out) {
   lg["records"] = dataLog.records(); lg["bytes"] = dataLog.bytes(); lg["segments"] = dataLog.segments();
   lg["write_errors"] = dataLog.writeErrors();
   lg["capacity_h"] = rnd((double)dataLog.capacityRecords() * cfg.logIntervalS / 3600.0, 1);
-  lg["fs_total_bytes"] = (uint64_t)LittleFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LittleFS.usedBytes();
+  lg["fs_total_bytes"] = (uint64_t)LogFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LogFS.usedBytes();
 
   d["heater"]["on"] = heater.isOn();
   if (gHeaterTempMs != 0) d["heater"]["temp_c"] = rnd(gHeaterTempC, 2);
@@ -1145,12 +1146,14 @@ void setup() {
   Serial.printf("\n%s fw %s boot #%lu\n", deviceId, FW_VERSION, (unsigned long)bootCount);
   if (!strcmp(UI_PASS, "change-me-now")) Serial.println("WARNING: default UI password, change it in secrets.h");
 
-  if (!LittleFS.begin(true)) Serial.println("WARNING: LittleFS mount failed, no web page and no data log");
+  if (!LittleFS.begin(true)) Serial.println("WARNING: web filesystem mount failed, no web page");
+  if (!LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL))
+    Serial.println("WARNING: log filesystem mount failed (partition \"" LOG_PARTITION_LABEL "\" missing?), no data log");
   logReady = dataLog.begin(logConfig());
   Serial.printf("Data log %s: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
                 logReady ? "ready" : "FAILED", (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(),
                 cfg.logEnabled ? "on" : "off", (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
-                (unsigned long)LittleFS.usedBytes(), (unsigned long)LittleFS.totalBytes());
+                (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
 
   WiFi.mode(WIFI_AP_STA);
   char ap[40];

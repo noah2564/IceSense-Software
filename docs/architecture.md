@@ -14,7 +14,8 @@
   `algorithm/testvectors.csv` (generated from Python) is replayed through the C++ port by `tests/test_cpp_equivalence.py`.
 * **One schema.** `schema/ice-sensing.schema.jsonc` (commented source) -> `.json` via `build_schema.py`. MQTT messages carry `ice_assessment`.
 * **Same UI everywhere.** `firmware/web/index.html` is served by the ESP32 and by `python -m simulator.device`, same HTTP API.
-* **Data log:** `lib/datalog` appends CSV records to segment files in LittleFS `/log` (closed segments carry their
+* **Data log:** `lib/datalog` appends CSV records to segment files in `/log` on its own LittleFS partition (`logfs`, separate from the web
+  pages so `uploadfs` keeps it) (closed segments carry their
   line count in the file name, so boot only counts lines of the open segment). Retention = `retention_h * 3600 /
   interval_s` records; whole oldest segments are deleted, and also whenever free flash drops below 64 kB.
   **Decision:** retention by record count, not timestamps, because the device often has no wall clock.

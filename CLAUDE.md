@@ -15,7 +15,9 @@
 
 ## Data log (feat/device-logging)
 - `lib/datalog` + `logWindow()` in main.cpp; settings in NVS keys `log_en`, `log_int`, `log_ret_h`. Custom partition
-  table `firmware/partitions_icesense.csv` (no OTA, ~4.9 MB LittleFS). `uploadfs` erases the log.
+  table `firmware/partitions_icesense.csv` (no OTA): log in its own LittleFS partition `logfs` (`LogFS` in main.cpp),
+  web pages in `spiffs`. PlatformIO's uploadfs writes the LAST spiffs/fat/littlefs data partition, so `spiffs` must
+  stay last in the CSV; then uploadfs keeps the log (the host check simulates this at t=320).
 - Simulator mirrors `/api/log*` and `/api/time` in memory; keep firmware, simulator and `tests/test_simulator.py` in step.
 - Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
   touch the PC clock.

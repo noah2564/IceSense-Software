@@ -66,7 +66,7 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[24] = {};
+  uint32_t nextSensor = 0; bool did[25] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
@@ -81,6 +81,14 @@ int main() {
       g_set_time_ms = -1;
       http("POST", "/api/time", R"({"epoch_ms":1800000000000})");
       if (g_set_time_ms != -1) { fprintf(stderr, "browser time overrode NTP time\n"); return 1; }
+    }
+    if (at(320, 24)) {                                                              // `pio run -t uploadfs`: web partition rewritten
+      for (auto& kv : LittleFS.files)
+        if (kv.first.rfind(LOG_DIR "/", 0) == 0) { fprintf(stderr, "log written to the web partition\n"); return 1; }
+      if (LogFS.files.empty()) { fprintf(stderr, "log partition empty\n"); return 1; }
+      LittleFS.files.clear();
+      LittleFS.files["/index.html.gz"] = "<gz-page-v2>";
+      LittleFS.files["/login.html.gz"] = "<gz-login-v2>";
     }
     if (at(631, 22)) http("GET", "/api/log.csv");
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }

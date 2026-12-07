@@ -172,7 +172,10 @@
 // Defaults only: interval, retention and on/off are changed on the web page and stored in NVS.
 // Records are written at most once per detection window, so the effective interval is rounded up to
 // the window length. State and defrost changes are always logged in addition to the periodic records.
-// NOTE: `pio run -t uploadfs` rewrites the whole filesystem and deletes the log: download it first.
+// The log has its own LittleFS partition ("logfs", see partitions_icesense.csv), so `pio run -t uploadfs`
+// (web pages, partition "spiffs") leaves it alone. Flashing a different partition table can still erase it.
+#define LOG_PARTITION_LABEL         "logfs"
+#define LOG_MOUNT_PATH              "/logfs"
 #define LOG_DIR                     "/log"
 #define LOG_DEFAULT_ENABLED         1
 #define LOG_DEFAULT_INTERVAL_S      60    // 2..3600 s
