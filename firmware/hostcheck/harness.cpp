@@ -66,7 +66,7 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[25] = {};
+  uint32_t nextSensor = 0; bool did[30] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
@@ -89,6 +89,37 @@ int main() {
       LittleFS.files.clear();
       LittleFS.files["/index.html.gz"] = "<gz-page-v2>";
       LittleFS.files["/login.html.gz"] = "<gz-login-v2>";
+    }
+    if (at(14, 25)) {                                                              // network setup from the page
+      if (WiFi.hostname != MDNS_DEFAULT_HOSTNAME || MDNS.host != MDNS_DEFAULT_HOSTNAME || MDNS.services != 1 || WiFi.begins != 0) {
+        fprintf(stderr, "boot: hostname/mDNS not set up, or a station started without credentials\n"); return 1;
+      }
+      http("GET", "/api/wifi/scan"); http("GET", "/api/wifi/scan"); http("GET", "/api/wifi/scan");
+      http("POST", "/api/wifi", R"({"ssid":"FactoryNet"})");                        // new network without password
+      http("POST", "/api/wifi", R"({"ssid":"FactoryNet","pass":"short"})");
+      http("POST", "/api/wifi", R"({"hostname":"-bad-"})");
+      http("POST", "/api/wifi", R"({"pass":"secret123"})");
+      http("POST", "/api/wifi", R"({"ssid":"FactoryNet","pass":"factory-secret-9","hostname":"Line3-Evap"})");
+      if (WiFi.begins != 0) { fprintf(stderr, "station switched before the HTTP reply was sent\n"); return 1; }
+    }
+    if (at(16, 26)) {
+      if (WiFi.begins != 1 || WiFi.staSsid != "FactoryNet" || WiFi.staPass != "factory-secret-9" ||
+          MDNS.host != "line3-evap" || WiFi.hostname != "line3-evap") {
+        fprintf(stderr, "new WiFi credentials / name not applied\n"); return 1;
+      }
+      WiFi.st = WL_DISCONNECTED;                                                    // wrong password reported by the driver
+      WiFiEventInfo_t info{}; info.wifi_sta_disconnected.reason = 202;
+      WiFi.onDisconnect(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, info);
+      http("GET", "/api/state");
+    }
+    if (at(17, 27)) { WiFi.st = WL_CONNECTED; http("POST", "/api/wifi", R"({"hostname":"line3-evap"})"); }
+    if (at(18, 28)) {
+      if (WiFi.begins != 1) { fprintf(stderr, "saving only the name restarted the station\n"); return 1; }
+      http("POST", "/api/wifi", R"({"ssid":""})");                                  // forget
+    }
+    if (at(20, 29)) {
+      if (WiFi.begins != 1 || !WiFi.disconnects) { fprintf(stderr, "forgetting the network did not disconnect\n"); return 1; }
+      WiFi.st = WL_CONNECTED;                                                       // keep MQTT up for the rest of the run
     }
     if (at(631, 22)) http("GET", "/api/log.csv");
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }

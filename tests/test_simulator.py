@@ -172,3 +172,30 @@ def test_browser_time(dev, api):
     assert call(api + "/api/time", {"epoch_ms": 12})[0] == 400
     s = json.loads(call(api + "/api/time", {"epoch_ms": 1800000000000})[1])
     assert s["clock"]["source"] == "manual" and s["clock"]["utc"].startswith("2027-01-15")
+
+
+def test_wifi_settings(tmp_path):
+    f = str(tmp_path / "nvs.json")
+    d = VirtualDevice(state_file=f)
+    srv, api = start(d)
+    try:
+        net = json.loads(call(api + "/api/state")[1])["net"]
+        assert net["sta_status"] == "not configured" and net["hostname"] == "icesense" and net["ap_ip"] == "192.168.4.1"
+        scan = json.loads(call(api + "/api/wifi/scan")[1])
+        assert not scan["running"] and "FactoryNet" in [n["ssid"] for n in scan["networks"]]
+        for bad in ({"ssid": "FactoryNet"}, {"ssid": "FactoryNet", "pass": "short"}, {"hostname": "-x"},
+                    {"pass": "secret123"}, {"ssid": 5, "pass": ""}):
+            assert call(api + "/api/wifi", bad)[0] == 400, bad
+        code, body = call(api + "/api/wifi", {"ssid": "FactoryNet", "pass": "factory-secret-9", "hostname": "Line3"})
+        net = json.loads(body)["net"]
+        assert code == 200 and net["sta_connected"] and net["sta_ip"] and net["hostname"] == "line3"
+        assert b"factory-secret-9" not in body
+        assert call(api + "/api/wifi", {"hostname": "line4"})[0] == 200          # name only: password kept
+        assert d.sta_pass == "factory-secret-9"
+        assert VirtualDevice(state_file=f).sta_ssid == "FactoryNet"              # survives a restart
+        net = json.loads(call(api + "/api/wifi", {"ssid": "Nowhere", "pass": ""})[1])["net"]
+        assert net["sta_status"] == "network not found" and not net["sta_connected"]
+        net = json.loads(call(api + "/api/wifi", {"ssid": ""})[1])["net"]
+        assert net["sta_status"] == "not configured"
+    finally:
+        srv.shutdown()

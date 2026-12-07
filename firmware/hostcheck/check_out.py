@@ -114,5 +114,28 @@ check(any(r["defrost_request"] == "1" for r in recs), "defrost request visible i
 cleared = [r for r in rows if r[2] == "/api/log/clear"]
 check(cleared and json.loads(cleared[0][5])["log"]["records"] == 0 and
       find(634, "GET", "/api/log.csv")[5].strip().endswith(" " + ",".join(header)), "clearing the log leaves only the header")
+# ---- WiFi station + mDNS name
+scan = [r for r in rows if r[2] == "/api/wifi/scan"]
+nets = json.loads(scan[-1][5])
+check([json.loads(r[5])["running"] for r in scan] == [True, True, False] and
+      [n["ssid"] for n in nets["networks"]] == ["FactoryNet", 'Guest "x"'] and nets["networks"][0]["rssi_dbm"] == -48 and
+      nets["networks"][1]["open"], "network scan is asynchronous, one entry per SSID (strongest), open networks marked")
+wifi = posts("/api/wifi", 14)
+check([r[4] for r in wifi] == ["400", "400", "400", "400", "200"],
+      "WiFi settings validated (password for a new network, 8-64 chars, hostname format, pass without ssid)")
+net = json.loads(wifi[-1][5])["net"]
+check(net["sta_ssid"] == "FactoryNet" and net["hostname"] == "line3-evap" and net["ap_ip"] == "192.168.4.1" and
+      net["ap_ssid"].startswith("icesense-"), "state shows the joined network, the .local name (lower case) and the access point")
+check(not any("factory-secret-9" in r[5] for r in rows), "WiFi password never sent back to the browser")
+check(state_at(16)["net"]["sta_status"] == "rejected, wrong password?" and not state_at(16)["net"]["sta_connected"],
+      "wrong WiFi password reported on the page")
+s12 = state_at(12)["net"]
+check(s12["sta_connected"] and s12["sta_ip"] == "192.168.1.50" and s12["hostname"] == "icesense",
+      "default name icesense(.local), IP shown when connected")
+forget = json.loads(posts("/api/wifi", 18)[0][5])["net"]
+check(forget["sta_ssid"] == "" and forget["sta_status"] == "not configured", "network can be forgotten")
+serial = open("err.log", encoding="utf-8", errors="replace").read()
+check("own access point" in serial and "other network    : \"FactoryNet\"" in serial and "line3-evap.local" in serial
+      and "factory-secret-9" not in serial, "serial shows the WiFi setup (access point, network, .local name), never the password")
 print("biggest MQTT message bytes:", max(len(json.dumps(m, separators=(',', ':'))) for _, m, _ in msgs))
 sys.exit(1 if fails else 0)

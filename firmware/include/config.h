@@ -163,6 +163,13 @@
 // ---- Technician web page
 #define HISTORY_LEN                 900   // windows kept in RAM for the charts / CSV (30 min at 2 s)
 #define AP_SSID_PREFIX              "icesense-"
+// ---- Joining another WiFi (factory network): set on the web page, stored in NVS (secrets.h WIFI_SSID is
+// only the default until the page saves something). The access point stays on as a fallback.
+#define MDNS_DEFAULT_HOSTNAME       "icesense"   // -> http://icesense.local (unique name per device if several)
+#define STA_RETRY_FAST_MS           10000UL      // reconnect attempts right after boot / new credentials
+#define STA_FAST_TRIES              6            // then slower, because each attempt scans all channels and
+#define STA_RETRY_SLOW_MS           60000UL      //   briefly disturbs the access point
+#define STA_APPLY_DELAY_MS          800UL        // let the HTTP reply reach the browser before switching
 #define SESSION_SLOTS               4     // browsers that can stay logged in at once (phone, laptop, ...)
 #define SESSION_DAYS                7     // login cookie lifetime; a reboot logs everyone out
 #define LOGIN_MAX_FAILS             5     // wrong passwords in a row before a short lockout

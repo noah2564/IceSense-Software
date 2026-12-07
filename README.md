@@ -31,6 +31,18 @@ from the technician's browser when the page is opened; records without a set clo
 always carry `boot` and `uptime_s`. `pio run -t uploadfs` only rewrites the web partition and keeps the log; flashing a different partition table
 can erase it.
 
+### Joining the factory WiFi
+The device always keeps its own access point `icesense-xxxx` (http://192.168.4.1). On the web page, card "Network",
+it can also join another WiFi ("Search networks", pick one, password, "Save & connect"). It is then reachable on that
+network at **http://icesense.local** and at its IP address (both shown on the page and on the serial port). The
+`.local` name can be changed there; give each device its own name when several share a network. mDNS (`.local`)
+works on Windows 10+, macOS, iOS and Linux; some Android browsers and networks with client isolation do not resolve
+it, so the IP address is the fallback. Credentials are stored in NVS (`secrets.h` `WIFI_SSID`/`WIFI_PASS` are only
+the default until the page saves a network) and never sent back to a browser. While joining, the access point moves
+to the factory network's channel, so a phone on `icesense-xxxx` may drop for a few seconds. The serial port prints
+the WiFi setup at boot and after every change (access point, joined network with IP, `.local` name, why a connection
+failed: "network not found" / "wrong password?").
+
 ## Main board
 Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
 [firmware/include/config.h](firmware/include/config.h), checked against the MainBoard schematic (connector pinouts

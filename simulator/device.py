@@ -19,8 +19,11 @@ HTTP API (identical on the firmware):
     POST /api/log               {"enabled", "interval_s", "retention_h"} (partial)
     POST /api/log/clear         delete the data log
     POST /api/time {"epoch_ms"} set the wall clock from the browser (ignored once NTP has synced)
+    POST /api/wifi              {"ssid", "pass", "hostname"} (partial) join another WiFi / rename <name>.local
+    GET  /api/wifi/scan         WiFi networks in range (firmware: asynchronous, poll while "running")
 
-The simulator keeps the data log in memory and counts uptime in simulated seconds.
+The simulator pretends to join any network from its fixed scan list (any password); other SSIDs are
+"network not found". The simulator keeps the data log in memory and counts uptime in simulated seconds.
 """
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ import json
 import math
 import os
 import random
+import re
 import threading
 import time
 from dataclasses import asdict
@@ -47,8 +51,12 @@ HISTORY_LEN = 900
 LOG_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
                "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c"]
 LOG_LIMITS = {"interval_s": (2, 3600), "retention_h": (1, 24 * 366)}   # firmware: DataLog::kMin*/kMax*
-LOG_FS_BYTES = 0x4E0000 - 64 * 1024                                    # firmware LittleFS minus reserve
+LOG_FS_BYTES = 0x4A0000 - 64 * 1024                                    # firmware "logfs" partition minus reserve
 LOG_BYTES_PER_RECORD = 90
+SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # what /api/wifi/scan finds
+                {"ssid": "Office", "rssi_dbm": -67, "open": False},
+                {"ssid": "Guest", "rssi_dbm": -80, "open": True}]
+HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request",
                "cap_delta_pct", "res_log10", "temp_c", "cap_counts"]
 
@@ -78,6 +86,7 @@ class VirtualDevice:
         self._log_last_periodic = None
         self.clock_source = "none"             # "manual" (browser) or "ntp"
         self.clock_offset_s = 0.0
+        self.sta_ssid, self.sta_pass, self.hostname = "", "", "icesense"   # firmware: NVS sta_ssid/sta_pass/mdns_host
         self.listeners = []                    # called with every new window dict (MQTT bridge, tests)
         self._load_state()
         if auto_baseline and self.baseline_counts is None:
@@ -98,6 +107,9 @@ class VirtualDevice:
         self.log_enabled = bool(lg.get("enabled", True))
         self.log_interval_s = int(lg.get("interval_s", 60))
         self.log_retention_h = int(lg.get("retention_h", 168))
+        net = d.get("net", {})
+        self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")
+        self.hostname = net.get("hostname", "icesense")
 
     def _save_state(self):
         if not self.state_file:
@@ -106,7 +118,8 @@ class VirtualDevice:
             json.dump({"baseline_counts": self.baseline_counts, "relay_enabled": self.relay_enabled,
                        "params": asdict(self.params), "boot_count": self.boot_count,
                        "log": {"enabled": self.log_enabled, "interval_s": self.log_interval_s,
-                               "retention_h": self.log_retention_h}}, fh)
+                               "retention_h": self.log_retention_h},
+                       "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname}}, fh)
 
     # ---- data log (same records and triggers as firmware logWindow()) ----
     def _utc(self) -> str:
@@ -187,11 +200,55 @@ class VirtualDevice:
                              "cap_counts": self.baseline_counts or 0},
                 "relay": {"enabled": self.relay_enabled, "on": bool(w["relay_on"])},
                 "params": asdict(self.params),
-                "net": {"sta_connected": False, "mqtt_connected": False},
+                "net": self.net_status(),
                 "clock": {"set": self.clock_source != "none", "source": self.clock_source,
                           "utc": self._utc() or None},
                 "log": self.log_status(),
             }
+
+    # ---- WiFi station + mDNS name (firmware: /api/wifi, /api/wifi/scan) ----
+    def net_status(self) -> dict:
+        known = {n["ssid"]: n for n in SIM_NETWORKS}
+        up = self.sta_ssid in known
+        st = {"sta_ssid": self.sta_ssid, "sta_connected": up,
+              "sta_status": "not configured" if not self.sta_ssid else "connected" if up else "network not found",
+              "ap_ssid": "icesense-" + self.device_id[-4:], "ap_ip": "192.168.4.1", "hostname": self.hostname,
+              "mqtt_connected": False}
+        if up:
+            st.update(sta_ip="192.168.1.77", rssi_dbm=known[self.sta_ssid]["rssi_dbm"])
+        return st
+
+    def wifi_scan(self) -> dict:
+        return {"running": False, "networks": [dict(n) for n in SIM_NETWORKS]}
+
+    def set_wifi(self, d: dict) -> dict:
+        ssid, pw, host = d.get("ssid"), d.get("pass"), d.get("hostname")
+        new_host = self.hostname
+        if host is not None:
+            if not isinstance(host, str) or len(host) > 32:
+                raise ValueError("'hostname' must be text of at most 32 characters")
+            new_host = host.lower()
+            if not HOSTNAME_RE.match(new_host):
+                raise ValueError("'hostname': letters, digits and '-' only, not starting or ending with '-'")
+        new_ssid, new_pass = self.sta_ssid, self.sta_pass
+        if pw is not None and ssid is None:
+            raise ValueError("'pass' needs 'ssid'")
+        if ssid is not None:
+            if not isinstance(ssid, str) or len(ssid.encode()) > 32:
+                raise ValueError("'ssid' must be text of at most 32 characters")
+            same, new_ssid = ssid == self.sta_ssid, ssid
+            if not ssid:
+                new_pass = ""
+            elif pw is not None:
+                if not isinstance(pw, str) or (pw and not 8 <= len(pw.encode()) <= 64):
+                    raise ValueError("'pass' must be empty (open network) or 8-64 characters")
+                new_pass = pw
+            elif not same:
+                raise ValueError("'pass' is required for a new network (\"\" for an open one)")
+        with self.lock:
+            self.sta_ssid, self.sta_pass, self.hostname = new_ssid, new_pass, new_host
+            self._save_state()
+        return self.state_json()
 
     def log_status(self) -> dict:
         n = len(self.log)
@@ -201,7 +258,7 @@ class VirtualDevice:
                 "retention_h": self.log_retention_h, "records": n, "bytes": used,
                 "segments": (n + 511) // 512, "write_errors": 0,
                 "capacity_h": round(cap_records * self.log_interval_s / 3600, 1),
-                "fs_total_bytes": 0x4E0000, "fs_used_bytes": used + 24000}
+                "fs_total_bytes": 0x4A0000, "fs_used_bytes": used + 24000}
 
     def log_csv(self) -> str:
         with self.lock:
@@ -353,6 +410,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._send(200, dev.history_csv().encode(), "text/csv")
             elif self.path == "/api/log.csv":
                 self._send(200, dev.log_csv().encode(), "text/csv")
+            elif self.path == "/api/wifi/scan":
+                self._json(dev.wifi_scan())
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -377,6 +436,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.clear_log())
                 elif self.path == "/api/time":
                     self._json(dev.set_time(body))
+                elif self.path == "/api/wifi":
+                    self._json(dev.set_wifi(body))
                 else:
                     self._send(404, b"not found", "text/plain")
             except (ValueError, json.JSONDecodeError) as e:

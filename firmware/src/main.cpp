@@ -166,6 +166,13 @@ struct Last {
 static bool tempFaultActive = false, resFrontFaultActive = false, resBackFaultActive = false, fdcFaultActive = false;
 
 static char deviceId[24];
+// ---- WiFi: own access point (always on) + optional station on another network (factory WiFi).
+// Station credentials and the mDNS name live in NVS; the password is never sent back to a browser.
+static char apSsid[40], staSsid[33], staPass[65], hostName[33];
+static bool staApplyPending = false;
+static uint32_t staApplyAt = 0, staLastTry = 0;
+static uint8_t staTries = 0;
+static volatile uint8_t staLastReason = 0;   // last disconnect reason from the WiFi driver, 0 = none
 static uint32_t bootCount = 0, seqCounter = 0;
 
 struct OutMsg { String topic; String payload; };
@@ -241,6 +248,62 @@ static void loadSettings() {
   for (int i = 0; i < NPARAMS; i++) paramSet(p, PARAMS[i], prefs.getFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i])));
   det.setParams(p);
   gWindowMs = cfg.windowMs;
+}
+static bool validHostname(const char* h) {
+  const size_t n = strlen(h);
+  if (n < 1 || n > 32 || h[0] == '-' || h[n - 1] == '-') return false;
+  for (size_t i = 0; i < n; i++)
+    if (!((h[i] >= 'a' && h[i] <= 'z') || (h[i] >= '0' && h[i] <= '9') || h[i] == '-')) return false;
+  return true;
+}
+// secrets.h WIFI_SSID/WIFI_PASS are the default until the web page has saved a network (or "none").
+static void loadNet() {
+  const bool saved = prefs.isKey("sta_ssid");
+  snprintf(staSsid, sizeof staSsid, "%s", saved ? prefs.getString("sta_ssid").c_str() : WIFI_SSID);
+  snprintf(staPass, sizeof staPass, "%s", saved ? prefs.getString("sta_pass").c_str() : WIFI_PASS);
+  snprintf(hostName, sizeof hostName, "%s", prefs.isKey("mdns_host") ? prefs.getString("mdns_host").c_str() : MDNS_DEFAULT_HOSTNAME);
+  if (!validHostname(hostName)) snprintf(hostName, sizeof hostName, "%s", MDNS_DEFAULT_HOSTNAME);
+}
+static void saveNet() {
+  prefs.putString("sta_ssid", staSsid);
+  prefs.putString("sta_pass", staPass);
+  prefs.putString("mdns_host", hostName);
+}
+static const char* staStatusText() {
+  if (!staSsid[0]) return "not configured";
+  if (WiFi.status() == WL_CONNECTED) return "connected";
+  switch (staLastReason) {                   // esp_wifi_types.h wifi_err_reason_t
+    case 201: return "network not found";
+    case 15: case 202: case 204: return "rejected, wrong password?";
+    case 0: break;
+    default: return "connection failed, retrying";
+  }
+  return WiFi.status() == WL_NO_SSID_AVAIL ? "network not found" : "connecting";
+}
+static void startMdns() {
+  static bool started = false;
+  if (started) MDNS.end();
+  started = MDNS.begin(hostName);
+  if (started) MDNS.addService("http", "tcp", 80);
+  else Serial.println("WARNING: mDNS failed to start");
+}
+// Serial overview of the network setup (boot and after every change from the page). No passwords.
+static void printNetSummary() {
+  Serial.println("WiFi setup:");
+  Serial.printf("  own access point : \"%s\" (password AP_PASS in secrets.h), http://%s, %u device(s) connected\n",
+                apSsid, WiFi.softAPIP().toString().c_str(), WiFi.softAPgetStationNum());
+  if (!staSsid[0]) Serial.println("  other network    : none (access point only; add one on the web page)");
+  else if (WiFi.status() == WL_CONNECTED)
+    Serial.printf("  other network    : \"%s\" connected, http://%s, RSSI %d dBm, channel %u\n", staSsid,
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
+  else Serial.printf("  other network    : \"%s\" %s\n", staSsid, staStatusText());
+  Serial.printf("  name             : http://%s.local (also on the access point)\n", hostName);
+}
+// (Re)start the station with the current credentials; an empty SSID just disconnects.
+static void staStart() {
+  WiFi.disconnect();
+  staTries = 0; staLastReason = 0; staLastTry = millis();
+  if (staSsid[0]) WiFi.begin(staSsid, staPass);
 }
 static void saveSettings() {
   prefs.putUInt("cfgver", cfg.version);
@@ -818,7 +881,15 @@ static void stateJson(String& out) {
 
   JsonObject pr = d["params"].to<JsonObject>();
   for (int i = 0; i < NPARAMS; i++) pr[PARAMS[i].name] = paramGet(det.params(), PARAMS[i]);
-  d["net"]["sta_connected"] = WiFi.status() == WL_CONNECTED; d["net"]["mqtt_connected"] = mqttUp();
+  JsonObject net = d["net"].to<JsonObject>();
+  const bool staUp = WiFi.status() == WL_CONNECTED;
+  char staIp[16], apIp[16];
+  snprintf(staIp, sizeof staIp, "%s", WiFi.localIP().toString().c_str());
+  snprintf(apIp, sizeof apIp, "%s", WiFi.softAPIP().toString().c_str());
+  net["sta_ssid"] = (const char*)staSsid; net["sta_status"] = staStatusText(); net["sta_connected"] = staUp;
+  if (staUp) { net["sta_ip"] = (const char*)staIp; net["rssi_dbm"] = WiFi.RSSI(); }
+  net["ap_ssid"] = (const char*)apSsid; net["ap_ip"] = (const char*)apIp; net["hostname"] = (const char*)hostName;
+  net["mqtt_connected"] = mqttUp();
   serializeJson(d, out);
 }
 // ---- login: own page + session cookie (the browser's basic-auth popup cannot be styled)
@@ -1001,6 +1072,75 @@ static void setupWeb() {
     dataLog.stream([](const char* b, size_t n) { web.sendContent(b, n); });
     web.sendContent("");
   });
+  // Join another WiFi (factory network) and/or rename the device on the network (<hostname>.local).
+  // {"ssid": "", ...} forgets the network. "pass" may be left out to keep the stored one for the same SSID.
+  web.on("/api/wifi", HTTP_POST, []() {
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
+    JsonVariantConst ss = d["ssid"], pw = d["pass"], hn = d["hostname"];
+    char host[33]; snprintf(host, sizeof host, "%s", hostName);
+    if (!hn.isNull()) {
+      if (!hn.is<const char*>() || strlen(hn.as<const char*>()) > 32) { web.send(400, "text/plain", "'hostname' must be text of at most 32 characters"); return; }
+      snprintf(host, sizeof host, "%s", hn.as<const char*>());
+      for (char* c = host; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A';
+      if (!validHostname(host)) { web.send(400, "text/plain", "'hostname': letters, digits and '-' only, not starting or ending with '-'"); return; }
+    }
+    char ssid[33], pass[65];
+    snprintf(ssid, sizeof ssid, "%s", staSsid); snprintf(pass, sizeof pass, "%s", staPass);
+    if (!pw.isNull() && ss.isNull()) { web.send(400, "text/plain", "'pass' needs 'ssid'"); return; }
+    if (!ss.isNull()) {
+      if (!ss.is<const char*>() || strlen(ss.as<const char*>()) > 32) { web.send(400, "text/plain", "'ssid' must be text of at most 32 characters"); return; }
+      const bool same = !strcmp(ss.as<const char*>(), staSsid);
+      snprintf(ssid, sizeof ssid, "%s", ss.as<const char*>());
+      if (!ssid[0]) pass[0] = 0;
+      else if (!pw.isNull()) {
+        const size_t n = pw.is<const char*>() ? strlen(pw.as<const char*>()) : 0;
+        if (!pw.is<const char*>() || (n != 0 && (n < 8 || n > 64))) {
+          web.send(400, "text/plain", "'pass' must be empty (open network) or 8-64 characters"); return;
+        }
+        snprintf(pass, sizeof pass, "%s", pw.as<const char*>());
+      } else if (!same) { web.send(400, "text/plain", "'pass' is required for a new network (\"\" for an open one)"); return; }
+    }
+    const bool staChanged = strcmp(ssid, staSsid) || strcmp(pass, staPass), hostChanged = strcmp(host, hostName);
+    snprintf(staSsid, sizeof staSsid, "%s", ssid); snprintf(staPass, sizeof staPass, "%s", pass);
+    snprintf(hostName, sizeof hostName, "%s", host);
+    saveNet();
+    if (hostChanged) { WiFi.setHostname(hostName); startMdns(); }   // DHCP name follows at the next (re)connect
+    if (staChanged || (!pw.isNull() && ssid[0])) {   // also retry when the same credentials are saved again
+      staApplyPending = true; staApplyAt = millis() + STA_APPLY_DELAY_MS;
+      staLastReason = 0;
+    }
+    Serial.printf("WiFi settings saved from the web page%s\n", staApplyPending ? ", switching network" : "");
+    printNetSummary();
+    sendState();
+  });
+  // Networks in range. Asynchronous: the first calls answer {"running":true}; poll until the list comes.
+  web.on("/api/wifi/scan", HTTP_GET, []() {
+    if (!authed()) return;
+    int16_t n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_FAILED) n = WiFi.scanNetworks(true);
+    if (n == WIFI_SCAN_RUNNING) { web.send(200, "application/json", "{\"running\":true}"); return; }
+    if (n < 0) { web.send(503, "text/plain", "WiFi busy, search again in a few seconds"); return; }
+    JsonDocument d;
+    d["running"] = false;
+    JsonArray arr = d["networks"].to<JsonArray>();
+    for (int i = 0; i < n && arr.size() < 30; i++) {          // strongest entry per SSID, hidden ones skipped
+      String name = WiFi.SSID(i);
+      if (!name.length()) continue;
+      bool best = true;
+      for (int j = 0; j < n && best; j++)
+        if (j != i && WiFi.SSID(j) == name.c_str() && (WiFi.RSSI(j) > WiFi.RSSI(i) || (WiFi.RSSI(j) == WiFi.RSSI(i) && j < i))) best = false;
+      if (!best) continue;
+      JsonObject o = arr.add<JsonObject>();
+      o["ssid"] = name; o["rssi_dbm"] = WiFi.RSSI(i); o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+    String out;
+    serializeJson(d, out);
+    web.send(200, "application/json", out);
+  });
   // The access point has no internet, so without a WiFi network the device never gets NTP time. The
   // page sends the browser's clock; NTP, when available, always wins.
   web.on("/api/time", HTTP_POST, []() {
@@ -1099,21 +1239,35 @@ static void connectMqtt() {
 }
 #endif
 static void serviceNetwork(uint32_t now) {
-  static uint32_t lastWifiTry = 0, lastMqttTry = (uint32_t)-5000;
+  static uint32_t lastMqttTry = (uint32_t)-5000;
   static bool staUp = false;
+  static uint8_t apClients = 0;
+  const uint8_t nowClients = WiFi.softAPgetStationNum();
+  if (nowClients != apClients) {
+    Serial.printf("WiFi: %u device(s) connected to the access point \"%s\"\n", nowClients, apSsid);
+    apClients = nowClients;
+  }
+  if (staApplyPending && (int32_t)(now - staApplyAt) >= 0) { staApplyPending = false; staStart(); }
   bool up = WiFi.status() == WL_CONNECTED;
   if (up != staUp) {
     staUp = up;
-    if (up) Serial.printf("WiFi connected to \"%s\": IP %s, RSSI %d dBm\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    else    Serial.println("WiFi connection lost");
+    if (up && !staSsid[0]) {
+      // stale link while the station is being switched off: nothing to report
+    } else if (up) {
+      staTries = 0; staLastReason = 0;
+      Serial.printf("WiFi: joined \"%s\": http://%s.local or http://%s, RSSI %d dBm, channel %u "
+                    "(the access point follows this channel)\n", staSsid, hostName,
+                    WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
+    } else if (staSsid[0]) Serial.printf("WiFi: lost \"%s\", reconnecting\n", staSsid);
+    else Serial.println("WiFi: left the network");
   }
-  if (strlen(WIFI_SSID) && !up) {
-    if (now - lastWifiTry > 10000) {
-      lastWifiTry = now;
-      wl_status_t st = WiFi.status();
-      Serial.printf("WiFi: not connected to \"%s\" (%s), retrying\n", WIFI_SSID,
-                    st == WL_NO_SSID_AVAIL ? "network not found" : st == WL_CONNECT_FAILED ? "connect failed, check password" : "no link yet");
-      WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASS);
+  if (staSsid[0] && !up) {
+    const uint32_t every = staTries < STA_FAST_TRIES ? STA_RETRY_FAST_MS : STA_RETRY_SLOW_MS;
+    if (now - staLastTry > every && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {   // never abort a scan
+      staLastTry = now;
+      if (staTries < 255) staTries++;
+      Serial.printf("WiFi: not connected to \"%s\" (%s), retrying\n", staSsid, staStatusText());
+      WiFi.disconnect(); WiFi.begin(staSsid, staPass);
     }
     return;
   }
@@ -1155,15 +1309,23 @@ void setup() {
                 cfg.logEnabled ? "on" : "off", (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
                 (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
 
+  loadNet();
+  WiFi.persistent(false);              // credentials live in our NVS keys only, not in the WiFi driver's
+  WiFi.setHostname(hostName);          // DHCP name on the factory network; must be set before WiFi.mode()
   WiFi.mode(WIFI_AP_STA);
-  char ap[40];
-  snprintf(ap, sizeof ap, "%s%s", AP_SSID_PREFIX, deviceId + strlen(deviceId) - 4);
-  WiFi.softAP(ap, AP_PASS);
+  snprintf(apSsid, sizeof apSsid, "%s%s", AP_SSID_PREFIX, deviceId + strlen(deviceId) - 4);
+  WiFi.softAP(apSsid, AP_PASS);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { staLastReason = info.wifi_sta_disconnected.reason; },
+               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (!dnsServer.start(53, "*", IPAddress(192, 168, 4, 1)))
     Serial.println("WARNING: DNS responder failed to start");
   sntp_set_time_sync_notification_cb([](struct timeval*) { clockSource = ClockSource::Ntp; });
-  if (strlen(WIFI_SSID)) { WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); configTime(0, 0, "pool.ntp.org", "time.google.com"); }
-  MDNS.begin(ap);
+  configTime(0, 0, "pool.ntp.org", "time.google.com");   // syncs whenever a network with internet is joined
+  WiFi.setAutoReconnect(true);
+  if (staSsid[0]) WiFi.begin(staSsid, staPass);
+  staLastTry = millis();
+  startMdns();
+  printNetSummary();
 #if MQTT_ENABLED
   #ifdef MQTT_USE_TLS
   netClient.setCACert(MQTT_CA_CERT);

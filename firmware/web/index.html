@@ -85,6 +85,24 @@ details summary{cursor:pointer;font-weight:600}
 </section>
 
 <section class="card">
+  <b>Network</b>
+  <div class="mut" id="netInfo" style="margin-top:4px">&ndash;</div>
+  <div class="btns" id="netLinks"></div>
+  <div class="note">The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</div>
+  <div class="params" style="margin-top:10px">
+    <label>WiFi network (SSID)<input id="wSsid" list="wList" maxlength="32" autocomplete="off" spellcheck="false"><datalist id="wList"></datalist></label>
+    <label>Password<input type="password" id="wPass" maxlength="64" autocomplete="new-password" placeholder="unchanged"></label>
+    <label>Name on the network (.local)<input id="wHost" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  </div>
+  <div class="btns">
+    <button class="primary" id="bWifiSave">Save &amp; connect</button>
+    <button id="bScan">Search networks</button>
+    <button id="bWifiForget">Forget network</button>
+  </div>
+  <div class="note" id="wifiMsg"></div>
+</section>
+
+<section class="card">
   <b>Calibration &amp; output</b>
   <div class="note">1. Make sure the sensor is clean and dry (no deposit). 2. Capture baseline. All capacitance changes are measured against it. It is stored on the device.</div>
   <div class="btns">
@@ -106,7 +124,7 @@ details summary{cursor:pointer;font-weight:600}
 <script>
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null?"–":Number(v).toFixed(d);
-let cur=null, paramsBuilt=false, logBuilt=false, timeSent=false;
+let cur=null, paramsBuilt=false, logBuilt=false, netBuilt=false, timeSent=false;
 
 function loggedOut(r){if(r.status===401)location.replace("/login");}  // session expired or device rebooted
 function say(t,bad){const m=$("msg");m.textContent=t;m.className=bad?"err":"";}
@@ -136,12 +154,59 @@ function render(s){
   if(s.clock){$("clk").textContent=s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set";
     if(s.clock.source==="none"&&!timeSent){timeSent=true;api("/api/time",{epoch_ms:Date.now()}).catch(()=>{timeSent=false;});}}
   if(s.log)renderLog(s.log);
+  if(s.net&&s.net.ap_ssid!==undefined)renderNet(s.net);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
 }
+function days(h){const d=h/24;return h>=24?`${Math.round(h)} h (${d>=10?Math.round(d):d.toFixed(1).replace(/\.0$/,"")} days)`:`${Math.round(h)} h`;}
+function renderNet(n){
+  $("apName").textContent=n.ap_ssid;
+  const i=$("netInfo");
+  i.textContent=!n.sta_ssid?"Own WiFi only: not joined to another network.":
+    `“${n.sta_ssid}”: ${n.sta_status}`+(n.sta_connected?` · ${n.sta_ip} · ${n.rssi_dbm} dBm`:"");
+  i.className=n.sta_ssid&&!n.sta_connected?"warn":"mut";
+  const links=n.sta_connected?[`http://${n.hostname}.local`,`http://${n.sta_ip}`]:[];
+  const box=$("netLinks"), key=links.join(" ");
+  if(box.dataset.k!==key){box.dataset.k=key;box.replaceChildren(...links.map(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.marginRight="14px";return a;}));}
+  if(!netBuilt){$("wSsid").value=n.sta_ssid;$("wHost").value=n.hostname;$("wPass").value="";netBuilt=true;}
+}
+function wifiSay(t,bad){const m=$("wifiMsg");m.textContent=t;m.className="note"+(bad?" err":"");}
+async function saveWifi(body){
+  try{const r=await api("/api/wifi",body);netBuilt=false;render(r);
+    wifiSay(body.ssid===""?"Network forgotten.":body.ssid!==undefined?"Saved. Joining “"+body.ssid+"”: watch the status above (this page may pause for a few seconds).":"Saved.");}
+  catch(e){wifiSay("Rejected: "+e.message,true);}
+}
+$("bWifiSave").onclick=()=>{
+  const ssid=$("wSsid").value.trim(), pass=$("wPass").value, host=$("wHost").value.trim().toLowerCase(), n=cur&&cur.net||{};
+  const body={};
+  if(host&&host!==n.hostname)body.hostname=host;
+  if(ssid!==(n.sta_ssid||"")||pass){
+    if(!ssid){wifiSay("Enter a network name, or use “Forget network”.",true);return;}
+    body.ssid=ssid;
+    if(pass)body.pass=pass;
+    else if(ssid!==n.sta_ssid){if(!confirm("No password entered. Is “"+ssid+"” an open network?"))return;body.pass="";}
+  }
+  if(!Object.keys(body).length){wifiSay("Nothing changed.");return;}
+  saveWifi(body);
+};
+$("bWifiForget").onclick=()=>{
+  if(!confirm("Leave the other network? The device stays reachable on its own WiFi only."))return;
+  saveWifi({ssid:""});
+};
+$("bScan").onclick=async()=>{
+  const b=$("bScan");b.disabled=true;wifiSay("Searching…");
+  try{
+    let r;
+    for(let i=0;i<20;i++){r=await api("/api/wifi/scan");if(!r.running)break;await new Promise(f=>setTimeout(f,1000));}
+    if(r.running)throw new Error("no answer, try again");
+    $("wList").replaceChildren(...r.networks.map(x=>{const o=document.createElement("option");o.value=x.ssid;o.label=`${x.rssi_dbm} dBm${x.open?", open":""}`;return o;}));
+    wifiSay(r.networks.length?`${r.networks.length} networks found: `+r.networks.map(x=>`${x.ssid} (${x.rssi_dbm} dBm${x.open?", open":""})`).join(", ")+". Pick one in the network field.":"No networks found.");
+  }catch(e){wifiSay("Search failed: "+e.message,true);}
+  b.disabled=false;
+};
 function renderLog(l){
   const kb=l.bytes/1024, size=kb>=1024?(kb/1024).toFixed(1)+" MB":kb.toFixed(0)+" kB";
   let t=!l.ready?"data log not available (flash filesystem failed)":
-    (l.enabled?"on":"off")+" · "+l.records+" records ("+size+") · every "+l.interval_s+" s · keeping "+l.retention_h+" h · flash holds about "+Math.round(l.capacity_h)+" h";
+    (l.enabled?"on":"off")+" · "+l.records+" records ("+size+") · every "+l.interval_s+" s · keeping "+days(l.retention_h)+" · flash holds about "+days(l.capacity_h);
   const short=l.ready&&l.capacity_h<l.retention_h;
   if(short)t+=" · flash is too small for the retention at this interval: older data is deleted sooner";
   if(l.write_errors)t+=" · "+l.write_errors+" write errors";

@@ -22,6 +22,14 @@
 - Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
   touch the PC clock.
 
+## WiFi (feat/wifi-provisioning)
+- AP `icesense-xxxx` always on; station credentials + mDNS name from the web page (`/api/wifi`, NVS `sta_ssid`,
+  `sta_pass`, `mdns_host`; `secrets.h` WIFI_SSID only until NVS has `sta_ssid`). Default name `icesense.local`.
+- Retries: 6 x 10 s, then 60 s (each attempt disturbs the AP). New credentials are applied 800 ms after the HTTP
+  reply. `WiFi.persistent(false)`; hostname set before `WiFi.mode()`.
+- ArduinoJson is pinned to 7.4.3 in platformio.ini and hostcheck/run.sh: string storage differs between 7.x
+  versions (7.2 kept `const char*` by pointer), so a local String must be assigned as String, not `.c_str()`.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found
