@@ -13,3 +13,5 @@ hostcheck/err.log
 .vscode/ipch
 # host-check test credentials, not real ones
 !hostcheck/stubs/secrets.h
+# clangd build info: `pio run -t compiledb` (absolute paths, machine-specific)
+compile_commands.json

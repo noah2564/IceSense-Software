@@ -17,6 +17,11 @@
 //   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
 //   J7 test pad on the heater MOSFET drain. U5 LM75B (A2..A0 = GND -> 0x48) is on Wire.
 //   No I2C pull-up resistors exist on the main board or the DevKit (see I2C_CLOCK_HZ).
+#if defined(__has_include)
+  #if __has_include(<sdkconfig.h>)
+    #include <sdkconfig.h>   // CONFIG_IDF_TARGET_*: lets the editor check this file on its own, too
+  #endif
+#endif
 #if !CONFIG_IDF_TARGET_ESP32S3
   #error "ICE-SENSE firmware requires ESP32-S3"
 #endif
@@ -199,7 +204,6 @@
 #define LOG_FS_RESERVE_BYTES        (64UL * 1024UL)  // kept free for the web pages and LittleFS itself
 #define LOG_CSV_HEADER "boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request," \
                        "heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c\n"
-
 // ---- MQTT (optional, research phase)
 #define OUTQ_MAX            20      // messages kept in RAM while offline (oldest dropped first)
 #define MQTT_BUFFER_BYTES   4096
