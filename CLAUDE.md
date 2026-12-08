@@ -37,7 +37,9 @@
 
 ## Chip temperature (feat/chip-temp)
 - `temperatureRead()` (ESP32-S3 on-die sensor) every `CHIP_TEMP_INTERVAL_MS` -> `internal_temp_c` in `/api/state`, MQTT
-  status `system` and the page's Status card. Health value only (reads above ambient); not in the data log.
+  status `system` and the page's Status card. Health value only (reads above ambient).
+- Also `chip_temp_c` as the last column of the chart CSV (dashed line, right axis, on the coil-temperature chart)
+  and of the data log. Log rows written before 0.3.x+chip have one column less.
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).

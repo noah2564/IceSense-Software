@@ -234,19 +234,21 @@ function parseCsv(t){
   const L=t.trim().split("\n");const h=L[0].split(",");
   return L.slice(1).map(l=>{const c=l.split(",");const o={};h.forEach((k,i)=>o[k]=c[i]===""||c[i]==="nan"?null:isNaN(c[i])?c[i]:+c[i]);return o;});
 }
-function chart(cv,rows,key,label,color,fixed){
+function chart(cv,rows,key,label,color,fixed,s2){
   const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
   const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
   const css=getComputedStyle(document.body);
   const fg=css.getPropertyValue("--mut").trim(),line=css.getPropertyValue("--line").trim();
   const pts=rows.filter(r=>r[key]!=null);
-  g.font="12px system-ui";g.fillStyle=fg;g.fillText(label,6,13);
+  g.font="12px system-ui";g.fillStyle=s2?color:fg;g.fillText(label,6,13);
+  const p2=s2?rows.filter(r=>r[s2.key]!=null):[];
+  if(s2){g.fillStyle=s2.color;g.textAlign="right";g.fillText(s2.label+" (right axis)",w-6,13);g.textAlign="left";}
   if(pts.length<2)return;
   let lo=Math.min(...pts.map(r=>r[key])),hi=Math.max(...pts.map(r=>r[key]));
   if(fixed){lo=Math.min(lo,fixed[0]);hi=Math.max(hi,fixed[1]);}
   if(hi-lo<1e-9){hi=lo+1;}
   const pad=(hi-lo)*.08;lo-=pad;hi+=pad;
-  const t0=rows[0].uptime_s,t1=rows[rows.length-1].uptime_s||t0+1,L=44,R=6,T=18,B=6;
+  const t0=rows[0].uptime_s,t1=rows[rows.length-1].uptime_s||t0+1,L=44,R=s2?40:6,T=18,B=6;
   const X=t=>L+(t-t0)/(t1-t0||1)*(w-L-R),Y=v=>T+(1-(v-lo)/(hi-lo))*(h-T-B);
   g.strokeStyle=line;g.lineWidth=1;
   for(let i=0;i<=3;i++){const v=lo+(hi-lo)*i/3,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=fg;g.fillText(v.toFixed(Math.abs(hi-lo)<10?2:0),2,y+4);}
@@ -257,6 +259,13 @@ function chart(cv,rows,key,label,color,fixed){
   g.globalAlpha=1;
   g.strokeStyle=color;g.lineWidth=1.6;g.beginPath();
   pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+  if(p2.length<2)return;   // second series on its own right-hand axis (very different range)
+  let a=Math.min(...p2.map(r=>r[s2.key])),b=Math.max(...p2.map(r=>r[s2.key]));
+  if(b-a<2){const m=(a+b)/2;a=m-1;b=m+1;}const q=(b-a)*.08;a-=q;b+=q;
+  const Y2=v=>T+(1-(v-a)/(b-a))*(h-T-B);g.fillStyle=s2.color;
+  for(let i=0;i<=3;i++){const v=a+(b-a)*i/3;g.fillText(v.toFixed(Math.abs(b-a)<10?1:0),w-R+4,Y2(v)+4);}
+  g.strokeStyle=s2.color;g.lineWidth=1.6;g.setLineDash([5,3]);g.beginPath();
+  p2.forEach((r,i)=>{const x=X(r.uptime_s),y=Y2(r[s2.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.setLineDash([]);
 }
 async function history(){
   try{
@@ -266,7 +275,7 @@ async function history(){
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10]);
     chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"));
-    chart($("c3"),rows,"temp_c","coil temperature (°C)",col("--ok"),[-5,5]);
+    chart($("c3"),rows,"temp_c","coil temperature (°C)",col("--ok"),[-5,5],{key:"chip_temp_c",label:"chip °C",color:col("--mut")});
   }catch(e){}
 }
 

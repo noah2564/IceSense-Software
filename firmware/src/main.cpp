@@ -169,7 +169,7 @@ static SemaphoreHandle_t rollMux;
 static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
-struct Hist { uint32_t ms; uint8_t state, defrost; float thick, cap, resl, temp, counts; };
+struct Hist { uint32_t ms; uint8_t state, defrost; float thick, cap, resl, temp, counts, chipTemp; };
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
 
@@ -563,15 +563,16 @@ static void logWindow(bool changed) {
   else if (changed) trigger = "change";
   else if (dataLog.periodicDue(now)) trigger = "periodic";
   else return;
-  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", line[200];
+  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", chip[16] = "", line[220];
   utcIso(ts, sizeof ts);
   if (!isnan(last.cap)) snprintf(cap, sizeof cap, "%.3f", last.cap);
   if (!isnan(last.counts)) snprintf(counts, sizeof counts, "%.1f", last.counts);
   if (!isnan(last.resl)) snprintf(resl, sizeof resl, "%.4f", last.resl);
   if (!isnan(last.temp)) snprintf(temp, sizeof temp, "%.2f", last.temp);
-  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
+  if (!isnan(chipTempC)) snprintf(chip, sizeof chip, "%.1f", chipTempC);
+  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
            ts, trigger, (int)last.state, icedetect::stateName(last.state), last.thick, last.defrost ? 1 : 0,
-           heater.isOn() ? 1 : 0, cap, counts, resl, temp);
+           heater.isOn() ? 1 : 0, cap, counts, resl, temp, chip);
   dataLog.append(line);
   if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(now);
   logBootPending = false;
@@ -826,7 +827,7 @@ static void processWindow(RawWindow& w) {
   Serial.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
 
   Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (float)out.thickness_mm,
-         (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean};
+         (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean, chipTempC};
   histPush(h);
 
   bool tempFault = w.temp.n == 0;
@@ -1020,16 +1021,17 @@ static bool bodyJson(JsonDocument& d) {
 static void historyCsv() {
   web.setContentLength(CONTENT_LENGTH_UNKNOWN);
   web.send(200, "text/csv", "");
-  web.sendContent("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts\n");
+  web.sendContent("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts,chip_temp_c\n");
   String chunk;
   char line[160];
   for (int i = 0; i < histN; i++) {
     const Hist& h = hist[(histHead + i) % HISTORY_LEN];
     auto f = [](char* b, size_t n, float v, const char* fmt) { if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v); };
-    char c1[16], c2[16], c3[16];
+    char c1[16], c2[16], c3[16], c4[16];
     f(c1, sizeof c1, h.cap, "%.3f"); f(c2, sizeof c2, h.resl, "%.4f"); f(c3, sizeof c3, h.temp, "%.3f");
-    snprintf(line, sizeof line, "%.1f,%u,%s,%.3f,%u,%s,%s,%s,%.1f\n", h.ms / 1000.0, h.state,
-             icedetect::stateName((State)h.state), h.thick, h.defrost, c1, c2, c3, h.counts);
+    f(c4, sizeof c4, h.chipTemp, "%.1f");
+    snprintf(line, sizeof line, "%.1f,%u,%s,%.3f,%u,%s,%s,%s,%.1f,%s\n", h.ms / 1000.0, h.state,
+             icedetect::stateName((State)h.state), h.thick, h.defrost, c1, c2, c3, h.counts, c4);
     chunk += line;
     if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; }
   }

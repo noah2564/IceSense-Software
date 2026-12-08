@@ -103,7 +103,8 @@ log_rows = log_resp[log_resp.index("boot,uptime_s"):].split(" ")
 header = log_rows[0].split(",")
 recs = [dict(zip(header, l.split(","))) for l in log_rows[1:] if l]
 check(header == ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
-                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c"], "data log CSV has the agreed columns")
+                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c"], "data log CSV has the agreed columns")
+check(recs and all(r.get("chip_temp_c") for r in recs), "chip temperature in every data log record")
 check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
 periodic = [float(r["uptime_s"]) for r in recs if r["trigger"] == "periodic"]
 gaps = [b - a for a, b in zip(periodic, periodic[1:])]

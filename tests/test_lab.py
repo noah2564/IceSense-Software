@@ -33,7 +33,7 @@ def test_replay_reproduces_device_and_fits_thickness(tmp_path):
     rows = list(csv.DictReader(io.StringIO(dev.history_csv())))
     ref = tmp_path / "ref.csv"
     with open(ref, "w", newline="") as fh:
-        w = csv.DictWriter(fh, COLUMNS + ["ruler_mm"]); w.writeheader()
+        w = csv.DictWriter(fh, COLUMNS + ["ruler_mm"], extrasaction="ignore"); w.writeheader()
         for r in rows[150:160]:
             w.writerow({**r, "ruler_mm": abs(float(r["cap_delta_pct"])) * 0.2})   # true factor 0.2
     out = subprocess.run([sys.executable, os.path.join(ROOT, "lab", "replay.py"), str(ref), "--reference-col", "ruler_mm"],
