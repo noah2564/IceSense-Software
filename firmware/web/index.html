@@ -261,11 +261,12 @@ function chart(cv,rows,key,label,color,fixed,s2){
   pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
   if(p2.length<2)return;   // second series on its own right-hand axis (very different range)
   let a=Math.min(...p2.map(r=>r[s2.key])),b=Math.max(...p2.map(r=>r[s2.key]));
-  if(b-a<2){const m=(a+b)/2;a=m-1;b=m+1;}const q=(b-a)*.08;a-=q;b+=q;
+  if(b-a<6){const m=(a+b)/2;a=m-3;b=m+3;}   // coarse sensor: don't zoom into its steps
+ const q=(b-a)*.08;a-=q;b+=q;
   const Y2=v=>T+(1-(v-a)/(b-a))*(h-T-B);g.fillStyle=s2.color;
   for(let i=0;i<=3;i++){const v=a+(b-a)*i/3;g.fillText(v.toFixed(Math.abs(b-a)<10?1:0),w-R+4,Y2(v)+4);}
-  g.strokeStyle=s2.color;g.lineWidth=1.6;g.setLineDash([5,3]);g.beginPath();
-  p2.forEach((r,i)=>{const x=X(r.uptime_s),y=Y2(r[s2.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.setLineDash([]);
+  g.strokeStyle=s2.color;g.lineWidth=1.2;g.beginPath();
+  p2.forEach((r,i)=>{const x=X(r.uptime_s),y=Y2(r[s2.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
 }
 async function history(){
   try{

@@ -156,7 +156,8 @@
 #define MIN_WINDOW_S                1
 #define MAX_WINDOW_S                60
 #define STATUS_INTERVAL_S           60
-#define CHIP_TEMP_INTERVAL_MS       5000UL   // ESP32 on-die temperature sensor read interval (shown as internal_temp_c)
+#define CHIP_TEMP_INTERVAL_MS       1000UL   // ESP32 on-die temperature sensor read interval (shown as internal_temp_c)
+#define CHIP_TEMP_SMOOTHING         0.1f     // exponential average weight per reading (~10 s time constant)
 #define ROLL_LEN                    20    // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES        10
 #define WIN_QUEUE_LEN               8     // finished windows waiting for the main loop
