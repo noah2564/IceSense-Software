@@ -70,6 +70,7 @@ def test_state_endpoint(dev, api):
     assert code == 200 and s["state_name"] == "ice" and s["thickness_calibrated"] is False
     assert s["baseline"]["captured"] and s["relay"] == {"enabled": False, "on": False}
     assert s["params"]["ice_pct"] == 20.0
+    assert isinstance(s["internal_temp_c"], float)
 
 
 def test_history_csv_columns_and_rows(dev, api):

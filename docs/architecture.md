@@ -80,7 +80,8 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 `retention_h`, partial), `POST /api/log/clear`, `POST /api/time {"epoch_ms"}` (sets the clock from the browser
 unless NTP has synced; MQTT then reports `ts_source: "manual"`), `POST /api/wifi` (`ssid`, `pass`, `hostname`,
 partial; `ssid:""` forgets the network, `pass` may be omitted to keep it for the same SSID), `GET /api/wifi/scan`
-(asynchronous: `{"running":true}` until the list is ready). `/api/state` includes `log`, `clock` and `net`
+(asynchronous: `{"running":true}` until the list is ready). `/api/state` includes `internal_temp_c` (ESP32 on-die
+sensor, read every 5 s; the chip runs above ambient, so it is a health value, not a measurement), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 

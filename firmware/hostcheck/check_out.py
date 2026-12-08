@@ -58,6 +58,8 @@ def find(t, method, path, auth="auth"):
     return next(r for r in rows if int(r[0]) == t and r[1] == method and r[2] == path and r[3] == auth)
 def state_at(t): return json.loads(find(t, "GET", "/api/state")[5])
 check(find(6, "GET", "/api/state", "noauth")[4] == "401", "request without credentials is refused (401)")
+check(abs(state_at(12).get("internal_temp_c", 0) - 41.25) <= 0.06, "chip temperature in /api/state")
+check(status and status["system"].get("internal_temp_c") is not None, "chip temperature in the MQTT status")
 for path in ("/generate_204", "/hotspot-detect.html", "/connecttest.txt"):
     row = find(0, "GET", path, "noauth")
     check(row[4] == "302" and "Location: /" in row[5], f"{path} redirects unauthenticated clients to /")

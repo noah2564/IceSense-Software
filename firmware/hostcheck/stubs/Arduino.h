@@ -74,6 +74,7 @@ inline void digitalWrite(int, int) {}
 inline void analogSetAttenuation(int) {}
 inline uint32_t analogReadMilliVolts(int pin) { return (uint32_t)(pin == 7 || pin == 35 ? g_ntc_mv : g_res_mv); }
 inline uint32_t touchRead(int) { return (uint32_t)g_touch; }
+inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
 
 struct EspStub {
   String getChipModel() { return String("ESP32-S3"); }

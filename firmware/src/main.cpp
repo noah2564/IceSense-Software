@@ -197,6 +197,15 @@ static std::deque<OutMsg> outq;
 static uint32_t txOk = 0, txFail = 0, dropped = 0, reconnects = 0;
 static String cmdInbox;
 static uint32_t rebootAt = 0, nextStatusMs = 0;
+// ESP32-S3 on-die temperature sensor: the chip itself (runs above ambient), not the coil or the room.
+static float chipTempC = NAN;
+static uint32_t nextChipTempMs = 0;
+static void readChipTemp(uint32_t now) {
+  if ((int32_t)(now - nextChipTempMs) < 0) return;
+  nextChipTempMs = now + CHIP_TEMP_INTERVAL_MS;
+  const float t = temperatureRead();
+  chipTempC = (isnan(t) || t < -40 || t > 150) ? NAN : t;
+}
 [[maybe_unused]] static bool bootEventSent = false;
 
 // ============================================================================ helpers
@@ -740,6 +749,7 @@ static void sendStatus() {
   JsonObject sys = st["system"].to<JsonObject>();
   sys["free_heap_bytes"] = ESP.getFreeHeap(); sys["min_free_heap_bytes"] = ESP.getMinFreeHeap();
   sys["cpu_freq_mhz"] = ESP.getCpuFreqMHz(); sys["reset_reason"] = resetReasonStr();
+  if (!isnan(chipTempC)) sys["internal_temp_c"] = rnd(chipTempC, 1);
   JsonObject b = st["buffering"].to<JsonObject>();
   b["storage"] = "ram"; b["queued_messages"] = (uint32_t)outq.size(); b["capacity_messages"] = OUTQ_MAX;
   b["dropped_messages"] = dropped + winDropped; b["overflow_policy"] = "drop_oldest";
@@ -923,6 +933,7 @@ static void stateJson(String& out) {
 
   d["heater"]["on"] = heater.isOn();
   if (gHeaterTempMs != 0) d["heater"]["temp_c"] = rnd(gHeaterTempC, 2);
+  if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
 
   JsonObject pr = d["params"].to<JsonObject>();
   for (int i = 0; i < NPARAMS; i++) pr[PARAMS[i].name] = paramGet(det.params(), PARAMS[i]);
@@ -1344,7 +1355,8 @@ void setup() {
   bootCount = prefs.getUInt("boot", 0) + 1;
   prefs.putUInt("boot", bootCount);
   snprintf(deviceId, sizeof deviceId, "esp32-%012llx", (unsigned long long)ESP.getEfuseMac());
-  Serial.printf("\n%s fw %s boot #%lu\n", deviceId, FW_VERSION, (unsigned long)bootCount);
+  readChipTemp(millis());
+  Serial.printf("\n%s fw %s boot #%lu, chip %.1f C\n", deviceId, FW_VERSION, (unsigned long)bootCount, chipTempC);
   if (!strcmp(UI_PASS, "change-me-now")) Serial.println("WARNING: default UI password, change it in secrets.h");
 
   dropOversizedFs("spiffs");
@@ -1401,6 +1413,7 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   heaterTick(now);
+  readChipTemp(now);
   dnsServer.processNextRequest();
   web.handleClient();
   serviceNetwork(now);

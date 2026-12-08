@@ -56,6 +56,7 @@ details summary{cursor:pointer;font-weight:600}
     <div class="row"><span>Coil temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Baseline</span><b id="base">&ndash;</b></div>
     <div class="row"><span>Relay output</span><b id="relay">&ndash;</b></div>
+    <div class="row"><span>Chip temperature</span><b><span id="chipT">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Uptime</span><b id="up">&ndash;</b></div>
     <div class="row"><span>Device clock (UTC)</span><b id="clk">&ndash;</b></div>
   </section>
@@ -150,6 +151,7 @@ function render(s){
   $("base").textContent=s.baseline.captured?"captured ("+Math.round(s.baseline.cap_counts)+" counts)":"NOT captured";
   $("relay").textContent=s.relay.enabled?(s.relay.on?"enabled, ON":"enabled, off"):"disabled";
   $("bRelay").textContent="Relay: "+(s.relay.enabled?"disable":"enable");
+  $("chipT").textContent=fmt(s.internal_temp_c,1);
   $("up").textContent=hms(s.uptime_s);
   if(s.clock){$("clk").textContent=s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set";
     if(s.clock.source==="none"&&!timeSent){timeSent=true;api("/api/time",{epoch_ms:Date.now()}).catch(()=>{timeSent=false;});}}

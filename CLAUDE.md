@@ -35,6 +35,10 @@
 - ArduinoJson is pinned to 7.4.3 in platformio.ini and hostcheck/run.sh: string storage differs between 7.x
   versions (7.2 kept `const char*` by pointer), so a local String must be assigned as String, not `.c_str()`.
 
+## Chip temperature (feat/chip-temp)
+- `temperatureRead()` (ESP32-S3 on-die sensor) every `CHIP_TEMP_INTERVAL_MS` -> `internal_temp_c` in `/api/state`, MQTT
+  status `system` and the page's Status card. Health value only (reads above ambient); not in the data log.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

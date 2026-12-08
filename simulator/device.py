@@ -191,6 +191,7 @@ class VirtualDevice:
                 "device_id": self.device_id, "simulated": True, "fw": "sim",
                 "algorithm": {"name": ALGORITHM_NAME, "version": ALGORITHM_VERSION},
                 "uptime_s": int(self.t), "boot_count": self.boot_count, "seq": self.seq,
+                "internal_temp_c": 41.3,
                 "state": w["state"], "state_name": w["state_name"],
                 "thickness_mm": w["thickness_mm"], "thickness_calibrated": False,
                 "defrost_request": w["defrost_request"],

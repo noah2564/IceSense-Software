@@ -56,7 +56,7 @@
 #define LM75B_I2C_ADDRESS         0x48  // main-board LM75 on Wire
 #define LM75_SENSOR_ADDRESS       0x48  // sensor-board LM75A on Wire1
 
-#define TEMP_SOURCE_DETECTOR      1     // 0 = main board (Wire), 1 = sensor board (Wire1)
+#define TEMP_SOURCE_DETECTOR      0     // 0 = main board (Wire), 1 = sensor board (Wire1)
 #define TEMP_SOURCE_HEATER        0
 #define TEMP_READ_INTERVAL_MS     300   // LM75A converts in up to 300 ms
 
@@ -156,6 +156,7 @@
 #define MIN_WINDOW_S                1
 #define MAX_WINDOW_S                60
 #define STATUS_INTERVAL_S           60
+#define CHIP_TEMP_INTERVAL_MS       5000UL   // ESP32 on-die temperature sensor read interval (shown as internal_temp_c)
 #define ROLL_LEN                    20    // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES        10
 #define WIN_QUEUE_LEN               8     // finished windows waiting for the main loop
