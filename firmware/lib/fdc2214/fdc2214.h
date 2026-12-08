@@ -25,6 +25,10 @@ class FDC2214 {
   bool begin(const Config& config, uint16_t i2cTimeoutMs, uint16_t powerupDelayMs,
              uint16_t resetDelayMs, Error& error);
   bool readCode(uint32_t timeoutMs, uint32_t& code, Error& error);
+  // Diagnostic: reads MANUFACTURER_ID (0x7E, expect 0x5449) and DEVICE_ID (0x7F, expect 0x3055) at `address`,
+  // without changing the address the driver uses. lastI2cStatus() is the address probe's endTransmission() result (0 ok, 2 NACK, 5 timeout, 4 other).
+  bool readIds(uint8_t address, uint16_t& manufacturer, uint16_t& device, Error& error);
+  uint8_t lastI2cStatus() const { return lastI2cStatus_; }
   static bool codeToFrequency(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
                               uint8_t inputDivider, float& frequencyHz, Error& error);
   static bool codeToCapacitancePf(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
@@ -38,4 +42,5 @@ class FDC2214 {
   TwoWire& wire_;
   uint8_t address_;
   uint8_t shutdownPin_;
+  uint8_t lastI2cStatus_ = 0;
 };

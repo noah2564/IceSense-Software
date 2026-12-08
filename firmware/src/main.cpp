@@ -490,6 +490,19 @@ static void initSensors() {
     fdcReady = fdc2214.begin(fdcConfig, I2C_TIMEOUT_MS, FDC2214_POWERUP_DELAY_MS,
                              FDC2214_RESET_DELAY_MS, fdcError);
   }
+  // ID registers at both addresses, printed whatever happened above (bring-up diagnostics)
+  for (uint8_t a : {(uint8_t)FDC2214_I2C_ADDRESS_LOW, (uint8_t)FDC2214_I2C_ADDRESS_HIGH}) {
+    uint16_t man = 0, dev = 0;
+    FDC2214::Error idError;
+    if (fdc2214.readIds(a, man, dev, idError))
+      Console.printf("FDC2214 ID check 0x%02X: manufacturer 0x%04X (%s), device 0x%04X (%s)\n", a,
+                     man, man == 0x5449 ? "TI, ok" : "expected 0x5449", dev, dev == 0x3055 ? "FDC2214, ok" : "expected 0x3055");
+    else if (fdc2214.lastI2cStatus() != 0)
+      Console.printf("FDC2214 ID check 0x%02X: no answer (Wire status %u: 2 = nothing acknowledged the address, "
+                     "5 = bus timeout, e.g. SDA/SCL held low, 4 = other error)\n", a, (unsigned)fdc2214.lastI2cStatus());
+    else
+      Console.printf("FDC2214 ID check 0x%02X: address acknowledged, but reading the ID registers failed\n", a);
+  }
   if (!fdcReady) {
     if (fdcError == FDC2214::Error::NotConfigured)
       Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", fdcAddress);

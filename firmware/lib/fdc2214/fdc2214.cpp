@@ -146,6 +146,17 @@ bool FDC2214::writeRegister(uint8_t reg, uint16_t value, Error& error) {
   return true;
 }
 
+bool FDC2214::readIds(uint8_t address, uint16_t& manufacturer, uint16_t& device, Error& error) {
+  wire_.beginTransmission(address);           // address-only probe: the only place this core reports why
+  lastI2cStatus_ = wire_.endTransmission(true);
+  if (lastI2cStatus_ != 0) { error = Error::I2c; return false; }
+  const uint8_t keep = address_;
+  address_ = address;
+  const bool ok = readRegister(REG_MANUFACTURER_ID, manufacturer, error) && readRegister(REG_DEVICE_ID, device, error);
+  address_ = keep;
+  return ok;
+}
+
 bool FDC2214::readRegister(uint8_t reg, uint16_t& value, Error& error) {
   wire_.beginTransmission(address_);
   wire_.write(reg);
