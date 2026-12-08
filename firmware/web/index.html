@@ -265,7 +265,7 @@ function chart(cv,rows,key,label,color,fixed,s2){
  const q=(b-a)*.08;a-=q;b+=q;
   const Y2=v=>T+(1-(v-a)/(b-a))*(h-T-B);g.fillStyle=s2.color;
   for(let i=0;i<=3;i++){const v=a+(b-a)*i/3;g.fillText(v.toFixed(Math.abs(b-a)<10?1:0),w-R+4,Y2(v)+4);}
-  g.strokeStyle=s2.color;g.lineWidth=1.2;g.beginPath();
+  g.strokeStyle=s2.color;g.lineWidth=1.6;g.beginPath();
   p2.forEach((r,i)=>{const x=X(r.uptime_s),y=Y2(r[s2.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
 }
 async function history(){
@@ -276,7 +276,7 @@ async function history(){
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10]);
     chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"));
-    chart($("c3"),rows,"temp_c","coil temperature (°C)",col("--ok"),[-5,5],{key:"chip_temp_c",label:"chip °C",color:col("--mut")});
+    chart($("c3"),rows,"temp_c","coil temperature (°C)",col("--ok"),[-5,5],{key:"chip_temp_c",label:"chip °C",color:col("--ice")});
   }catch(e){}
 }
 

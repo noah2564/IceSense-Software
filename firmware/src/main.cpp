@@ -204,9 +204,7 @@ static void readChipTemp(uint32_t now) {
   if ((int32_t)(now - nextChipTempMs) < 0) return;
   nextChipTempMs = now + CHIP_TEMP_INTERVAL_MS;
   const float t = temperatureRead();
-  if (isnan(t) || t < -40 || t > 150) return;              // keep the last good value
-  // The sensor steps in ~0.5-1 C; an exponential average (~10 s) turns that into a smooth trend.
-  chipTempC = isnan(chipTempC) ? t : chipTempC + CHIP_TEMP_SMOOTHING * (t - chipTempC);
+  chipTempC = (isnan(t) || t < -40 || t > 150) ? NAN : t;   // raw reading, no averaging
 }
 [[maybe_unused]] static bool bootEventSent = false;
 
