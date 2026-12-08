@@ -38,7 +38,7 @@
 ## Chip temperature (feat/chip-temp)
 - `temperatureRead()` (ESP32-S3 on-die sensor) every `CHIP_TEMP_INTERVAL_MS` (1 s, raw: no averaging, user's choice; sensor steps ~0.5-1 C) -> `internal_temp_c` in `/api/state`, MQTT
   status `system` and the page's Status card. Health value only (reads above ambient).
-- Also `chip_temp_c` as the last column of the chart CSV (solid blue line, right axis min 6 C span, on the coil-temperature chart)
+- Also `chip_temp_c` as the last column of the chart CSV (solid blue line, shares the left axis, on the coil-temperature chart)
   and of the data log. Log rows written before 0.3.x+chip have one column less.
 
 ## Build / test
