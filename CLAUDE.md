@@ -41,6 +41,16 @@
 - Also `chip_temp_c` as the last column of the chart CSV (solid blue line, shares the left axis, on the coil-temperature chart)
   and of the data log. Log rows written before 0.3.x+chip have one column less.
 
+## Serial console on the page (feat/web-console)
+- All prints in main.cpp go through `Console` (UART + `conRing`); never call `Serial.` directly there. Core `log_x`
+  lines are caught via ROM putc channel 2, ESP-IDF `ESP_LOGx` via `esp_log_set_vprintf`.
+- `lib/console` ring (32 kB) lives in `.noinit` (`__NOINIT_ATTR`): kept over software reset/panic/WDT, cleared on
+  power-on/brownout or bad checksum. Positions are absolute byte counts; the page follows `next`.
+- Opt-in saving (NVS `con_save`) appends to `/console/<boot>.txt` on LogFS every 2 s; `saved` position is in the
+  ring, so the previous run's unsaved tail goes to its own file after a reset.
+- Host stubs: `esp_attr.h`, `esp_log.h`, `esp_rom_sys.h`, portMUX in `freertos/FreeRTOS.h`; harness drives core/IDF
+  lines with `stub_ets_print` / `stub_esp_log` (stub vprintf goes to stderr: stdout is the MQTT stream).
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

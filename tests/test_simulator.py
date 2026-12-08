@@ -201,3 +201,29 @@ def test_wifi_settings(tmp_path):
         assert net["sta_status"] == "not configured"
     finally:
         srv.shutdown()
+
+
+def test_serial_console(tmp_path):
+    f = str(tmp_path / "nvs.json")
+    d = VirtualDevice(state_file=f)
+    run_windows(d, 3)
+    srv, api = start(d)
+    try:
+        c = json.loads(call(api + "/api/console?from=0&files=1")[1])
+        assert "boot #1" in c["text"] and c["text"].count(" thick=") == 3
+        assert c["from"] == 0 and not c["more"] and c["files"] == [] and c["save"] is False
+        assert json.loads(call(api + f"/api/console?from={c['next']}")[1])["text"] == ""   # nothing new yet
+        assert call(api + "/api/console", {"save": "yes"})[0] == 400
+        r = json.loads(call(api + "/api/console", {"save": True})[1])
+        assert r["save"] and r["files"][0]["boot"] == 1
+        run_windows(d, 2)
+        text = call(api + "/api/console/file?boot=1")[1].decode()
+        assert text.startswith("\nsim-001 fw sim boot #1") and text.count("thick=") == 5   # since boot, not only since saving
+        assert call(api + "/api/console/file?boot=9")[0] == 404
+        d.con_print("x" * 40000 + "\n")                                    # more than the RAM ring holds
+        c = json.loads(call(api + "/api/console?from=0")[1])
+        assert c["from"] > 0 and c["more"] and len(c["text"]) == 3072
+        assert VirtualDevice(state_file=f).console_save                    # setting survives a restart
+        assert json.loads(call(api + "/api/console/clear", {})[1])["files"] == []
+    finally:
+        srv.shutdown()

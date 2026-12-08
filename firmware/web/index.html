@@ -35,6 +35,9 @@ button:disabled{opacity:.5;cursor:default}
 .note{font-size:13px;color:var(--mut);margin-top:6px}
 #msg{min-height:1.4em;font-size:13px}.err{color:var(--bad)}
 details summary{cursor:pointer;font-weight:600}
+#conOut{height:300px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+#conFiles a{margin-right:14px;text-decoration:underline}
+.chk{display:flex;align-items:center;gap:6px;font-size:14px}
 </style>
 </head>
 <body>
@@ -66,6 +69,19 @@ details summary{cursor:pointer;font-weight:600}
   <div class="mut">Last <span id="span">&ndash;</span></div>
   <canvas id="c1"></canvas><canvas id="c2"></canvas><canvas id="c3"></canvas>
   <div class="btns"><a href="/api/history.csv" download="ice-sense-history.csv"><button>Download chart data (CSV)</button></a></div>
+</section>
+
+<section class="card">
+  <b>Serial console</b>
+  <div class="mut" style="margin-top:4px">Everything the device prints on its serial port since it started: sensor detection, I2C errors, WiFi. After a crash or software restart the last lines of the previous run are still shown.</div>
+  <pre id="conOut"></pre>
+  <div class="btns" style="align-items:center">
+    <label class="chk"><input type="checkbox" id="conSave"> Save to flash (one file per boot, last 4 boots kept)</label>
+    <button id="bConDl">Download shown text</button>
+    <button id="bConClear">Delete saved files</button>
+  </div>
+  <div class="note">Saved: <span id="conFiles">&ndash;</span></div>
+  <div class="note" id="conMsg"></div>
 </section>
 
 <section class="card">
@@ -224,6 +240,57 @@ function buildParams(p){
   }
 }
 
+// ---- serial console: fetch new output from the device's console buffer (/api/console) every second
+let conNext=null,conBusy=false,conN=0;
+const CON_KEEP=300000;   // characters kept in the page
+function conAdd(t){
+  if(!t)return;
+  const p=$("conOut"),end=p.scrollTop+p.clientHeight>=p.scrollHeight-24;
+  let v=p.textContent+t.replace(/\r/g,"");
+  if(v.length>CON_KEEP)v=v.slice(v.length-CON_KEEP*0.8);
+  p.textContent=v;
+  if(end)p.scrollTop=p.scrollHeight;
+}
+function renderCon(r){
+  $("conSave").checked=r.save;
+  if(!r.files)return;
+  const f=r.files.slice().reverse();
+  if(!f.length){$("conFiles").textContent=r.save?"nothing yet":"none";return;}
+  $("conFiles").replaceChildren(...f.map(x=>{const a=document.createElement("a");a.href="/api/console/file?boot="+x.boot;a.download="";
+    a.textContent="boot "+x.boot+(x.boot===r.boot?" (this run)":"")+", "+(x.bytes/1024).toFixed(1)+" kB";return a;}));
+}
+async function pollCon(){
+  if(conBusy)return;conBusy=true;
+  try{
+    for(let i=0;i<30;i++){
+      const files=conN++%10===0;
+      const r=await api("/api/console?from="+(conNext??0)+(files?"&files=1":""));
+      if(conNext!==null&&r.from<conNext){   // power cycle: the device's buffer started over
+        $("conOut").textContent="";conAdd("---- device was switched off and on ----\n");conNext=0;continue;
+      }
+      if(conNext===null&&r.from>0)conAdd("[... older output already overwritten ...]\n");
+      else if(conNext!==null&&r.from>conNext)conAdd(`\n[... ${r.from-conNext} bytes overwritten before this page read them ...]\n`);
+      conAdd(r.text);conNext=r.next;renderCon(r);
+      if(!r.more)break;
+    }
+  }catch(e){}
+  conBusy=false;
+}
+function conSay(t,bad){const m=$("conMsg");m.textContent=t;m.className="note"+(bad?" err":"");}
+$("conSave").onchange=async e=>{
+  try{const r=await api("/api/console",{save:e.target.checked});renderCon(r);
+    conSay(r.save?"Saving: this run's output since boot is written to flash every 2 s.":"Not saving any more; saved files are kept.");}
+  catch(x){e.target.checked=!e.target.checked;conSay("Failed: "+x.message,true);}
+};
+$("bConClear").onclick=async()=>{
+  if(!confirm("Delete all saved console files on the device?"))return;
+  try{renderCon(await api("/api/console/clear",{}));conSay("Saved files deleted.");}catch(x){conSay("Failed: "+x.message,true);}
+};
+$("bConDl").onclick=()=>{
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([$("conOut").textContent],{type:"text/plain"}));
+  a.download="ice-sense-console.txt";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+
 async function poll(){
   try{render(await api("/api/state"));$("conn").textContent="live";$("conn").className="mut";}
   catch(e){$("conn").textContent="no connection";$("conn").className="mut err";}
@@ -306,7 +373,7 @@ $("bDef").onclick=async()=>{
   try{const r=await api("/api/params/defaults",{});buildParams(r.params);say("Defaults restored.");}
   catch(e){say("Failed: "+e.message,true);}
 };
-poll();history();setInterval(poll,1000);setInterval(history,5000);addEventListener("resize",history);
+poll();history();pollCon();setInterval(poll,1000);setInterval(pollCon,1000);setInterval(history,5000);addEventListener("resize",history);
 </script>
 </body>
 </html>

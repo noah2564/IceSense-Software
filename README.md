@@ -31,6 +31,15 @@ from the technician's browser when the page is opened; records without a set clo
 always carry `boot` and `uptime_s`. `pio run -t uploadfs` only rewrites the web partition and keeps the log; flashing a different partition table
 can erase it.
 
+### Serial console on the web page
+Card "Serial console" shows everything the device prints on its serial port since it started (boot line, I2C scan,
+sensor detection, `[E][Wire...]` core errors, WiFi), so a missing sensor is visible without a USB cable. The device
+keeps the last 32 kB in RAM; that RAM survives a crash or software restart (not a power cycle), so the page still
+shows the last lines before it, under a `---- restart (panic) ----` line. Not shown: the ROM boot text and the
+crash backtrace itself (the chip prints those straight to the UART). Opt-in "Save to flash" writes each boot's output
+to `/console/<boot>.txt` on the log partition (every 2 s, up to 256 kB per boot, last 4 boots kept, downloadable
+from the card); it is off by default because it writes to flash continuously.
+
 ### Joining the factory WiFi
 The device always keeps its own access point `icesense-xxxx` (http://192.168.4.1). On the web page, card "Network",
 it can also join another WiFi ("Search networks", pick one, password, "Save & connect"). It is then reachable on that

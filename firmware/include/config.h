@@ -157,6 +157,14 @@
 #define MAX_WINDOW_S                60
 #define STATUS_INTERVAL_S           60
 #define CHIP_TEMP_INTERVAL_MS       1000UL   // ESP32 on-die temperature sensor read interval (shown as internal_temp_c)
+
+// ---- serial console on the web page (/api/console)
+#define CONSOLE_RING_BYTES          32768   // RAM copy of the serial output (power of two); survives software resets
+#define CONSOLE_CHUNK               3072    // bytes per /api/console reply
+#define CONSOLE_DIR                 "/console"   // opt-in saved output on the log partition, one file per boot
+#define CONSOLE_FILE_MAX            (256UL * 1024UL)
+#define CONSOLE_KEEP_FILES          4       // newest boots kept
+#define CONSOLE_FLUSH_MS            2000UL  // how often new output is appended to the file
 #define ROLL_LEN                    20    // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES        10
 #define WIN_QUEUE_LEN               8     // finished windows waiting for the main loop

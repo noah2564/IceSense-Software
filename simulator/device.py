@@ -21,6 +21,9 @@ HTTP API (identical on the firmware):
     POST /api/time {"epoch_ms"} set the wall clock from the browser (ignored once NTP has synced)
     POST /api/wifi              {"ssid", "pass", "hostname"} (partial) join another WiFi / rename <name>.local
     GET  /api/wifi/scan         WiFi networks in range (firmware: asynchronous, poll while "running")
+    GET  /api/console?from=N    serial console output from position N (&files=1 lists saved boots)
+    POST /api/console {"save"}  opt-in: also keep each boot's console output in flash
+    GET  /api/console/file?boot=N   one saved boot as text;  POST /api/console/clear  delete saved boots
 
 The simulator pretends to join any network from its fixed scan list (any password); other SSIDs are
 "network not found". The simulator keeps the data log in memory and counts uptime in simulated seconds.
@@ -40,6 +43,7 @@ import threading
 import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from algorithm.icedetect import ALGORITHM_NAME, ALGORITHM_VERSION, Detector, Params, validate_params
 from simulator import scenario
@@ -48,6 +52,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_INDEX = os.path.join(ROOT, "firmware", "web", "index.html")
 CLEAN_COUNTS = 60000.0          # raw touch counts of the clean sensor (illustrative)
 HISTORY_LEN = 900
+CONSOLE_RING_BYTES = 32768      # firmware config.h CONSOLE_*
+CONSOLE_CHUNK = 3072
+CONSOLE_FILE_MAX = 256 * 1024
+CONSOLE_KEEP_FILES = 4
 LOG_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
                "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c"]
 LOG_LIMITS = {"interval_s": (2, 3600), "retention_h": (1, 24 * 366)}   # firmware: DataLog::kMin*/kMax*
@@ -89,7 +97,13 @@ class VirtualDevice:
         self.clock_offset_s = 0.0
         self.sta_ssid, self.sta_pass, self.hostname = "", "", "icesense"   # firmware: NVS sta_ssid/sta_pass/mdns_host
         self.listeners = []                    # called with every new window dict (MQTT bridge, tests)
+        self.console_save = False              # firmware: NVS con_save
+        self._con = bytearray()                # last CONSOLE_RING_BYTES of output
+        self._con_total = 0                    # bytes ever printed (positions in /api/console)
+        self.console_files = {}                # boot -> saved text (firmware: /console/<boot>.txt on logfs)
         self._load_state()
+        self._con_boot_start = 0
+        self.con_print(f"\n{device_id} fw sim boot #{self.boot_count} (simulator: no sensors, no WiFi)\n")
         if auto_baseline and self.baseline_counts is None:
             self.baseline_counts = CLEAN_COUNTS
 
@@ -111,6 +125,7 @@ class VirtualDevice:
         net = d.get("net", {})
         self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")
         self.hostname = net.get("hostname", "icesense")
+        self.console_save = bool(d.get("console_save", False))
 
     def _save_state(self):
         if not self.state_file:
@@ -120,7 +135,8 @@ class VirtualDevice:
                        "params": asdict(self.params), "boot_count": self.boot_count,
                        "log": {"enabled": self.log_enabled, "interval_s": self.log_interval_s,
                                "retention_h": self.log_retention_h},
-                       "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname}}, fh)
+                       "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname},
+                       "console_save": self.console_save}, fh)
 
     # ---- data log (same records and triggers as firmware logWindow()) ----
     def _utc(self) -> str:
@@ -177,6 +193,9 @@ class VirtualDevice:
             self.history.append(w)
             self.last = w
             self._log_window(w, changed)
+            cap = "nan" if w["cap_delta_pct"] is None else f"{w['cap_delta_pct']:.2f}"
+            self.con_print(f"{w['state_name']} thick={w['thickness_mm']:.2f} mm defrost={int(w['defrost_request'])} "
+                           f"cap={cap}% R={w['res_log10']:.2f} temp={w['temp_c']:.1f} counts={counts:.0f}\n")
             self.t += self.window_s
             self.seq += 1
         for fn in list(self.listeners):
@@ -208,6 +227,61 @@ class VirtualDevice:
                           "utc": self._utc() or None},
                 "log": self.log_status(),
             }
+
+    # ---- serial console mirror (firmware: conRing + /api/console*) ----
+    def con_print(self, text: str) -> None:
+        b = text.encode()
+        with self.lock:
+            self._con += b
+            del self._con[:-CONSOLE_RING_BYTES]
+            self._con_total += len(b)
+            if self.console_save:
+                self._con_file_append(text)
+
+    def _con_file_append(self, text: str) -> None:
+        f = self.console_files.get(self.boot_count, "")
+        if len(f) >= CONSOLE_FILE_MAX:
+            return
+        if not f:                                  # first write of this boot: keep only the newest boots
+            for old in sorted(self.console_files)[:max(0, len(self.console_files) - CONSOLE_KEEP_FILES + 1)]:
+                del self.console_files[old]
+        if len(f) + len(text) > CONSOLE_FILE_MAX:
+            text = "\n[... file full, the rest of this run is not saved ...]\n"
+        self.console_files[self.boot_count] = f + text
+
+    def console_json(self, start_at: int = 0, files: bool = False) -> dict:
+        with self.lock:
+            start = self._con_total - len(self._con)
+            at = min(max(start_at, start), self._con_total)
+            chunk = bytes(self._con[at - start:at - start + CONSOLE_CHUNK])
+            d = {"start": start, "boot_start": self._con_boot_start, "from": at, "next": at + len(chunk),
+                 "more": at + len(chunk) < self._con_total, "text": chunk.decode(errors="replace"),
+                 "save": self.console_save, "boot": self.boot_count}
+            if files:
+                d["files"] = [{"boot": b, "bytes": len(t.encode())} for b, t in sorted(self.console_files.items())]
+            return d
+
+    def set_console(self, d: dict) -> dict:
+        if not isinstance(d.get("save"), bool):
+            raise ValueError("'save' must be true or false")
+        with self.lock:
+            if d["save"] and not self.console_save and self.boot_count not in self.console_files:
+                self.console_save = True
+                start = self._con_total - len(self._con)
+                self._con_file_append(bytes(self._con[max(self._con_boot_start - start, 0):]).decode(errors="replace"))
+            self.console_save = d["save"]
+            self._save_state()
+            out = self.console_json(self._con_total, files=True)
+        return {k: out[k] for k in ("save", "boot", "files")}
+
+    def console_file(self, boot: int) -> str | None:
+        with self.lock:
+            return self.console_files.get(boot)
+
+    def clear_console_files(self) -> dict:
+        with self.lock:
+            self.console_files.clear()
+        return {"save": self.console_save, "boot": self.boot_count, "files": []}
 
     # ---- WiFi station + mDNS name (firmware: /api/wifi, /api/wifi/scan) ----
     def net_status(self) -> dict:
@@ -417,6 +491,20 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._send(200, dev.log_csv().encode(), "text/csv")
             elif self.path == "/api/wifi/scan":
                 self._json(dev.wifi_scan())
+            elif urlsplit(self.path).path == "/api/console":
+                q = parse_qs(urlsplit(self.path).query)
+                try:
+                    at = int(q.get("from", ["0"])[0])
+                except ValueError:
+                    at = 0
+                self._json(dev.console_json(at, q.get("files") == ["1"]))
+            elif urlsplit(self.path).path == "/api/console/file":
+                q = parse_qs(urlsplit(self.path).query)
+                text = dev.console_file(int(q["boot"][0])) if q.get("boot", [""])[0].isdigit() else None
+                if text is None:
+                    self._send(404, b"no saved console for that boot", "text/plain")
+                else:
+                    self._send(200, text.encode(), "text/plain; charset=utf-8")
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -443,6 +531,10 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.set_time(body))
                 elif self.path == "/api/wifi":
                     self._json(dev.set_wifi(body))
+                elif self.path == "/api/console":
+                    self._json(dev.set_console(body))
+                elif self.path == "/api/console/clear":
+                    self._json(dev.clear_console_files())
                 else:
                     self._send(404, b"not found", "text/plain")
             except (ValueError, json.JSONDecodeError) as e:

@@ -21,6 +21,7 @@ static std::vector<Row> trace;
 static FILE* httpLog;
 static uint32_t ip4(int a, int b, int c, int d) { return (uint32_t)IPAddress(a, b, c, d); }
 static bool delegateIs(const char* name, uint32_t ip) { auto& m = g_mdns_delegates(); return m.size() == 1 && m.count(name) && m[name] == ip; }
+static bool outHas(const char* t) { return web.out.find(t) != std::string::npos; }
 static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
 
 static void http(const char* method, const char* path, const char* body = "", bool auth = true) {
@@ -34,6 +35,21 @@ static void http(const char* method, const char* path, const char* body = "", bo
   std::string o = web.headers + web.out;
   for (auto& c : o) if (c == '\n' || c == '\t') c = ' ';
   fprintf(httpLog, "%u\t%s\t%s\t%s\t%d\t%s\n", g_millis / 1000, method, path, auth ? "auth" : "noauth", web.code, o.c_str());
+}
+// Reads /api/console from `from` to the end like the page does (follows "next" while "more").
+static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr) {
+  std::string all; bool first = true;
+  for (int i = 0; i < 100; i++) {
+    std::string q = "/api/console?from=" + std::to_string(from);
+    http("GET", q.c_str());
+    JsonDocument d; deserializeJson(d, web.out);
+    if (first && firstFrom) *firstFrom = d["from"].as<uint32_t>();
+    first = false;
+    all += d["text"].as<const char*>();
+    from = d["next"].as<uint32_t>();
+    if (!d["more"].as<bool>()) break;
+  }
+  return all;
 }
 static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
@@ -51,6 +67,8 @@ int main() {
   prefs.putFloat("capbase", 0);  // simulate the persisted "no baseline" sentinel
   LittleFS.files["/index.html.gz"] = "<gz-page>";   // what `pio run -t uploadfs` puts on the device
   LittleFS.files["/login.html.gz"] = "<gz-login>";
+  LogFS.dirs.insert(CONSOLE_DIR);                                                   // console files of earlier boots
+  for (int b = 2; b <= 5; b++) LogFS.files[std::string(CONSOLE_DIR "/") + std::to_string(b) + ".txt"] = "old boot\n";
   setup();
   if (!dnsServer.started || dnsServer.port != 53 || dnsServer.domain != "*" ||
       dnsServer.address.bytes[0] != 192 || dnsServer.address.bytes[1] != 168 ||
@@ -68,7 +86,7 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[30] = {};
+  uint32_t nextSensor = 0; bool did[40] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
@@ -130,6 +148,45 @@ int main() {
     if (at(20, 29)) {
       if (WiFi.begins != 1 || !WiFi.disconnects) { fprintf(stderr, "forgetting the network did not disconnect\n"); return 1; }
       WiFi.st = WL_CONNECTED;                                                       // keep MQTT up for the rest of the run
+    }
+    if (at(22, 30)) {                                                               // serial console on the page
+      std::string con = consoleText();
+      if (con.find("fw " FW_VERSION " boot #1") == std::string::npos || con.find("WiFi setup:") == std::string::npos) { fprintf(stderr, "console misses the boot output\n"); return 1; }
+      stub_ets_print("[E][Wire.cpp:499] requestFrom(): stub core error\n");         // Arduino log_e
+      stub_esp_log("E (%d) wifi: stub idf %s\n", 22000, "error");                  // ESP-IDF ESP_LOGE
+      con = consoleText();
+      http("GET", "/api/console?from=999999&files=1");
+      if (con.find("stub core error") == std::string::npos || con.find("stub idf error") == std::string::npos ||
+          !outHas("\"files\":[{\"boot\":2"))
+        { fprintf(stderr, "console misses core/IDF log lines or the saved-file list\n"); return 1; }
+      http("GET", "/api/console?from=4000000000");                                 // after a power cycle: back to the end
+      if (!outHas("\"text\":\"\"") || !outHas("\"more\":false")) { fprintf(stderr, "console position past the end not clamped\n"); return 1; }
+      http("POST", "/api/console", R"({"save":"yes"})");
+      http("POST", "/api/console", R"({"save":true})");
+    }
+    if (at(25, 31)) {
+      std::string con;
+      const std::string& f = LogFS.files[CONSOLE_DIR "/1.txt"];
+      if (f.find("boot #1") == std::string::npos || f.find("stub core error") == std::string::npos)
+        { fprintf(stderr, "saved console file misses the output since boot\n"); return 1; }
+      if (LogFS.files.count(CONSOLE_DIR "/2.txt") || !LogFS.files.count(CONSOLE_DIR "/3.txt"))
+        { fprintf(stderr, "console files not rotated (keep %d)\n", CONSOLE_KEEP_FILES); return 1; }
+      if (!prefs.isKey("con_save")) { fprintf(stderr, "console saving not persisted\n"); return 1; }
+      std::string big(40000, 'x'); big += "\n";
+      stub_ets_print(big.c_str());                                                  // more than the RAM ring holds
+      uint32_t firstFrom = 0;
+      con = consoleText(0, &firstFrom);
+      if (firstFrom == 0 || con.find(std::string(1000, 'x')) == std::string::npos) { fprintf(stderr, "overwritten console output not skipped\n"); return 1; }
+    }
+    if (at(28, 32)) {
+      if (LogFS.files[CONSOLE_DIR "/1.txt"].find("bytes overwritten before saving") == std::string::npos)
+        { fprintf(stderr, "lost console bytes not marked in the file\n"); return 1; }
+      http("GET", "/api/console/file?boot=1");
+      if (web.code != 200 || web.headers.find("console-boot1.txt") == std::string::npos) { fprintf(stderr, "console file download\n"); return 1; }
+      http("GET", "/api/console/file?boot=7");
+      http("POST", "/api/console/clear");
+      if (LogFS.files.count(CONSOLE_DIR "/1.txt") || LogFS.files.count(CONSOLE_DIR "/3.txt")) { fprintf(stderr, "console files not deleted\n"); return 1; }
+      http("POST", "/api/console", R"({"save":false})");
     }
     if (at(631, 22)) http("GET", "/api/log.csv");
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }

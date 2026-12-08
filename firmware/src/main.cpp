@@ -16,7 +16,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <Wire.h>
+#include <esp_attr.h>
+#include <esp_log.h>
 #include <esp_partition.h>
+#include <esp_rom_sys.h>
 #include <esp_sntp.h>
 #include <mdns.h>
 #include <esp_system.h>
@@ -25,10 +28,12 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <stdarg.h>
 #include <sys/time.h>
 #include <deque>
 
 #include "config.h"
+#include "console_ring.h"
 #include "datalog.h"
 #include "fdc2214.h"
 #include "heater.h"
@@ -52,6 +57,45 @@
 #else
   static bool mqttUp() { return false; }
 #endif
+
+// ============================================================================ serial console mirror
+// Everything printed on the serial port is also kept in conRing and shown on the web page (/api/console):
+// Console.printf/println in this file, the Arduino core's log_x() lines (ets_printf -> ROM putc channel 2) and
+// ESP-IDF ESP_LOGx lines (esp_log_set_vprintf). The ring lives in .noinit RAM, so after a software reset,
+// watchdog or panic the page still shows the last lines of the previous run (power-on clears it).
+// Not captured: ROM bootloader text and the panic backtrace itself (printed straight to the UART).
+__NOINIT_ATTR static con::Ring<CONSOLE_RING_BYTES> conRing;
+static portMUX_TYPE conMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t conBootStart = 0;   // ring position where this run's output begins
+static vprintf_like_t conPrevVprintf = nullptr;
+static void conWrite(const char* s, size_t n) {
+  portENTER_CRITICAL_SAFE(&conMux); conRing.write(s, n); portEXIT_CRITICAL_SAFE(&conMux);
+}
+static void conPutc(char c) { portENTER_CRITICAL_SAFE(&conMux); conRing.put(c); portEXIT_CRITICAL_SAFE(&conMux); }
+static int conVprintf(const char* fmt, va_list a) {
+  char b[256]; va_list c; va_copy(c, a);
+  const int n = vsnprintf(b, sizeof b, fmt, c); va_end(c);
+  if (n > 0) conWrite(b, (size_t)n < sizeof b ? (size_t)n : sizeof b - 1);
+  return conPrevVprintf ? conPrevVprintf(fmt, a) : vprintf(fmt, a);
+}
+// Drop-in for Serial in this file: prints to the UART and to the ring.
+struct ConsoleOut {
+  void begin(unsigned long baud) { Serial.begin(baud); }
+  void println(const char* s) { Serial.println(s); conWrite(s, strlen(s)); conWrite("\n", 1); }
+  void printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    char sb[256]; char* b = sb; va_list a;
+    va_start(a, fmt); int n = vsnprintf(sb, sizeof sb, fmt, a); va_end(a);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof sb) {
+      char* big = (char*)malloc((size_t)n + 1);
+      if (big) { va_start(a, fmt); vsnprintf(big, (size_t)n + 1, fmt, a); va_end(a); b = big; }
+      else n = sizeof sb - 1;
+    }
+    Serial.printf("%s", b); conWrite(b, (size_t)n);
+    if (b != sb) free(b);
+  }
+};
+static ConsoleOut Console;
 
 using icedetect::State;
 static Preferences prefs;
@@ -93,7 +137,7 @@ static bool dropOversizedFs(const char* label) {
   if (esp_partition_read(p, 0, blk[0], 4096) != ESP_OK || esp_partition_read(p, 4096, blk[1], 4096) != ESP_OK) return false;
   const uint32_t have = lfsguard::blockCount(blk[0], blk[1], 4096), fit = p->size / 4096;
   if (have <= fit) return false;
-  Serial.printf("WARNING: filesystem \"%s\" is from an older, bigger partition layout (%lu > %lu blocks): "
+  Console.printf("WARNING: filesystem \"%s\" is from an older, bigger partition layout (%lu > %lu blocks): "
                 "formatting it, its old content is lost\n", label, (unsigned long)have, (unsigned long)fit);
   return esp_partition_erase_range(p, 0, 2 * 4096) == ESP_OK;
 }
@@ -249,6 +293,21 @@ static const char* resetReasonStr() {
     default: return "unknown";
   }
 }
+
+// First thing in setup(): keep the ring if it survived a reset, then hook the core's log output into it.
+static void consoleBegin() {
+  const esp_reset_reason_t r = esp_reset_reason();
+  const bool keep = conRing.valid() && r != ESP_RST_POWERON && r != ESP_RST_BROWNOUT;
+  if (!keep) conRing.clear();
+  if (keep && conRing.total) {
+    char m[96];
+    const int n = snprintf(m, sizeof m, "\n---- restart (%s) ----\n", resetReasonStr());
+    conWrite(m, (size_t)n);
+  }
+  conBootStart = conRing.total;
+  esp_rom_install_channel_putc(2, conPutc);
+  conPrevVprintf = esp_log_set_vprintf(conVprintf);
+}
 static void setNum(JsonObject o, const char* k, double v, int dec) {
   if (isnan(v)) o[k] = nullptr; else o[k] = rnd(v, dec);
 }
@@ -327,31 +386,31 @@ static void updateUniqueName() {
   a.addr.type = ESP_IPADDR_TYPE_V4;
   a.addr.u_addr.ip4.addr = v;                       // IPAddress keeps network byte order, like lwIP
   if (mdns_delegate_hostname_add(apSsid, &a) == ESP_OK) uniqueNameIp = v;
-  else Serial.printf("WARNING: mDNS name %s.local not announced\n", apSsid);
+  else Console.printf("WARNING: mDNS name %s.local not announced\n", apSsid);
 }
 static void startMdns() {
   if (mdnsStarted) MDNS.end();                      // also drops the delegate name
   uniqueNameIp = 0;
   mdnsStarted = MDNS.begin(hostName);
   if (mdnsStarted) MDNS.addService("http", "tcp", 80);
-  else Serial.println("WARNING: mDNS failed to start");
+  else Console.println("WARNING: mDNS failed to start");
   updateUniqueName();
 }
 // Serial overview of the network setup (boot and after every change from the page). No passwords.
 static void printNetSummary() {
-  Serial.println("WiFi setup:");
-  Serial.printf("  own access point : \"%s\" (password AP_PASS in secrets.h), http://%s, %u device(s) connected\n",
+  Console.println("WiFi setup:");
+  Console.printf("  own access point : \"%s\" (password AP_PASS in secrets.h), http://%s, %u device(s) connected\n",
                 apSsid, WiFi.softAPIP().toString().c_str(), WiFi.softAPgetStationNum());
-  if (!staSsid[0]) Serial.println("  other network    : none (access point only; add one on the web page)");
+  if (!staSsid[0]) Console.println("  other network    : none (access point only; add one on the web page)");
   else if (WiFi.status() == WL_CONNECTED)
-    Serial.printf("  other network    : \"%s\" connected, http://%s, RSSI %d dBm, channel %u\n", staSsid,
+    Console.printf("  other network    : \"%s\" connected, http://%s, RSSI %d dBm, channel %u\n", staSsid,
                   WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
-  else Serial.printf("  other network    : \"%s\" %s\n", staSsid, staStatusText());
+  else Console.printf("  other network    : \"%s\" %s\n", staSsid, staStatusText());
   char second[80] = "";
   if (strcmp(apSsid, hostName))
     snprintf(second, sizeof second, ", http://%s.local (%s)", apSsid,
              WiFi.status() == WL_CONNECTED && staSsid[0] ? "other network" : "own access point");
-  Serial.printf("  names            : http://%s.local (both networks)%s\n", hostName, second);
+  Console.printf("  names            : http://%s.local (both networks)%s\n", hostName, second);
 }
 // (Re)start the station with the current credentials; an empty SSID just disconnects.
 static void staStart() {
@@ -379,11 +438,11 @@ static void scanI2c(TwoWire& bus, const char* busName) {
   for (uint8_t address = 1; address < 0x7F; address++) {
     bus.beginTransmission(address);
     if (bus.endTransmission() == 0) {
-      Serial.printf("I2C %s found 0x%02X\n", busName, address);
+      Console.printf("I2C %s found 0x%02X\n", busName, address);
       found++;
     }
   }
-  if (!found) Serial.printf("I2C %s found no devices\n", busName);
+  if (!found) Console.printf("I2C %s found no devices\n", busName);
 }
 static void initSensors() {
   pinMode(PIN_FDC2214_INTB, INPUT);
@@ -396,26 +455,26 @@ static void initSensors() {
 
   LM75B::Error temperatureError;
   if (!lm75.begin(I2C_TIMEOUT_MS, temperatureError))
-    Serial.printf("LM75B 0x%02X init failed (%u)\n", LM75B_I2C_ADDRESS, (unsigned)temperatureError);
+    Console.printf("LM75B 0x%02X init failed (%u)\n", LM75B_I2C_ADDRESS, (unsigned)temperatureError);
 
   LM75B::Error sensorTempError;
   if (!lm75Sensor.begin(I2C_TIMEOUT_MS, sensorTempError))
-    Serial.printf("Sensor-board LM75A 0x%02X init failed (%u)\n", LM75_SENSOR_ADDRESS, (unsigned)sensorTempError);
+    Console.printf("Sensor-board LM75A 0x%02X init failed (%u)\n", LM75_SENSOR_ADDRESS, (unsigned)sensorTempError);
 
   bool mcpAddressFound = false;
   for (uint8_t address = MCP3426_I2C_ADDRESS; address <= 0x6F; address++) {
     Wire.beginTransmission(address);
     if (Wire.endTransmission() == 0) {
       mcp3426.setAddress(address);
-      Serial.printf("MCP3426 selected address 0x%02X\n", address);
+      Console.printf("MCP3426 selected address 0x%02X\n", address);
       mcpAddressFound = true;
       break;
     }
   }
-  if (!mcpAddressFound) Serial.println("MCP3426 not found in address range 0x68-0x6F");
+  if (!mcpAddressFound) Console.println("MCP3426 not found in address range 0x68-0x6F");
   MCP3426::Error adcError;
   if (!mcp3426.begin(I2C_TIMEOUT_MS, adcError))
-    Serial.printf("MCP3426 0x%02X reset failed (%u)\n", mcp3426.address(), (unsigned)adcError);
+    Console.printf("MCP3426 0x%02X reset failed (%u)\n", mcp3426.address(), (unsigned)adcError);
   FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0,
                             FDC2214_CLOCK_DIVIDERS_CH0, FDC2214_DRIVE_CURRENT_CH0,
                             FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
@@ -433,9 +492,9 @@ static void initSensors() {
   }
   if (!fdcReady) {
     if (fdcError == FDC2214::Error::NotConfigured)
-      Serial.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", fdcAddress);
+      Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", fdcAddress);
     else
-      Serial.printf("FDC2214 init failed at 0x%02X (%u)\n", fdcAddress, (unsigned)fdcError);
+      Console.printf("FDC2214 init failed at 0x%02X (%u)\n", fdcAddress, (unsigned)fdcError);
   }
 }
 
@@ -805,7 +864,7 @@ static void processWindow(RawWindow& w) {
                                    inputDivider, FDC_TANK_L_UH, FDC_TANK_C_PF,
                                    capacitancePf, debugError);
     }
-    Serial.printf("FDC2214 code=%lu frequency_hz=%.3f capacitance_pf=%.3f\n",
+    Console.printf("FDC2214 code=%lu frequency_hz=%.3f capacitance_pf=%.3f\n",
                   (unsigned long)code, frequencyHz, capacitancePf);
   }
 #endif
@@ -824,7 +883,7 @@ static void processWindow(RawWindow& w) {
   relayApply();
   logWindow(out.state != prev || out.defrost_request != prevDefrost);
 
-  Serial.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
+  Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
 
   Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (float)out.thickness_mm,
          (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean, chipTempC};
@@ -1012,6 +1071,86 @@ static void servePage(const char* gzPath) {
   web.streamFile(f, "text/html");
   f.close();
 }
+// ---- console saving (opt-in, NVS "con_save"): one text file per boot in CONSOLE_DIR on the log partition,
+// appended every CONSOLE_FLUSH_MS; the newest CONSOLE_KEEP_FILES boots are kept, each up to CONSOLE_FILE_MAX.
+static bool conSave = false, logFsMounted = false, conFileFull = false, conRotated = false;
+static uint32_t conNextFlush = 0;
+static void conPath(char* p, size_t n, uint32_t boot) { snprintf(p, n, CONSOLE_DIR "/%lu.txt", (unsigned long)boot); }
+static void conMarkSaved(uint32_t pos) { portENTER_CRITICAL(&conMux); conRing.markSaved(pos); portEXIT_CRITICAL(&conMux); }
+// Saved boots, oldest first. Returns the count (at most max).
+static int conFiles(uint32_t* boots, uint32_t* sizes, int max) {
+  File d = LogFS.open(CONSOLE_DIR);
+  if (!d || !d.isDirectory()) return 0;
+  int n = 0;
+  for (File f = d.openNextFile(); f && n < max; f = d.openNextFile()) {
+    const char* nm = strrchr(f.name(), '/'); nm = nm ? nm + 1 : f.name();
+    char* end; const unsigned long b = strtoul(nm, &end, 10);
+    if (end == nm || strcmp(end, ".txt")) continue;
+    int i = n++;
+    for (; i > 0 && boots[i - 1] > b; i--) { boots[i] = boots[i - 1]; sizes[i] = sizes[i - 1]; }
+    boots[i] = (uint32_t)b; sizes[i] = (uint32_t)f.size();
+  }
+  return n;
+}
+// Appends ring bytes [from, to) to the file of `boot`. Returns false once the file is full.
+static bool conAppend(uint32_t boot, uint32_t from, uint32_t to) {
+  if (!LogFS.exists(CONSOLE_DIR) && !LogFS.mkdir(CONSOLE_DIR)) return true;
+  char p[40]; conPath(p, sizeof p, boot);
+  File f = LogFS.open(p, "a");
+  if (!f) return true;
+  size_t size = f.size();
+  char b[256];
+  while (from < to) {
+    uint32_t at = from; size_t n;
+    portENTER_CRITICAL(&conMux);
+    if (at < conRing.start()) at = conRing.start();
+    n = at < to ? conRing.read(at, b, to - at < sizeof b ? to - at : sizeof b) : 0;
+    portEXIT_CRITICAL(&conMux);
+    if (at > from) {
+      char m[64]; const int k = snprintf(m, sizeof m, "\n[... %lu bytes overwritten before saving ...]\n", (unsigned long)(at - from));
+      size += f.write((const uint8_t*)m, (size_t)k);
+    }
+    if (!n) break;
+    if (size + n > CONSOLE_FILE_MAX) { f.print("\n[... file full, the rest of this run is not saved ...]\n"); f.close(); return false; }
+    size += f.write((const uint8_t*)b, n);
+    from = at + n;
+  }
+  f.close();
+  return true;
+}
+static void consoleService(uint32_t now) {
+  if ((int32_t)(now - conNextFlush) < 0) return;
+  conNextFlush = now + CONSOLE_FLUSH_MS;
+  portENTER_CRITICAL(&conMux);
+  const uint32_t total = conRing.total; uint32_t saved = conRing.saved;
+  portEXIT_CRITICAL(&conMux);
+  if (!conSave || !logFsMounted) { conMarkSaved(total); return; }
+  if (saved < conBootStart) {                 // the previous run's last lines (before a reset) go to its own file
+    if (bootCount > 1) conAppend(bootCount - 1, saved, conBootStart);
+    saved = conBootStart;
+  }
+  if (saved < total && !conFileFull) {
+    if (!conRotated) {                        // first write of this boot: make room for its file
+      conRotated = true;
+      uint32_t boots[16], sizes[16];
+      const int n = conFiles(boots, sizes, 16);
+      char p[40];
+      for (int i = 0; i < n && n - i >= CONSOLE_KEEP_FILES; i++)
+        if (boots[i] != bootCount) { conPath(p, sizeof p, boots[i]); LogFS.remove(p); }
+    }
+    conFileFull = !conAppend(bootCount, saved, total);
+  }
+  conMarkSaved(total);
+}
+static void consoleJson(JsonDocument& d, bool files) {
+  d["save"] = conSave; d["boot"] = bootCount;
+  if (!files) return;
+  uint32_t boots[16], sizes[16];
+  const int n = conFiles(boots, sizes, 16);
+  JsonArray a = d["files"].to<JsonArray>();
+  for (int i = 0; i < n; i++) { JsonObject o = a.add<JsonObject>(); o["boot"] = boots[i]; o["bytes"] = sizes[i]; }
+}
+
 static void sendState(int code = 200) { String s; stateJson(s); web.send(code, "application/json", s); }
 static bool bodyJson(JsonDocument& d) {
   if (web.arg("plain").length() > 1024) { web.send(400, "text/plain", "body too large"); return false; }
@@ -1131,6 +1270,67 @@ static void setupWeb() {
     dataLog.stream([](const char* b, size_t n) { web.sendContent(b, n); });
     web.sendContent("");
   });
+  // Serial console mirror. GET ?from=<position> returns up to CONSOLE_CHUNK bytes from there ("from" in the reply
+  // is moved up if that part was already overwritten, or down to the end after a power cycle); &files=1 adds
+  // the saved boots.
+  web.on("/api/console", HTTP_GET, []() {
+    if (!authed()) return;
+    static char b[CONSOLE_CHUNK + 1];
+    uint32_t at = (uint32_t)strtoul(web.arg("from").c_str(), nullptr, 10);
+    portENTER_CRITICAL(&conMux);
+    const size_t n = conRing.read(at, b, CONSOLE_CHUNK);
+    const uint32_t total = conRing.total, start = conRing.start();
+    portEXIT_CRITICAL(&conMux);
+    for (size_t i = 0; i < n; i++) if (!b[i]) b[i] = ' ';
+    b[n] = 0;
+    JsonDocument d;
+    d["start"] = start; d["boot_start"] = conBootStart; d["from"] = at; d["next"] = at + (uint32_t)n;
+    d["more"] = at + n < total; d["text"] = (const char*)b;
+    consoleJson(d, web.arg("files") == "1");
+    String s; serializeJson(d, s); web.send(200, "application/json", s);
+  });
+  web.on("/api/console", HTTP_POST, []() {      // {"save": bool}
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    if (!d["save"].is<bool>()) { web.send(400, "text/plain", "'save' must be true or false"); return; }
+    const bool on = d["save"].as<bool>();
+    if (on && !conSave) {                       // start with everything since boot that is still in RAM
+      char p[40]; conPath(p, sizeof p, bootCount);
+      if (!LogFS.exists(p)) { conMarkSaved(conBootStart); conFileFull = false; }
+      conNextFlush = millis();
+    }
+    conSave = on; prefs.putUInt("con_save", on ? 1 : 0);
+    JsonDocument r; consoleJson(r, true);
+    String s; serializeJson(r, s); web.send(200, "application/json", s);
+  });
+  web.on("/api/console/file", HTTP_GET, []() {  // ?boot=N: one saved boot as a text file
+    if (!authed()) return;
+    const uint32_t boot = (uint32_t)strtoul(web.arg("boot").c_str(), nullptr, 10);
+    char p[40]; conPath(p, sizeof p, boot);
+    File f = LogFS.exists(p) ? LogFS.open(p, "r") : File();
+    if (!f) { web.send(404, "text/plain", "no saved console for that boot"); return; }
+    char disp[96];
+    snprintf(disp, sizeof disp, "attachment; filename=\"%s-console-boot%lu.txt\"", deviceId, (unsigned long)boot);
+    web.sendHeader("Content-Disposition", disp);
+    web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    web.send(200, "text/plain", "");
+    char b[512]; size_t n;
+    while ((n = f.read((uint8_t*)b, sizeof b)) > 0) web.sendContent(b, n);
+    f.close();
+    web.sendContent("");
+  });
+  web.on("/api/console/clear", HTTP_POST, []() {  // delete all saved boots (the live view is not affected)
+    if (!authed()) return;
+    uint32_t boots[16], sizes[16];
+    const int n = conFiles(boots, sizes, 16);
+    char p[40];
+    for (int i = 0; i < n; i++) { conPath(p, sizeof p, boots[i]); LogFS.remove(p); }
+    portENTER_CRITICAL(&conMux); const uint32_t total = conRing.total; portEXIT_CRITICAL(&conMux);
+    conMarkSaved(total); conFileFull = false;
+    JsonDocument r; consoleJson(r, true);
+    String s; serializeJson(r, s); web.send(200, "application/json", s);
+  });
   // Join another WiFi (factory network) and/or rename the device on the network (<hostname>.local).
   // {"ssid": "", ...} forgets the network. "pass" may be left out to keep the stored one for the same SSID.
   web.on("/api/wifi", HTTP_POST, []() {
@@ -1171,7 +1371,7 @@ static void setupWeb() {
       staApplyPending = true; staApplyAt = millis() + STA_APPLY_DELAY_MS;
       staLastReason = 0;
     }
-    Serial.printf("WiFi settings saved from the web page%s\n", staApplyPending ? ", switching network" : "");
+    Console.printf("WiFi settings saved from the web page%s\n", staApplyPending ? ", switching network" : "");
     printNetSummary();
     sendState();
   });
@@ -1304,7 +1504,7 @@ static void serviceNetwork(uint32_t now) {
   updateUniqueName();                               // follows the station IP
   const uint8_t nowClients = WiFi.softAPgetStationNum();
   if (nowClients != apClients) {
-    Serial.printf("WiFi: %u device(s) connected to the access point \"%s\"\n", nowClients, apSsid);
+    Console.printf("WiFi: %u device(s) connected to the access point \"%s\"\n", nowClients, apSsid);
     apClients = nowClients;
   }
   if (staApplyPending && (int32_t)(now - staApplyAt) >= 0) { staApplyPending = false; staStart(); }
@@ -1315,18 +1515,18 @@ static void serviceNetwork(uint32_t now) {
       // stale link while the station is being switched off: nothing to report
     } else if (up) {
       staTries = 0; staLastReason = 0;
-      Serial.printf("WiFi: joined \"%s\": http://%s.local or http://%s, RSSI %d dBm, channel %u "
+      Console.printf("WiFi: joined \"%s\": http://%s.local or http://%s, RSSI %d dBm, channel %u "
                     "(the access point follows this channel)\n", staSsid, hostName,
                     WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
-    } else if (staSsid[0]) Serial.printf("WiFi: lost \"%s\", reconnecting\n", staSsid);
-    else Serial.println("WiFi: left the network");
+    } else if (staSsid[0]) Console.printf("WiFi: lost \"%s\", reconnecting\n", staSsid);
+    else Console.println("WiFi: left the network");
   }
   if (staSsid[0] && !up) {
     const uint32_t every = staTries < STA_FAST_TRIES ? STA_RETRY_FAST_MS : STA_RETRY_SLOW_MS;
     if (now - staLastTry > every && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {   // never abort a scan
       staLastTry = now;
       if (staTries < 255) staTries++;
-      Serial.printf("WiFi: not connected to \"%s\" (%s), retrying\n", staSsid, staStatusText());
+      Console.printf("WiFi: not connected to \"%s\" (%s), retrying\n", staSsid, staStatusText());
       WiFi.disconnect(); WiFi.begin(staSsid, staPass);
     }
     return;
@@ -1342,7 +1542,8 @@ static void serviceNetwork(uint32_t now) {
 
 // ============================================================================ arduino entry points
 void setup() {
-  Serial.begin(115200);
+  consoleBegin();
+  Console.begin(115200);
   delay(200);
 
   if (PIN_RELAY >= 0) {
@@ -1354,20 +1555,22 @@ void setup() {
 
   prefs.begin("ice", false);
   loadSettings();
+  conSave = prefs.isKey("con_save") && prefs.getUInt("con_save", 0);
   bootCount = prefs.getUInt("boot", 0) + 1;
   prefs.putUInt("boot", bootCount);
   snprintf(deviceId, sizeof deviceId, "esp32-%012llx", (unsigned long long)ESP.getEfuseMac());
   readChipTemp(millis());
-  Serial.printf("\n%s fw %s boot #%lu, chip %.1f C\n", deviceId, FW_VERSION, (unsigned long)bootCount, chipTempC);
-  if (!strcmp(UI_PASS, "change-me-now")) Serial.println("WARNING: default UI password, change it in secrets.h");
+  Console.printf("\n%s fw %s boot #%lu, chip %.1f C\n", deviceId, FW_VERSION, (unsigned long)bootCount, chipTempC);
+  if (!strcmp(UI_PASS, "change-me-now")) Console.println("WARNING: default UI password, change it in secrets.h");
 
   dropOversizedFs("spiffs");
   dropOversizedFs(LOG_PARTITION_LABEL);
-  if (!LittleFS.begin(true)) Serial.println("WARNING: web filesystem mount failed, no web page");
-  if (!LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL))
-    Serial.println("WARNING: log filesystem mount failed (partition \"" LOG_PARTITION_LABEL "\" missing?), no data log");
+  if (!LittleFS.begin(true)) Console.println("WARNING: web filesystem mount failed, no web page");
+  logFsMounted = LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL);
+  if (!logFsMounted)
+    Console.println("WARNING: log filesystem mount failed (partition \"" LOG_PARTITION_LABEL "\" missing?), no data log");
   logReady = dataLog.begin(logConfig());
-  Serial.printf("Data log %s: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
+  Console.printf("Data log %s: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
                 logReady ? "ready" : "FAILED", (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(),
                 cfg.logEnabled ? "on" : "off", (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
                 (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
@@ -1381,7 +1584,7 @@ void setup() {
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { staLastReason = info.wifi_sta_disconnected.reason; },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (!dnsServer.start(53, "*", IPAddress(192, 168, 4, 1)))
-    Serial.println("WARNING: DNS responder failed to start");
+    Console.println("WARNING: DNS responder failed to start");
   sntp_set_time_sync_notification_cb([](struct timeval*) { clockSource = ClockSource::Ntp; });
   configTime(0, 0, "pool.ntp.org", "time.google.com");   // syncs whenever a network with internet is joined
   WiFi.setAutoReconnect(true);
@@ -1416,6 +1619,7 @@ void loop() {
   uint32_t now = millis();
   heaterTick(now);
   readChipTemp(now);
+  consoleService(now);
   dnsServer.processNextRequest();
   web.handleClient();
   serviceNetwork(now);
