@@ -9,7 +9,6 @@
 extern double g_temperature_c;
 extern double g_cap_delta_pct;
 extern double g_trace_log10r;
-extern bool g_fdc_high_address;
 
 class TwoWire {
  public:
@@ -54,7 +53,7 @@ class TwoWire {
 
  private:
     bool present(uint8_t address) const {
-    if (secondBus_) return address == 0x2A || (address == 0x2B && g_fdc_high_address) || address == 0x48;
+    if (secondBus_) return address == 0x2B || address == 0x48;
     return address == 0x48 || address == 0x68;
   }
   

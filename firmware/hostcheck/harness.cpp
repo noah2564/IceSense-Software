@@ -13,7 +13,7 @@ uint32_t g_millis = 0;
 int64_t g_set_time_ms = -1;
 sntp_sync_time_cb_t g_sntp_cb = nullptr;
 double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
-bool g_fdc_high_address = false, g_broker_up = false;
+bool g_broker_up = false;
 TwoWire Wire(false), Wire1(true);
 
 struct Row { double temp, cap, log10r; };

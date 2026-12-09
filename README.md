@@ -61,7 +61,7 @@ are listed there). Flash and monitor through the DevKit's **UART** USB port: the
 GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
 Bus A (`Wire`) connects the main-board LM75B at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
-scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2A`/`0x2B` (probed) and an LM75A at
+scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
 `0x48`. Both buses run at 100 kHz because no I2C pull-ups are fitted. FDC2214 SD is active HIGH, so GPIO4 is driven
 LOW and allowed to settle for at least 2 ms before access. STATUS is polled and INTB is disabled.
 

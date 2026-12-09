@@ -23,7 +23,6 @@ def test_sensor_conversion_helpers(tmp_path):
 
 uint32_t g_millis = 0;
 double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
-bool g_fdc_high_address = false;
 
 #if FDC2214_USE_EXTERNAL_CLKIN
 static_assert(FDC2214_CONFIG_CH0 == 0x1681u, "external-clock FDC2214 CONFIG mismatch");
@@ -92,14 +91,14 @@ int main() {
     if (FDC2214::codeToCapacitancePf(0x08000000, 40000000.0f, 1, 1, 0.0f, 0.0f, value, fe)) return 24;
 
   TwoWire unconfiguredBus(true);
-  FDC2214 unconfiguredFdc(unconfiguredBus, FDC2214_I2C_ADDRESS_LOW, PIN_FDC2214_SD);
+  FDC2214 unconfiguredFdc(unconfiguredBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
   FDC2214::Config unconfigured{0, 0, 0, 0, FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
                                FDC2214_ERROR_CONFIG, false};
   if (unconfiguredFdc.begin(unconfigured, 20, 2, 2, fe) || fe != FDC2214::Error::NotConfigured ||
       unconfiguredBus.registerWriteCount() != 1 || unconfiguredBus.registerWriteAt(0) != 0x1C) return 25;
 
   TwoWire configuredBus(true);
-  FDC2214 configuredFdc(configuredBus, FDC2214_I2C_ADDRESS_LOW, PIN_FDC2214_SD);
+  FDC2214 configuredFdc(configuredBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
   FDC2214::Config configured{0x0100, 0x000A, 0x1001, 0, FDC2214_CONFIG_CH0,
                              FDC2214_MUX_CONFIG_CH0, FDC2214_ERROR_CONFIG, true};
   if (!configuredFdc.begin(configured, 20, 2, 2, fe) || fe != FDC2214::Error::None) return 26;
@@ -110,12 +109,12 @@ int main() {
 
   configured.clockDividers = 0x2001;
   TwoWire finSelectTenBus(true);
-  FDC2214 finSelectTenFdc(finSelectTenBus, FDC2214_I2C_ADDRESS_LOW, PIN_FDC2214_SD);
+  FDC2214 finSelectTenFdc(finSelectTenBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
   if (!finSelectTenFdc.begin(configured, 20, 2, 2, fe)) return 29;
 
   configured.rcount = 0x00FF;
   TwoWire lowRcountBus(true);
-  FDC2214 lowRcountFdc(lowRcountBus, FDC2214_I2C_ADDRESS_LOW, PIN_FDC2214_SD);
+  FDC2214 lowRcountFdc(lowRcountBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
   if (lowRcountFdc.begin(configured, 20, 2, 2, fe) || fe != FDC2214::Error::InvalidConfig) return 30;
 
   configured.rcount = 0x0100;
@@ -123,7 +122,7 @@ int main() {
   for (size_t index = 0; index < sizeof(invalidDividers) / sizeof(invalidDividers[0]); index++) {
     configured.clockDividers = invalidDividers[index];
     TwoWire invalidDividerBus(true);
-    FDC2214 invalidDividerFdc(invalidDividerBus, FDC2214_I2C_ADDRESS_LOW, PIN_FDC2214_SD);
+    FDC2214 invalidDividerFdc(invalidDividerBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
     if (invalidDividerFdc.begin(configured, 20, 2, 2, fe) || fe != FDC2214::Error::InvalidConfig) return 31;
   }
   return 0;

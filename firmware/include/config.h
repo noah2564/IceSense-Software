@@ -54,7 +54,7 @@
 // ---- I2C buses and device addresses
 // 100 kHz because no external pull-ups are fitted and the ESP32 internal ones (~45 kOhm) are far too
 // weak for 400 kHz. Add 4.7 kOhm pull-ups to 3.3 V on both buses before raising this again.
-#define I2C_CLOCK_HZ              100000UL
+#define I2C_CLOCK_HZ              400000UL
 #define I2C_TIMEOUT_MS            20
 
 
@@ -78,8 +78,7 @@
 
 
 #define MCP3426_I2C_ADDRESS       0x68  // A0 variant is expected; verify with the boot I2C scan
-#define FDC2214_I2C_ADDRESS_LOW   0x2A
-#define FDC2214_I2C_ADDRESS_HIGH  0x2B
+#define FDC2214_I2C_ADDRESS       0x2B  // ADDR pin high on the sensor board
 
 // ---- MCP3426 conversion settings
 #define MCP3426_CHANNEL_FRONT     0     // Assumed CH1 = IN1+ front node minus IN1- reference
@@ -105,14 +104,14 @@
 #define FDC2214_POWERUP_DELAY_MS  2     // TI requires >=2 ms after SD goes LOW
 #define FDC2214_RESET_DELAY_MS    2     // Bound/reset settling wait
 #define FDC2214_CONVERSION_TIMEOUT_MS 20 // Bound sensor task latency so two 14-bit ADC reads fit under 100 ms
-#define FDC2214_REFERENCE_CLOCK_HZ 40000000UL // external oscillator on CLKIN
+#define FDC2214_REFERENCE_CLOCK_HZ 43400000UL // external oscillator on CLKIN
 #define FDC2214_DEBUG              0     // Set to 1 to log code, inferred frequency and tank capacitance
 /*
 #ifndef FDC2214_USE_EXTERNAL_CLKIN
 #define FDC2214_USE_EXTERNAL_CLKIN 0 // 0 selects the internal oscillator; set 1 only when CLKIN is provided
 #endif
 */
-#define FDC2214_USE_EXTERNAL_CLKIN 1 // external 40 MHz oscillator on CLKIN
+#define FDC2214_USE_EXTERNAL_CLKIN 0 // external 40 MHz oscillator on CLKIN
 #define FDC2214_CONFIG_ACTIVE_CHAN_CH0       (0u << 14)
 #define FDC2214_CONFIG_SLEEP_MODE_EN          (0u << 13)
 #define FDC2214_CONFIG_RESERVED_BIT12         (1u << 12)

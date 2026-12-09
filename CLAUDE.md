@@ -9,7 +9,7 @@
   flash and monitor via the DevKit's UART port.
 - No I2C pull-ups on the main board, so both buses run at 100 kHz until 4.7 k pull-ups are added.
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
-- Boot prints "FDC2214 ID check 0x2A/0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
+- FDC2214 is at 0x2B only (`FDC2214_I2C_ADDRESS`, ADDR high; no 0x2A fallback). Boot prints "FDC2214 ID check 0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
   status of an address-only probe: this core reports NACK/timeout only there, not on repeated-start reads).
 - FDC2214: fREF = 40 MHz in single-channel mode is out of spec (max 35 MHz, datasheet Table 7-1). There is a TODO in
   `config.h` (candidate 0x2002 / RCOUNT 0x30D4) once the tank frequency is measured. Register values are left unchanged

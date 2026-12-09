@@ -110,7 +110,7 @@ static volatile float gHeaterTempC = NAN;
 static volatile uint32_t gHeaterTempMs = 0;   // 0 = no reading yet
 
 static MCP3426 mcp3426(Wire, MCP3426_I2C_ADDRESS);
-static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS_HIGH, PIN_FDC2214_SD);
+static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
 
 // ============================================================================ settings
 struct Settings {
@@ -480,34 +480,25 @@ static void initSensors() {
                             FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
                             FDC2214_ERROR_CONFIG, FDC2214_TANK_SETTINGS_VALID != 0};
   FDC2214::Error fdcError;
-  uint8_t fdcAddress = FDC2214_I2C_ADDRESS_HIGH;
+  const uint8_t a = FDC2214_I2C_ADDRESS;
   bool fdcReady = fdc2214.begin(fdcConfig, I2C_TIMEOUT_MS, FDC2214_POWERUP_DELAY_MS,
                                 FDC2214_RESET_DELAY_MS, fdcError);
-  if (!fdcReady && fdcError != FDC2214::Error::NotConfigured &&
-      fdcError != FDC2214::Error::InvalidConfig) {
-    fdcAddress = FDC2214_I2C_ADDRESS_LOW;
-    fdc2214.setAddress(FDC2214_I2C_ADDRESS_LOW);
-    fdcReady = fdc2214.begin(fdcConfig, I2C_TIMEOUT_MS, FDC2214_POWERUP_DELAY_MS,
-                             FDC2214_RESET_DELAY_MS, fdcError);
-  }
-  // ID registers at both addresses, printed whatever happened above (bring-up diagnostics)
-  for (uint8_t a : {(uint8_t)FDC2214_I2C_ADDRESS_LOW, (uint8_t)FDC2214_I2C_ADDRESS_HIGH}) {
-    uint16_t man = 0, dev = 0;
-    FDC2214::Error idError;
-    if (fdc2214.readIds(a, man, dev, idError))
-      Console.printf("FDC2214 ID check 0x%02X: manufacturer 0x%04X (%s), device 0x%04X (%s)\n", a,
-                     man, man == 0x5449 ? "TI, ok" : "expected 0x5449", dev, dev == 0x3055 ? "FDC2214, ok" : "expected 0x3055");
-    else if (fdc2214.lastI2cStatus() != 0)
-      Console.printf("FDC2214 ID check 0x%02X: no answer (Wire status %u: 2 = nothing acknowledged the address, "
-                     "5 = bus timeout, e.g. SDA/SCL held low, 4 = other error)\n", a, (unsigned)fdc2214.lastI2cStatus());
-    else
-      Console.printf("FDC2214 ID check 0x%02X: address acknowledged, but reading the ID registers failed\n", a);
-  }
+  // ID registers, printed whatever happened above (bring-up diagnostics)
+  uint16_t man = 0, dev = 0;
+  FDC2214::Error idError;
+  if (fdc2214.readIds(a, man, dev, idError))
+    Console.printf("FDC2214 ID check 0x%02X: manufacturer 0x%04X (%s), device 0x%04X (%s)\n", a,
+                   man, man == 0x5449 ? "TI, ok" : "expected 0x5449", dev, dev == 0x3055 ? "FDC2214, ok" : "expected 0x3055");
+  else if (fdc2214.lastI2cStatus() != 0)
+    Console.printf("FDC2214 ID check 0x%02X: no answer (Wire status %u: 2 = nothing acknowledged the address, "
+                   "5 = bus timeout, e.g. SDA/SCL held low, 4 = other error)\n", a, (unsigned)fdc2214.lastI2cStatus());
+  else
+    Console.printf("FDC2214 ID check 0x%02X: address acknowledged, but reading the ID registers failed\n", a);
   if (!fdcReady) {
     if (fdcError == FDC2214::Error::NotConfigured)
-      Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", fdcAddress);
+      Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", a);
     else
-      Console.printf("FDC2214 init failed at 0x%02X (%u)\n", fdcAddress, (unsigned)fdcError);
+      Console.printf("FDC2214 init failed at 0x%02X (%u)\n", a, (unsigned)fdcError);
   }
 }
 

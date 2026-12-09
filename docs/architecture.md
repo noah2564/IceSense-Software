@@ -23,14 +23,14 @@
 
 ## Main board and sensors
 The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 100 kHz (no pull-ups are fitted); startup scans log discovered
-addresses. Scanning and all sensor transactions run in the sensor task. FDC2214 address `0x2A` and `0x2B` are both
-probed. Its GPIO4 SD input is active HIGH shutdown: firmware holds it LOW and waits at least 2 ms before I2C. Firmware
+addresses. Scanning and all sensor transactions run in the sensor task. FDC2214 is at `0x2B` (ADDR high,
+`FDC2214_I2C_ADDRESS`). Its GPIO4 SD input is active HIGH shutdown: firmware holds it LOW and waits at least 2 ms before I2C. Firmware
 polls STATUS and disables INTB because its polarity is not confirmed.
 
 | Bus / signal | GPIO | Device or purpose |
 |---|---:|---|
 | Wire SDA / SCL | 2 / 1 | LM75B `0x48` (U5); via J2 pins 6/4: MCP3426 expected `0x68` (CH1 front, CH2 back) |
-| Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2A`/`0x2B` (LC-tank frequency code), LM75A `0x48` |
+| Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
 | Heater | 36 | Active-HIGH BS107 gate, R5 120 ohm from +5 V; thermostat on the main-board LM75B |
 | J3 ADC pins 2 / 4 | 19 / 20 | Defined but intentionally unused: USB D-/D+ and ADC2 |
