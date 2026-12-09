@@ -11,8 +11,9 @@
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
   The sensing plate was not connected at the first good FDC read (2026-12-09: 10.26 MHz, 13 pF tank < the 39 pF
   FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
-- FDC2214 is at 0x2B only (`FDC2214_I2C_ADDRESS`, ADDR high; no 0x2A fallback). Boot prints "FDC2214 ID check 0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
-  status of an address-only probe: this core reports NACK/timeout only there, not on repeated-start reads).
+- I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75B 0x48 on Wire, MCP3426 0x68 on Wire, FDC2214 0x2B and
+  LM75A 0x48 on Wire1. No boot scan, address search or ID probe (removed in refactor/fixed-i2c-addresses); the
+  drivers' own begin() still report a missing/wrong device.
 - FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
   (datasheet Table 7-37); waiting for DRDY timed out every read on the board (fix/fdc-drdy). ERROR_CONFIG 0x3820
   enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console

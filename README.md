@@ -86,7 +86,7 @@ but resistance and `res_log10` remain unavailable on-device until the resistive 
 Open hardware items: check that Q1 turns fully on with a 3.3 V gate
 (BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); identify the resistive
 excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 40 MHz single-channel
-reference clock (see the TODO in `config.h`); confirm the MCP3426 address. Do not infer these from placeholders.
+reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 
 ## Research phase
 `docker compose -f lab/docker-compose.yml up -d`, set `MQTT_ENABLED 1`, then `python lab/logger.py`, later `python lab/replay.py data/windows.csv`.

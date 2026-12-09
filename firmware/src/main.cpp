@@ -465,39 +465,12 @@ static const char* lm75ErrorName(uint8_t e) {
   static const char* const n[] = {"ok", "I2C error (no answer)", "timeout", "invalid data"};
   return e < sizeof n / sizeof *n ? n[e] : "error";
 }
-// What each expected address is, so the boot scan can name it ("I2C Wire found 0x48 (...)").
-struct I2cDeviceName { uint8_t first, last; const char* name; };
-static const I2cDeviceName I2C_NAMES_WIRE[] = {
-  {LM75B_I2C_ADDRESS, LM75B_I2C_ADDRESS, "temperature sensor on main PCB, LM75B"},
-  {MCP3426_I2C_ADDRESS, 0x6F, "resistance ADC, MCP3426"},   // initSensors() searches 0x68-0x6F
-};
-static const I2cDeviceName I2C_NAMES_WIRE1[] = {
-  {FDC2214_I2C_ADDRESS, FDC2214_I2C_ADDRESS, "capacitance sensor on sensor board, FDC2214"},
-  {LM75_SENSOR_ADDRESS, LM75_SENSOR_ADDRESS, "temperature sensor on sensor board, LM75A"},
-};
-template <size_t N>
-static void scanI2c(TwoWire& bus, const char* busName, const I2cDeviceName (&names)[N]) {
-  uint8_t found = 0;
-  for (uint8_t address = 1; address < 0x7F; address++) {
-    bus.beginTransmission(address);
-    if (bus.endTransmission() == 0) {
-      const char* name = "unknown device";
-      for (const I2cDeviceName& d : names)
-        if (address >= d.first && address <= d.last) name = d.name;
-      Console.printf("I2C %s found 0x%02X (%s)\n", busName, address, name);
-      found++;
-    }
-  }
-  if (!found) Console.printf("I2C %s found no devices\n", busName);
-}
 static void initSensors() {
   pinMode(PIN_FDC2214_INTB, INPUT);
   Wire.begin(PIN_I2C_A_SDA, PIN_I2C_A_SCL, I2C_CLOCK_HZ);
   Wire1.begin(PIN_I2C_B_SDA, PIN_I2C_B_SCL, I2C_CLOCK_HZ);
   Wire.setTimeOut(I2C_TIMEOUT_MS);
   Wire1.setTimeOut(I2C_TIMEOUT_MS);
-  scanI2c(Wire, "Wire", I2C_NAMES_WIRE);
-  scanI2c(Wire1, "Wire1", I2C_NAMES_WIRE1);
 
   LM75B::Error temperatureError;
   if (lm75.begin(I2C_TIMEOUT_MS, temperatureError))
@@ -513,17 +486,6 @@ static void initSensors() {
     Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) first read failed: %s\n",
                    LM75_SENSOR_ADDRESS, lm75ErrorName((uint8_t)sensorTempError));
 
-  bool mcpAddressFound = false;
-  for (uint8_t address = MCP3426_I2C_ADDRESS; address <= 0x6F; address++) {
-    Wire.beginTransmission(address);
-    if (Wire.endTransmission() == 0) {
-      mcp3426.setAddress(address);
-      Console.printf("Resistance ADC (MCP3426, Wire) selected address 0x%02X\n", address);
-      mcpAddressFound = true;
-      break;
-    }
-  }
-  if (!mcpAddressFound) Console.println("Resistance ADC (MCP3426, Wire) not found in address range 0x68-0x6F");
   MCP3426::Error adcError;
   if (!mcp3426.begin(I2C_TIMEOUT_MS, adcError))
     Console.printf("Resistance ADC (MCP3426, Wire 0x%02X) reset failed: %s\n", mcp3426.address(),
@@ -536,17 +498,6 @@ static void initSensors() {
   const uint8_t a = FDC2214_I2C_ADDRESS;
   bool fdcReady = fdc2214.begin(fdcConfig, I2C_TIMEOUT_MS, FDC2214_POWERUP_DELAY_MS,
                                 FDC2214_RESET_DELAY_MS, fdcError);
-  // ID registers, printed whatever happened above (bring-up diagnostics)
-  uint16_t man = 0, dev = 0;
-  FDC2214::Error idError;
-  if (fdc2214.readIds(a, man, dev, idError))
-    Console.printf("FDC2214 ID check 0x%02X: manufacturer 0x%04X (%s), device 0x%04X (%s)\n", a,
-                   man, man == 0x5449 ? "TI, ok" : "expected 0x5449", dev, dev == 0x3055 ? "FDC2214, ok" : "expected 0x3055");
-  else if (fdc2214.lastI2cStatus() != 0)
-    Console.printf("FDC2214 ID check 0x%02X: no answer (Wire status %u: 2 = nothing acknowledged the address, "
-                   "5 = bus timeout, e.g. SDA/SCL held low, 4 = other error)\n", a, (unsigned)fdc2214.lastI2cStatus());
-  else
-    Console.printf("FDC2214 ID check 0x%02X: address acknowledged, but reading the ID registers failed\n", a);
   if (!fdcReady) {
     if (fdcError == FDC2214::Error::NotConfigured)
       Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", a);

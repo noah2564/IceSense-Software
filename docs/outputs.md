@@ -29,8 +29,7 @@ A `short_circuit` or failed MCP3426 read degrades health.
 
 The ADC uses a nominal 3.3 V supply that must be measured and substituted for `RES_VDD_V`. Its input-impedance
 model is approximate above roughly 10 MOhm. Bring-up should check known 100 kOhm, 1 MOhm, and 10 MOhm resistors
-in place of each sensor. The MCP3426 address is expected to be `0x68`; firmware probes `0x68` through `0x6F` and
-logs the selected address. Confirm the front/back channel wiring and whether minimum-side resistance is the correct
+in place of each sensor. The MCP3426 address is fixed at `0x68` (`MCP3426_I2C_ADDRESS`). Confirm the front/back channel wiring and whether minimum-side resistance is the correct
 combination rule before relying on `res_log10`.
 
 Thickness is **uncalibrated** until `mm_per_pct` has been fitted against reference measurements (`lab/replay.py --reference-col`).

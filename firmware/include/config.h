@@ -57,6 +57,7 @@
 #define I2C_TIMEOUT_MS            20
 
 
+// Fixed 7-bit addresses: the firmware does not scan or probe; set them here.
 #define LM75B_I2C_ADDRESS         0x48  // main-board LM75 on Wire
 #define LM75_SENSOR_ADDRESS       0x48  // sensor-board LM75A on Wire1
 
@@ -76,7 +77,7 @@
 #define HEATER_SENSOR_TIMEOUT_MS  5000UL
 
 
-#define MCP3426_I2C_ADDRESS       0x68  // A0 variant is expected; verify with the boot I2C scan
+#define MCP3426_I2C_ADDRESS       0x68  // resistance ADC on Wire
 #define FDC2214_I2C_ADDRESS       0x2B  // ADDR pin high on the sensor board
 
 // ---- MCP3426 conversion settings

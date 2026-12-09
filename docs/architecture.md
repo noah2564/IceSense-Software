@@ -22,8 +22,8 @@
 * **Decision:** the page polls `/api/state` every second instead of WebSocket/SSE (simpler, robust on the ESP32 WebServer). Revisit if latency matters.
 
 ## Main board and sensors
-The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 400 kHz with external pull-ups; startup scans log discovered
-addresses. Scanning and all sensor transactions run in the sensor task. FDC2214 is at `0x2B` (ADDR high,
+The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 400 kHz with external pull-ups. Device addresses are fixed
+in `config.h` (no scan or probing). All sensor transactions run in the sensor task. FDC2214 is at `0x2B` (ADDR high,
 `FDC2214_I2C_ADDRESS`). Its GPIO4 SD input is active HIGH shutdown: firmware holds it LOW and waits at least 2 ms before I2C. Firmware
 polls STATUS and disables INTB because its polarity is not confirmed.
 
@@ -62,12 +62,12 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 
 ## Hardware TODOs
 - Measure the board 3.3 V supply and replace the nominal `RES_VDD_V` value.
-- Confirm the MCP3426 address (`0x68` is expected; firmware probes `0x68` through `0x6F`) and verify CH1/front and CH2/back wiring.
+- Verify CH1/front and CH2/back wiring of the MCP3426 (`0x68`, `MCP3426_I2C_ADDRESS`).
 - Validate the front/back combination rule: firmware currently selects the lower resistance as the wetter side.
 - Validate the MCP3426 input-impedance model with known resistors, particularly above 10 MOhm.
 - Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. Current values in `config.h` are first estimates (L 18.5 uH, C 39 pF); confirm the drive amplitude (1.2-1.8 Vpk) on a scope.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
-- Verify the MCP3426 address (`0x68` is expected, not confirmed) and FDC2214 INTB polarity. Firmware scans addresses and polls STATUS instead of relying on INTB.
+- Verify the FDC2214 INTB polarity. Firmware polls STATUS instead of relying on INTB.
 - FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
 - Check that Q1 (BS107, VGS(th) up to 3 V) fully switches the heater with a 3.3 V gate: measure the drain (J7) with the heater on.
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
