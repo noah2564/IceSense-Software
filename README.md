@@ -62,8 +62,8 @@ GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
 Bus A (`Wire`) connects the main-board LM75B at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
 scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
-`0x48`. Both buses run at 100 kHz because no I2C pull-ups are fitted. FDC2214 SD is active HIGH, so GPIO4 is driven
-LOW and allowed to settle for at least 2 ms before access. STATUS is polled and INTB is disabled.
+`0x48`. Both buses run at 400 kHz with external I2C pull-ups. FDC2214 SD is active HIGH, so GPIO4 is driven
+LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a sample is ready when CH0_UNREADCONV is set) and INTB is disabled.
 
 | Signal | GPIO | Connector / use |
 |---|---:|---|
@@ -83,7 +83,7 @@ The FDC2214 returns LC-tank frequency code, not capacitance. The existing code-d
 `deposit_pct`, `ice_pct`, and `mm_per_pct` must be recalibrated using real sensor data. The MCP3426 voltage is reported,
 but resistance and `res_log10` remain unavailable on-device until the resistive front-end circuit is identified.
 
-Open hardware items: add 4.7 kOhm I2C pull-ups (then 400 kHz is possible); check that Q1 turns fully on with a 3.3 V gate
+Open hardware items: check that Q1 turns fully on with a 3.3 V gate
 (BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); identify the resistive
 excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 40 MHz single-channel
 reference clock (see the TODO in `config.h`); confirm the MCP3426 address. Do not infer these from placeholders.

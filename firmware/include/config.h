@@ -16,7 +16,7 @@
 //   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
 //   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
 //   J7 test pad on the heater MOSFET drain. U5 LM75B (A2..A0 = GND -> 0x48) is on Wire.
-//   No I2C pull-up resistors exist on the main board or the DevKit (see I2C_CLOCK_HZ).
+//   I2C pull-up resistors are fitted on both buses (user, 2026-12-09).
 #if defined(__has_include)
   #if __has_include(<sdkconfig.h>)
     #include <sdkconfig.h>   // CONFIG_IDF_TARGET_*: lets the editor check this file on its own, too
@@ -52,8 +52,7 @@
 #endif
 
 // ---- I2C buses and device addresses
-// 100 kHz because no external pull-ups are fitted and the ESP32 internal ones (~45 kOhm) are far too
-// weak for 400 kHz. Add 4.7 kOhm pull-ups to 3.3 V on both buses before raising this again.
+// 400 kHz: external pull-up resistors are fitted on both buses.
 #define I2C_CLOCK_HZ              400000UL
 #define I2C_TIMEOUT_MS            20
 

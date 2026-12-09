@@ -22,7 +22,7 @@
 * **Decision:** the page polls `/api/state` every second instead of WebSocket/SSE (simpler, robust on the ESP32 WebServer). Revisit if latency matters.
 
 ## Main board and sensors
-The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 100 kHz (no pull-ups are fitted); startup scans log discovered
+The target is ESP32-S3-DevKitC-1-N8R8. Both 3.3 V I2C buses run at 400 kHz with external pull-ups; startup scans log discovered
 addresses. Scanning and all sensor transactions run in the sensor task. FDC2214 is at `0x2B` (ADDR high,
 `FDC2214_I2C_ADDRESS`). Its GPIO4 SD input is active HIGH shutdown: firmware holds it LOW and waits at least 2 ms before I2C. Firmware
 polls STATUS and disables INTB because its polarity is not confirmed.
@@ -68,8 +68,7 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 - Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. Current values in `config.h` are first estimates (L 18.5 uH, C 39 pF); confirm the drive amplitude (1.2-1.8 Vpk) on a scope.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
 - Verify the MCP3426 address (`0x68` is expected, not confirmed) and FDC2214 INTB polarity. Firmware scans addresses and polls STATUS instead of relying on INTB.
-- Add 4.7 kOhm pull-ups to 3.3 V on both I2C buses (none on the main board or DevKit), then I2C may go back to 400 kHz.
-- FDC2214 runs single-channel with fREF = 40 MHz, but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
+- FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
 - Check that Q1 (BS107, VGS(th) up to 3 V) fully switches the heater with a 3.3 V gate: measure the drain (J7) with the heater on.
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.

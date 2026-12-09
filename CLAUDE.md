@@ -7,8 +7,10 @@
   must stay disabled. `config.h` has an `#error` if `BOARD_HAS_PSRAM` is set.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
-- No I2C pull-ups on the main board, so both buses run at 100 kHz until 4.7 k pull-ups are added.
+- I2C pull-ups are fitted on both buses (user, 2026-12-09); I2C_CLOCK_HZ is 400 kHz.
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
+  The sensing plate was not connected at the first good FDC read (2026-12-09: 10.26 MHz, 13 pF tank < the 39 pF
+  FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
 - FDC2214 is at 0x2B only (`FDC2214_I2C_ADDRESS`, ADDR high; no 0x2A fallback). Boot prints "FDC2214 ID check 0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
   status of an address-only probe: this core reports NACK/timeout only there, not on repeated-start reads).
 - FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
@@ -18,7 +20,6 @@
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
-- I2C_CLOCK_HZ is 400 kHz (user's edit in f8fe03e) although the comment above it still says 100 kHz without pull-ups.
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel
   mode (max 35 MHz, Table 7-1). TODO in `config.h` (candidate 0x2002 / RCOUNT 0x34FA) once tank frequency and
   single-ended vs differential wiring are known; 0x1002 alone fails fIN < fREF/4. Register values left unchanged on purpose.
@@ -87,6 +88,8 @@
   every 0.5 s only while it is open: `rawNow` in main.cpp holds every sensor's latest single sample (written in
   `sensorTick()` under `rollMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
 - The chart function in index.html is `drawCharts`, not `history`: a global `history` hides `window.history`.
+- Raw tab colours the FDC STATUS (`fdcStatus()` in index.html): green = CH0_UNREADCONV and no error bit, red = ERR_WD,
+  orange = ERR_AHW/ALW, grey = no result.
 - The simulator's `/api/raw` reports the last window (no sample stream). FDC freq/pF and the ADC code/volts are null there.
 
 ## Build / test
