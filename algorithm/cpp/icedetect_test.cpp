@@ -26,8 +26,7 @@ static void applyOverrides(Params& p, const char* text) {
     size_t ve = s.find(' ', pos);
     std::string key = s.substr(ks, pos - ks);
     double v = atof(s.substr(pos + 1, ve == std::string::npos ? std::string::npos : ve - pos - 1).c_str());
-    if (key == "freeze_c") p.freeze_c = v;
-    else if (key == "deposit_pct") p.deposit_pct = v;
+    if (key == "deposit_pct") p.deposit_pct = v;
     else if (key == "ice_pct") p.ice_pct = v;
     else if (key == "liquid_log10") p.liquid_log10 = v;
     else if (key == "mm_per_pct") p.mm_per_pct = v;
@@ -61,16 +60,15 @@ int main(int argc, char** argv) {
       }
       continue;
     }
-    double cap, r, t, thick;
+    double cap, r, thick;
     int state, defrost;
-    if (sscanf(line, "%lf,%lf,%lf,%d,%lf,%d", &cap, &r, &t, &state, &thick, &defrost) != 6) {
+    if (sscanf(line, "%lf,%lf,%d,%lf,%d", &cap, &r, &state, &thick, &defrost) != 5) {
       fprintf(stderr, "bad row: %s", line);
       return 2;
     }
     Input in;
     in.cap_delta_pct = cap;
     in.res_log10 = r;
-    in.temp_c = t;
     auto out = det.step(in);
     rows++;
     bool ok = (int)out.state == state && std::fabs(out.thickness_mm - thick) < 1e-9 &&

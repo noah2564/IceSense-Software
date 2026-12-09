@@ -8,7 +8,7 @@
 namespace icedetect {
 
 #define ICEDETECT_NAME "icedetect"
-#define ICEDETECT_VERSION "0.1"
+#define ICEDETECT_VERSION "0.2"
 
 // Numeric values are part of the output concept (docs/outputs.md): do not renumber.
 enum class State : uint8_t { Unknown = 0, Clear = 1, Condensation = 2, Frost = 3, Ice = 4, Melting = 5 };
@@ -16,9 +16,8 @@ enum class State : uint8_t { Unknown = 0, Clear = 1, Condensation = 2, Frost = 3
 const char* stateName(State s);
 
 struct Params {
-  double freeze_c = 0.5;        // coil at or below this: deposits are frozen
   double deposit_pct = 5.0;     // |capacitance change| at or above this: something is on the electrode
-  double ice_pct = 20.0;        // at or above this while frozen: thick deposit (Ice instead of Frost)
+  double ice_pct = 20.0;        // solid deposit at or above this: thick (Ice instead of Frost)
   double liquid_log10 = 5.5;    // log10(ohm) below this: a liquid film is present
   double mm_per_pct = 0.10;     // thickness per percent capacitance change (UNCALIBRATED)
   double max_mm = 15.0;         // clamp for the thickness estimate
@@ -32,7 +31,6 @@ struct Params {
 struct Input {
   double cap_delta_pct = NAN;   // NaN = not available (no baseline)
   double res_log10 = NAN;       // NaN = not available
-  double temp_c = NAN;          // NaN = not available (sensor fault)
 };
 
 struct Output {
@@ -52,7 +50,7 @@ class Detector {
   State state() const { return state_; }
 
  private:
-  State classify(bool haveCap, double cap, bool haveT, double t, bool haveR, double r) const;
+  State classify(bool haveCap, double cap, bool haveR, double r) const;
   Params p_;
   State state_ = State::Unknown;
   State cand_ = State::Unknown;

@@ -181,7 +181,7 @@ class VirtualDevice:
                 cap_pct = (counts - self.baseline_counts) / self.baseline_counts * 100.0
             else:
                 cap_pct = float("nan")
-            out = self.det.step(cap_pct, v["log10_ohm"], v["temp_c"])
+            out = self.det.step(cap_pct, v["log10_ohm"])
             relay_on = self.relay_enabled and out.defrost_request
             w = {"uptime_s": round(self.t, 3), "seq": self.seq, "state": int(out.state),
                  "state_name": out.state.label, "thickness_mm": round(out.thickness_mm, 3),

@@ -46,6 +46,13 @@
 - Also `chip_temp_c` as a column of the chart CSV (solid blue line, shares the left axis, on the temperature chart)
   and of the data log. Log rows written before 0.3.x+chip have one column less.
 
+## Detection ignores temperature (feat/no-temp-detection, algorithm 0.2)
+- All temperature sensors sit on PCBs in heated plastic cases (user, 2026-12-09), so none measures the coil.
+  `icedetect` takes only cap + resistance: deposit that conducts = condensation (or melting after a solid state),
+  deposit that does not = frost/ice; no resistive channel -> deposit counts as solid. `freeze_c` param removed
+  (old NVS key `p_freeze_c` is just ignored). Temperature is still measured, shown, logged and sent.
+- A temperature sensor fault no longer makes the state unknown; only a missing capacitance does.
+
 ## Temperature names on the page (feat/cap-board-temp)
 - `temp_c` (detector temperature, `TEMP_SOURCE_DETECTOR`, main-board LM75 on Wire by default) is labelled
   "Main PCB temperature" on the page; protocol keys (`temp_c`, MQTT channel `temp-coil`) were left unchanged.

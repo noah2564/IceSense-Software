@@ -158,7 +158,6 @@ static volatile uint32_t gWindowMs = DEFAULT_WINDOW_S * 1000UL;   // read by the
 struct ParamDef { const char* name; const char* key; double icedetect::Params::* d; int icedetect::Params::* i; double lo, hi; };
 using P = icedetect::Params;
 static const ParamDef PARAMS[] = {
-  {"freeze_c", "p_freeze_c", &P::freeze_c, nullptr, -30.0, 10.0},
   {"deposit_pct", "p_deposit_pct", &P::deposit_pct, nullptr, 0.5, 100.0},
   {"ice_pct", "p_ice_pct", &P::ice_pct, nullptr, 1.0, 500.0},
   {"liquid_log10", "p_liquid_log10", &P::liquid_log10, nullptr, 2.0, 8.0},
@@ -884,7 +883,8 @@ static void processWindow(RawWindow& w) {
   icedetect::Input in;
   if (haveBase && w.cap.n) in.cap_delta_pct = capacitiveDeltaPct(cfg.capBase, w.cap.mean);
   in.res_log10 = combineResistance(w.resFrontOhm, w.resBackOhm);
-  if (w.temp.n) in.temp_c = w.temp.mean;
+  // Temperature is reported, but not used for detection: the sensors sit in heated cases, not on the coil.
+  const float tempC = w.temp.n ? w.temp.mean : NAN;
 #if FDC2214_DEBUG
   if (w.cap.n) {
     const uint16_t finSelect = (FDC2214_CLOCK_DIVIDERS_CH0 >> 12) & 0x03;
@@ -914,7 +914,7 @@ static void processWindow(RawWindow& w) {
   if (!last.valid || out.state != prev) last.sinceMs = millis();
   last.valid = true; last.state = out.state; last.thick = out.thickness_mm; last.defrost = out.defrost_request;
   last.cap = in.cap_delta_pct; last.resl = in.res_log10;
-  last.resFrontLog10 = w.resFrontLog10; last.resBackLog10 = w.resBackLog10; last.temp = in.temp_c;
+  last.resFrontLog10 = w.resFrontLog10; last.resBackLog10 = w.resBackLog10; last.temp = tempC;
   last.counts = w.cap.n ? w.cap.mean : NAN;
   relayApply();
   logWindow(out.state != prev || out.defrost_request != prevDefrost);
@@ -922,7 +922,7 @@ static void processWindow(RawWindow& w) {
   Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
 
   Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (float)out.thickness_mm,
-         (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean, chipTempC, capTempC};
+         (float)in.cap_delta_pct, (float)in.res_log10, tempC, w.cap.mean, chipTempC, capTempC};
   histPush(h);
 
   bool tempFault = w.temp.n == 0;

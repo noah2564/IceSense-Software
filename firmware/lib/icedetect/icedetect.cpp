@@ -26,30 +26,25 @@ void Detector::reset() {
   defrost_ = false;
 }
 
-State Detector::classify(bool haveCap, double cap, bool haveT, double t, bool haveR, double r) const {
-  if (!haveCap || !haveT) return State::Unknown;   // no baseline or no temperature: cannot judge
+// Phase from the resistive channel only (no temperature: the sensors sit in heated cases, not on the coil).
+State Detector::classify(bool haveCap, double cap, bool haveR, double r) const {
+  if (!haveCap) return State::Unknown;   // no baseline: cannot judge
   const bool deposit = cap >= p_.deposit_pct;
   const bool liquid = haveR && r < p_.liquid_log10;
-  const bool frozenRegime = t <= p_.freeze_c;
   const bool prevSolid = isSolid(state_);
 
   if (prevSolid && liquid && deposit) return State::Melting;
   if (!deposit && !liquid) return State::Clear;
-  if (frozenRegime) {
-    if (liquid) return State::Condensation;
-    return cap >= p_.ice_pct ? State::Ice : State::Frost;
-  }
-  if (deposit && prevSolid) return State::Melting;
-  return State::Condensation;
+  if (liquid) return State::Condensation;
+  return cap >= p_.ice_pct ? State::Ice : State::Frost;
 }
 
 Output Detector::step(const Input& in) {
   const bool haveCap = std::isfinite(in.cap_delta_pct);
-  const bool haveT = std::isfinite(in.temp_c);
   const bool haveR = std::isfinite(in.res_log10);
   const double cap = haveCap ? std::fabs(in.cap_delta_pct) : 0.0;
 
-  const State raw = classify(haveCap, cap, haveT, in.temp_c, haveR, in.res_log10);
+  const State raw = classify(haveCap, cap, haveR, in.res_log10);
 
   // Confirmation: the reported state changes only after the same new state was seen
   // confirm_windows times in a row.

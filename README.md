@@ -1,6 +1,6 @@
 # ICE-SENSE, edge-first iteration
 
-ESP32 detects ice on an evaporator by itself (capacitive + resistive + coil temperature), shows it on its own web page for the
+ESP32 detects ice on an evaporator by itself (capacitive + resistive; temperature is only reported), shows it on its own web page for the
 service technician, and can drive a defrost-request relay. A laptop is only needed for research (log, replay, tune).
 Branch `edge-first`; `main` holds the first ESP32 + server iteration.
 

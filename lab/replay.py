@@ -4,7 +4,7 @@ thickness factor from reference measurements.
     python lab/replay.py data/windows.csv --set ice_pct=25 --set confirm_windows=3
     python lab/replay.py data/windows.csv --reference-col ruler_mm     # least-squares mm_per_pct
 
-The CSV needs the columns cap_delta_pct,res_log10,temp_c (device CSV or logger output). Optionally add
+The CSV needs the columns cap_delta_pct,res_log10 (device CSV or logger output). Optionally add
 a column with manually measured thickness (e.g. ruler_mm, empty where not measured).
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ def num(x):
 
 def replay(rows, params: Params):
     det = Detector(params)
-    return [det.step(num(r["cap_delta_pct"]), num(r["res_log10"]), num(r["temp_c"])) for r in rows]
+    return [det.step(num(r["cap_delta_pct"]), num(r["res_log10"])) for r in rows]
 
 
 def fit_mm_per_pct(rows, ref_col):

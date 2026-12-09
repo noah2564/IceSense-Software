@@ -12,7 +12,7 @@ Nothing is required by Danfoss yet, so this is an **open concept**. What exists 
 State codes (stable, do not renumber): 0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting.
 
 Proposed Modbus input registers: 0 state, 1 thickness x100 (mm), 2 defrost request, 3 capacitance change x100 (%),
-4 log10 resistance x100, 5 coil temperature x10 (degC, signed), 6 health flags, 7 window counter.
+4 log10 resistance x100, 5 main PCB temperature x10 (degC, signed; not used for detection), 6 health flags, 7 window counter.
 
 ## Sensor values currently reported
 Telemetry has `cap-1`, `res-1` (front), `res-2` (back), and `temp-coil`. `cap-1.delta_pct` is the percent change
