@@ -82,6 +82,8 @@
   power-on/brownout or bad checksum. Positions are absolute byte counts; the page follows `next`.
 - Opt-in saving (NVS `con_save`) appends to `/console/<boot>.txt` on LogFS every 2 s; `saved` position is in the
   ring, so the previous run's unsaved tail goes to its own file after a reset.
+- `/console` exists only after the first save. `FS.open()` of a missing path logs `[E][vfs_api.cpp] ... does not
+  exist`, so check `exists()` first (done in `conFiles()`).
 - Host stubs: `esp_attr.h`, `esp_log.h`, `esp_rom_sys.h`, portMUX in `freertos/FreeRTOS.h`; harness drives core/IDF
   lines with `stub_ets_print` / `stub_esp_log` (stub vprintf goes to stderr: stdout is the MQTT stream).
 
