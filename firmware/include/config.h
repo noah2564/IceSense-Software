@@ -61,7 +61,7 @@
 #define I2C_CLOCK_HZ              400000UL
 #define I2C_TIMEOUT_MS            20
 
-#define LM75B_I2C_ADDRESS         0x48  // Wire:  U5 LM75A on the main PCB (A2..A0 = GND)
+#define LM75_MAIN_ADDRESS         0x48  // Wire:  U5 LM75A on the main PCB (A2..A0 = GND)
 #define MCP3426_I2C_ADDRESS       0x68  // Wire:  resistance ADC on the J2 board
 #define FDC2214_I2C_ADDRESS       0x2B  // Wire1: capacitance sensor (ADDR pin high)
 #define LM75_SENSOR_ADDRESS       0x48  // Wire1: LM75A on the sensor board

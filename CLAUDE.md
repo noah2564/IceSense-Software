@@ -12,7 +12,8 @@
   flash and monitor via the DevKit's UART port.
 - I2C pull-ups are fitted on both buses (user, 2026-12-09); I2C_CLOCK_HZ is 400 kHz.
 - Both temperature chips (main PCB U5 and sensor board) are LM75A (user, 2026-12-09; the schematic says LM75B).
-  Only labels say LM75A: the driver class/lib `LM75B` and `LM75B_I2C_ADDRESS` kept their names.
+  Driver is `lib/lm75a` (class `LM75A`), main address `LM75_MAIN_ADDRESS`, MQTT `sensor_type` "lm75a" (schema keeps
+  "lm75b" too, for old data). It decodes 9 bits (0.5 C steps).
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
   The sensing plate was not connected at the first good FDC read (2026-12-09: 10.26 MHz, 13 pF tank < the 39 pF
   FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
@@ -24,8 +25,7 @@
   enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console
   "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
-- Boot scan names each address from `I2C_NAMES_WIRE` / `I2C_NAMES_WIRE1` in main.cpp ("I2C Wire found 0x48 (temperature
-  sensor on main PCB, LM75A)"); add new devices there. Init lines also name the sensor, ok or first-read error.
+- Boot init lines name each sensor ("Main PCB temperature sensor (LM75A, Wire 0x48) ok" or the first-read error).
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel

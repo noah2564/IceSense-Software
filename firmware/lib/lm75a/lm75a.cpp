@@ -1,14 +1,14 @@
-#include "lm75b.h"
+#include "lm75a.h"
 
 #include <math.h>
 
-bool LM75B::begin(uint16_t timeoutMs, Error& error) {
+bool LM75A::begin(uint16_t timeoutMs, Error& error) {
   wire_.setTimeOut(timeoutMs);
   float temperatureC;
   return readTemperatureC(temperatureC, error);
 }
 
-bool LM75B::readTemperatureC(float& temperatureC, Error& error) {
+bool LM75A::readTemperatureC(float& temperatureC, Error& error) {
   wire_.beginTransmission(address_);
   wire_.write((uint8_t)0x00);
   if (wire_.endTransmission(false) != 0) {
@@ -23,7 +23,7 @@ bool LM75B::readTemperatureC(float& temperatureC, Error& error) {
   return codeToC(raw, temperatureC, error);
 }
 
-bool LM75B::codeToC(uint16_t rawRegister, float& temperatureC, Error& error) {
+bool LM75A::codeToC(uint16_t rawRegister, float& temperatureC, Error& error) {
   /*int16_t code = (int16_t)(rawRegister >> 5);
   if (code & 0x0400) code |= (int16_t)0xF800;
   temperatureC = code * 0.125f;*/

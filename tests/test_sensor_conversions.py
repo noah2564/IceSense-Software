@@ -16,7 +16,7 @@ def test_sensor_conversion_helpers(tmp_path):
 #include <cmath>
 #include <Arduino.h>
 #include "config.h"
-#include "lm75b.h"
+#include "lm75a.h"
 #include "mcp3426.h"
 #include "fdc2214.h"
 #include "resistive_model.h"
@@ -32,9 +32,9 @@ static_assert(FDC2214_CONFIG_CH0 == 0x1481u, "internal-clock FDC2214 CONFIG mism
 
 int main() {
   float value = 0;
-  LM75B::Error te;
-  if (!LM75B::codeToC(0x1900, value, te) || value != 25.0f) return 1;
-  if (!LM75B::codeToC(0xF600, value, te) || value != -10.0f) return 2;
+  LM75A::Error te;
+  if (!LM75A::codeToC(0x1900, value, te) || value != 25.0f) return 1;
+  if (!LM75A::codeToC(0xF600, value, te) || value != -10.0f) return 2;
 
   int32_t code = 0;
   MCP3426::Error me;
@@ -159,11 +159,11 @@ int main() {
         "g++", "-std=c++17", "-Wall", "-Wextra",
         "-I" + os.path.join(FIRMWARE, "hostcheck", "stubs"),
         "-I" + os.path.join(FIRMWARE, "include"),
-        "-I" + os.path.join(FIRMWARE, "lib", "lm75b"),
+        "-I" + os.path.join(FIRMWARE, "lib", "lm75a"),
         "-I" + os.path.join(FIRMWARE, "lib", "mcp3426"),
         "-I" + os.path.join(FIRMWARE, "lib", "fdc2214"),
         str(source),
-        os.path.join(FIRMWARE, "lib", "lm75b", "lm75b.cpp"),
+        os.path.join(FIRMWARE, "lib", "lm75a", "lm75a.cpp"),
         os.path.join(FIRMWARE, "lib", "mcp3426", "mcp3426.cpp"),
         os.path.join(FIRMWARE, "lib", "fdc2214", "fdc2214.cpp"),
         "-DCONFIG_IDF_TARGET_ESP32S3=1", "-o", exe,
@@ -174,11 +174,11 @@ int main() {
         "g++", "-std=c++17", "-Wall", "-Wextra",
         "-I" + os.path.join(FIRMWARE, "hostcheck", "stubs"),
         "-I" + os.path.join(FIRMWARE, "include"),
-        "-I" + os.path.join(FIRMWARE, "lib", "lm75b"),
+        "-I" + os.path.join(FIRMWARE, "lib", "lm75a"),
         "-I" + os.path.join(FIRMWARE, "lib", "mcp3426"),
         "-I" + os.path.join(FIRMWARE, "lib", "fdc2214"),
         str(source),
-        os.path.join(FIRMWARE, "lib", "lm75b", "lm75b.cpp"),
+        os.path.join(FIRMWARE, "lib", "lm75a", "lm75a.cpp"),
         os.path.join(FIRMWARE, "lib", "mcp3426", "mcp3426.cpp"),
         os.path.join(FIRMWARE, "lib", "fdc2214", "fdc2214.cpp"),
         "-DCONFIG_IDF_TARGET_ESP32S3=1", "-DFDC2214_USE_EXTERNAL_CLKIN=1", "-o", external_exe,

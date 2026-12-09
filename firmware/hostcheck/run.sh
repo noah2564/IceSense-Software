@@ -12,8 +12,8 @@ for MQ in 1 0; do
   g++ -std=c++17 -O1 -Wall -Wextra -Wno-unused-parameter \
     -DARDUINOJSON_USE_LONG_LONG=1 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DCONFIG_IDF_TARGET_ESP32S3=1 -DMQTT_ENABLED=$MQ \
     -Istubs -I.deps/ArduinoJson-$AJ/src -I../src -I../include -I../lib/icedetect \
-    -I../lib/lm75b -I../lib/mcp3426 -I../lib/fdc2214 -I../lib/heater -I../lib/datalog -I../lib/lfsguard -I../lib/console \
-    harness.cpp ../lib/icedetect/icedetect.cpp ../lib/lm75b/lm75b.cpp \
+    -I../lib/lm75a -I../lib/mcp3426 -I../lib/fdc2214 -I../lib/heater -I../lib/datalog -I../lib/lfsguard -I../lib/console \
+    harness.cpp ../lib/icedetect/icedetect.cpp ../lib/lm75a/lm75a.cpp \
     ../lib/mcp3426/mcp3426.cpp ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp -o .harness$MQ
 done
 ./.harness1 > out.tsv 2> err.log

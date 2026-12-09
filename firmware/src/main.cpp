@@ -39,7 +39,7 @@
 #include "heater.h"
 #include "icedetect.h"
 #include "lfsguard.h"
-#include "lm75b.h"
+#include "lm75a.h"
 #include "mcp3426.h"
 #include "resistive_model.h"
 #include "secrets.h"
@@ -105,8 +105,8 @@ static Preferences prefs;
 static WebServer web(80);
 static DNSServer dnsServer;
 
-static LM75B lm75(Wire, LM75B_I2C_ADDRESS);
-static LM75B lm75Sensor(Wire1, LM75_SENSOR_ADDRESS);
+static LM75A lm75(Wire, LM75_MAIN_ADDRESS);
+static LM75A lm75Sensor(Wire1, LM75_SENSOR_ADDRESS);
 static HeaterThermostat heater({HEATER_ENABLED != 0, HEATER_ON_BELOW_C, HEATER_OFF_ABOVE_C, HEATER_HARD_MAX_C,
                                 HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS});
 static volatile float gHeaterTempC = NAN;
@@ -472,14 +472,14 @@ static void initSensors() {
   Wire.setTimeOut(I2C_TIMEOUT_MS);
   Wire1.setTimeOut(I2C_TIMEOUT_MS);
 
-  LM75B::Error temperatureError;
+  LM75A::Error temperatureError;
   if (lm75.begin(I2C_TIMEOUT_MS, temperatureError))
-    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) ok\n", LM75B_I2C_ADDRESS);
+    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) ok\n", LM75_MAIN_ADDRESS);
   else
-    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) first read failed: %s\n", LM75B_I2C_ADDRESS,
+    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) first read failed: %s\n", LM75_MAIN_ADDRESS,
                    lm75ErrorName((uint8_t)temperatureError));
 
-  LM75B::Error sensorTempError;
+  LM75A::Error sensorTempError;
   if (lm75Sensor.begin(I2C_TIMEOUT_MS, sensorTempError))
     Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) ok\n", LM75_SENSOR_ADDRESS);
   else
@@ -605,7 +605,7 @@ static void sensorTick() {
   if (backOk) stResVBack.add(backVolts); else windowResBackFailures++;
   bool tempRead = false, tOk[2] = {false, false};
   float tC[2] = {NAN, NAN};
-  LM75B::Error tErr[2] = {LM75B::Error::None, LM75B::Error::None};
+  LM75A::Error tErr[2] = {LM75A::Error::None, LM75A::Error::None};
 
   static uint32_t lastTempReadMs = 0;
   static bool tempReadYet = false;
@@ -613,7 +613,7 @@ static void sensorTick() {
     tempReadYet = true;
     lastTempReadMs = millis();
     float mainC = NAN, sensorC = NAN;
-    LM75B::Error mainError, sensorError;
+    LM75A::Error mainError, sensorError;
     const bool mainOk = lm75.readTemperatureC(mainC, mainError);
     const bool sensorOk = lm75Sensor.readTemperatureC(sensorC, sensorError);
     tempRead = true;
@@ -850,7 +850,7 @@ static void sendTelemetry(const RawWindow& w) {
     JsonObject c = chs.add<JsonObject>();
     c["channel_id"] = "temp-coil"; c["kind"] = "temperature";
     JsonObject th = c["thermal"].to<JsonObject>();
-    th["sensor_type"] = "lm75b"; th["location"] = "coil_surface";
+    th["sensor_type"] = "lm75a"; th["location"] = "coil_surface";
     if (w.temp.n > 0) {
       th["temperature_c"] = rnd(w.temp.mean, 2);
       th["below_freezing"] = w.temp.mean <= 0.0;
@@ -1255,7 +1255,7 @@ static void rawJson(String& out) {
   JsonArray a = d["sensors"].to<JsonArray>();
   char part[48];
 
-  snprintf(part, sizeof part, "LM75A, Wire 0x%02X", LM75B_I2C_ADDRESS);
+  snprintf(part, sizeof part, "LM75A, Wire 0x%02X", LM75_MAIN_ADDRESS);
   JsonObject v = rawEntry(a, "temp_main", "Main PCB temperature", part, r.tOk[0], lm75ErrorName(r.tErr[0]), r.tMs[0], now);
   if (r.tMs[0]) v["temp_c"] = rnd(r.tC[0], 3); else v["temp_c"] = nullptr;
   snprintf(part, sizeof part, "LM75A, Wire1 0x%02X", LM75_SENSOR_ADDRESS);
