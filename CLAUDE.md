@@ -76,6 +76,13 @@
   lets every page/API request through; boot prints a "[web] WARNING: SKIP_LOGIN=1" line. Host check expects
   login, so with the flag on its 3 login checks fail by design. The simulator has no login unless `--password`.
 
+## Raw readings tab (feat/raw-readings-tab)
+- The page has two tabs, Overview and Raw readings (`#raw` in the URL keeps it after a reload). Raw polls `GET /api/raw`
+  every 0.5 s only while it is open: `rawNow` in main.cpp holds every sensor's latest single sample (written in
+  `sensorTick()` under `rollMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
+- The chart function in index.html is `drawCharts`, not `history`: a global `history` hides `window.history`.
+- The simulator's `/api/raw` reports the last window (no sample stream). FDC freq/pF and the ADC code/volts are null there.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

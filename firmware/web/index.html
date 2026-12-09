@@ -38,12 +38,36 @@ details summary{cursor:pointer;font-weight:600}
 #conOut{height:300px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
 #conFiles a{margin-right:14px;text-decoration:underline}
 .chk{display:flex;align-items:center;gap:6px;font-size:14px}
+.tabs{display:flex;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+.tabs button{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;color:var(--mut)}
+.tabs button.on{color:var(--fg);border-bottom-color:var(--acc);font-weight:600}
+.raw{width:100%;border-collapse:collapse;margin-top:8px}
+.raw th{text-align:left;font-size:12px;font-weight:400;color:var(--mut);padding:4px 6px}
+.raw td{text-align:left;vertical-align:top;padding:9px 6px;border-top:1px solid var(--line)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:1px 12px;font-variant-numeric:tabular-nums}
+.kv span{color:var(--mut);font-size:13px}
+.stale .kv{opacity:.5}
+.ok{color:var(--ok)}
 </style>
 </head>
 <body>
 <main>
 <header><h1>ICE-SENSE <span class="mut" id="dev"></span></h1><span class="hr"><span class="mut" id="conn">connecting&hellip;</span><form method="post" action="/logout"><button>Log out</button></form></span></header>
+<nav class="tabs"><button id="tOverview" class="on">Overview</button><button id="tRaw">Raw readings</button></nav>
 
+<div id="pRaw" hidden>
+<section class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <b>Raw sensor readings</b>
+    <span class="hr"><span class="mut" id="rawInfo">&ndash;</span><button id="bRawPause">Pause</button></span>
+  </div>
+  <div class="mut" style="margin-top:4px">The latest single sample from every sensor, as read: not averaged, no baseline, no detection. Refreshed twice a second. When a read fails, the error is shown and the last good values are greyed out.</div>
+  <table class="raw"><thead><tr><th>Sensor</th><th>Reading</th><th>Status</th></tr></thead><tbody id="rawBody"></tbody></table>
+  <div class="note">Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h.</div>
+</section>
+</div>
+
+<div id="pOverview">
 <div class="top">
   <section class="card">
     <div class="mut">Ice state</div>
@@ -138,6 +162,7 @@ details summary{cursor:pointer;font-weight:600}
     <div class="btns"><button class="primary" id="bSave">Apply &amp; save</button><button id="bDef">Restore defaults</button></div>
   </details>
 </section>
+</div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -336,7 +361,8 @@ function chart(cv,rows,key,label,color,fixed,ex=[]){
     g.strokeStyle=s.color;g.lineWidth=1.6;g.beginPath();
     ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();});
 }
-async function history(){
+async function drawCharts(){
+  if($("pOverview").hidden)return;   // canvases have no size while hidden
   try{
     const r=await fetch("/api/history.csv");loggedOut(r);if(!r.ok)return;
     const rows=parseCsv(await r.text());if(rows.length<2)return;
@@ -379,7 +405,60 @@ $("bDef").onclick=async()=>{
   try{const r=await api("/api/params/defaults",{});buildParams(r.params);say("Defaults restored.");}
   catch(e){say("Failed: "+e.message,true);}
 };
-poll();history();pollCon();setInterval(poll,1000);setInterval(pollCon,1000);setInterval(history,5000);addEventListener("resize",history);
+// ---- tabs: Overview / Raw readings (remembered in the address as #raw)
+function showTab(raw){
+  $("pRaw").hidden=!raw;$("pOverview").hidden=raw;
+  $("tRaw").className=raw?"on":"";$("tOverview").className=raw?"":"on";
+  history.replaceState(null,"",raw?"#raw":location.pathname);
+  if(raw)pollRaw();else drawCharts();
+}
+$("tOverview").onclick=()=>showTab(false);
+$("tRaw").onclick=()=>showTab(true);
+
+// ---- raw readings: GET /api/raw, the latest single sample of each sensor
+let rawPaused=false,rawBusy=false;
+const RAW_FMT={   // value key -> [label, formatter]
+  temp_c:["temperature",v=>(+v.toFixed(3))+" °C"],
+  code:["raw code",v=>v.toLocaleString("en-US")],
+  freq_hz:["frequency",v=>(v/1e6).toFixed(4)+" MHz"],
+  tank_pf:["tank",v=>v.toFixed(2)+" pF"],
+  sensor_pf:["sensor",v=>v.toFixed(2)+" pF"],
+  status:["STATUS",v=>v],
+  adc_code:["ADC code",v=>String(v)],
+  volts:["voltage",v=>(v*1000).toFixed(3)+" mV"],
+  ohm:["resistance",v=>ohms(v)],
+};
+function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(v)>=x[0]);return u?(v/u[0]).toPrecision(4)+" "+u[1]:v.toFixed(1)+" Ω";}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
+function renderRaw(r){
+  $("rawInfo").textContent=`sample #${r.samples} · ${r.sample_rate_hz} per second`;
+  $("rawBody").replaceChildren(...r.sensors.map(x=>{
+    const tr=el("tr",x.ok?"":"stale");
+    const c1=el("td");c1.append(el("b",null,x.name),el("div","mut",x.part));
+    const kv=el("div","kv");
+    for(const [k,v] of Object.entries(x.values)){
+      if(!RAW_FMT[k])continue;
+      kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":RAW_FMT[k][1](v)));
+    }
+    const flags=["saturated","open","short"].filter(k=>x.values[k]).map(k=>k==="saturated"?"ADC saturated":k+" circuit");
+    if(flags.length)kv.append(el("span",null,"note"),el("b","warn",flags.join(", ")));
+    const c2=el("td");c2.append(kv);
+    const c3=el("td");
+    c3.append(el("b",x.ok?"ok":"err",x.ok?"ok":x.error));
+    const age=x.age_ms==null?"never read":x.age_ms<1500?"just now":hms(x.age_ms/1000)+" ago";
+    c3.append(el("div",x.age_ms!=null&&x.age_ms>=3000?"mut warn":"mut",age));
+    tr.append(c1,c2,c3);return tr;
+  }));
+}
+async function pollRaw(){
+  if(rawPaused||rawBusy||$("pRaw").hidden)return;rawBusy=true;
+  try{renderRaw(await api("/api/raw"));}catch(e){$("rawInfo").textContent="no connection";}
+  rawBusy=false;
+}
+$("bRawPause").onclick=()=>{rawPaused=!rawPaused;$("bRawPause").textContent=rawPaused?"Resume":"Pause";pollRaw();};
+setInterval(pollRaw,500);
+
+poll();if(location.hash==="#raw")showTab(true);else drawCharts();pollCon();setInterval(poll,1000);setInterval(pollCon,1000);setInterval(drawCharts,5000);addEventListener("resize",drawCharts);
 </script>
 </body>
 </html>

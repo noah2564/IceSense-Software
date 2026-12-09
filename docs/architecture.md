@@ -88,6 +88,11 @@ sensor, read every 1 s, raw; the chip runs above ambient, so it is a health valu
 LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in
 MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
+`GET /api/raw` ("Raw readings" tab, polled every 0.5 s while open): the latest single sample of each sensor, not averaged:
+`sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res_front`, `res_back`, each with `name`, `part` (chip, bus,
+address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
+reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
+register as hex); MCP3426 `adc_code`, `volts`, `ohm` (divider model), `saturated`, `open`, `short`.
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 
 ## MQTT commands (optional)

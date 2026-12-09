@@ -11,6 +11,7 @@ lab tools can be developed without hardware.
 HTTP API (identical on the firmware):
     GET  /api/state             current values, state, parameters
     GET  /api/history.csv       ring buffer of recent windows
+    GET  /api/raw               latest single sample of every sensor ("Raw readings" tab)
     POST /api/baseline          capture the clean-sensor baseline
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
@@ -64,6 +65,7 @@ LOG_BYTES_PER_RECORD = 95
 SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # what /api/wifi/scan finds
                 {"ssid": "Office", "rssi_dbm": -67, "open": False},
                 {"ssid": "Guest", "rssi_dbm": -80, "open": True}]
+SAMPLE_RATE_HZ = 10                                                         # firmware config.h
 SIM_CHIP_TEMP_C = 41.3                                                      # no real chip: fixed value
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
@@ -230,6 +232,33 @@ class VirtualDevice:
                           "utc": self._utc() or None},
                 "log": self.log_status(),
             }
+
+    def raw_json(self) -> dict:
+        """Firmware rawJson(): the latest single sample per sensor. The simulator has no sample stream and no
+        physical sensor model, so it reports the last window's values; FDC frequency/pF and the ADC
+        code/voltage need the real front end and stay null."""
+        with self.lock:
+            w = self.last
+            seen = w is not None
+            age = 0 if seen else None
+
+            def entry(id_, name, part, values, ok=seen):
+                return {"id": id_, "name": name, "part": part, "ok": ok,
+                        "error": None if ok else "no reading", "age_ms": age, "values": values}
+            temp = w["temp_c"] if seen else None
+            ohm = round(10 ** w["res_log10"], 1) if seen else None
+            res = {"adc_code": None, "volts": None, "ohm": ohm}
+            return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
+                    "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
+                        entry("temp_main", "Main PCB temperature", "LM75B, Wire 0x48", {"temp_c": temp}),
+                        entry("temp_cap", "Capacitive temperature", "LM75A, Wire1 0x48", {"temp_c": temp}),
+                        {**entry("temp_chip", "Chip temperature", "ESP32-S3 internal sensor",
+                                 {"temp_c": SIM_CHIP_TEMP_C}, ok=True), "age_ms": 0},
+                        entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
+                              {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
+                               "tank_pf": None, "sensor_pf": None, "status": "0x0048"}),
+                        entry("res_front", "Resistance front", "MCP3426 CH1, Wire 0x68", dict(res)),
+                        entry("res_back", "Resistance back", "MCP3426 CH2, Wire 0x68", dict(res))]}
 
     # ---- serial console mirror (firmware: conRing + /api/console*) ----
     def con_print(self, text: str) -> None:
@@ -490,6 +519,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._json(dev.state_json())
             elif self.path == "/api/history.csv":
                 self._send(200, dev.history_csv().encode(), "text/csv")
+            elif self.path == "/api/raw":
+                self._json(dev.raw_json())
             elif self.path == "/api/log.csv":
                 self._send(200, dev.log_csv().encode(), "text/csv")
             elif self.path == "/api/wifi/scan":
