@@ -5,3 +5,7 @@ secrets.h
 .pio/
 firmware/data/
 data/
+
+# macOS Finder files and clangd index cache (per machine)
+.DS_Store
+.cache/
