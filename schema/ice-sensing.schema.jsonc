@@ -827,6 +827,7 @@
         // "cpu_load_pct": { "$ref": "#/$defs/pct" },
         "cpu_freq_mhz": { "type": "integer", "minimum": 0 },
         "internal_temp_c": { "type": "number", "description": "ESP32 on-die temperature sensor, deg C; reads above ambient." },
+        "cap_temp_c": { "type": "number", "description": "Capacitive sensor board LM75A (second I2C bus), deg C." },
         "reset_reason": {
           "type": "string",
           "enum": ["power_on", "software", "panic", "int_watchdog", "task_watchdog", "other_watchdog", "deep_sleep_wake", "brownout", "external_pin", "sdio", "unknown"]

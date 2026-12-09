@@ -56,7 +56,8 @@ details summary{cursor:pointer;font-weight:600}
     <div class="mut" style="margin-bottom:4px">Live values</div>
     <div class="row"><span>Capacitance change</span><b><span id="cap">&ndash;</span> %</b></div>
     <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit" id="resu">log10 &Omega;</span></b></div>
-    <div class="row"><span>Coil temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
+    <div class="row"><span>Main PCB temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
+    <div class="row"><span>Capacitive temperature</span><b><span id="capT">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Baseline</span><b id="base">&ndash;</b></div>
     <div class="row"><span>Relay output</span><b id="relay">&ndash;</b></div>
     <div class="row"><span>Chip temperature</span><b><span id="chipT">&ndash;</span> &deg;C</b></div>
@@ -168,6 +169,7 @@ function render(s){
   $("relay").textContent=s.relay.enabled?(s.relay.on?"enabled, ON":"enabled, off"):"disabled";
   $("bRelay").textContent="Relay: "+(s.relay.enabled?"disable":"enable");
   $("chipT").textContent=fmt(s.internal_temp_c,1);
+  $("capT").textContent=fmt(s.cap_temp_c,1);
   $("up").textContent=hms(s.uptime_s);
   if(s.clock){$("clk").textContent=s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set";
     if(s.clock.source==="none"&&!timeSent){timeSent=true;api("/api/time",{epoch_ms:Date.now()}).catch(()=>{timeSent=false;});}}
@@ -301,17 +303,20 @@ function parseCsv(t){
   const L=t.trim().split("\n");const h=L[0].split(",");
   return L.slice(1).map(l=>{const c=l.split(",");const o={};h.forEach((k,i)=>o[k]=c[i]===""||c[i]==="nan"?null:isNaN(c[i])?c[i]:+c[i]);return o;});
 }
-function chart(cv,rows,key,label,color,fixed,s2){
+// ex: extra lines [{key,label,color}] on the same axis, labelled top right
+function chart(cv,rows,key,label,color,fixed,ex=[]){
   const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
   const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
   const css=getComputedStyle(document.body);
   const fg=css.getPropertyValue("--mut").trim(),line=css.getPropertyValue("--line").trim();
   const pts=rows.filter(r=>r[key]!=null);
-  g.font="12px system-ui";g.fillStyle=s2?color:fg;g.fillText(label,6,13);
-  const p2=s2?rows.filter(r=>r[s2.key]!=null):[];
-  if(s2){g.fillStyle=s2.color;g.textAlign="right";g.fillText(s2.label,w-6,13);g.textAlign="left";}
+  g.font="12px system-ui";g.fillStyle=ex.length?color:fg;g.fillText(label,6,13);
+  const ep=ex.map(s=>rows.filter(r=>r[s.key]!=null));
+  let lx=w-6;g.textAlign="right";
+  ex.forEach(s=>{g.fillStyle=s.color;g.fillText(s.label,lx,13);lx-=g.measureText(s.label).width+12;});
+  g.textAlign="left";
   if(pts.length<2)return;
-  const vals=pts.map(r=>r[key]).concat(p2.map(r=>r[s2.key]));   // one shared axis for both lines
+  const vals=pts.map(r=>r[key]).concat(...ex.map((s,i)=>ep[i].map(r=>r[s.key])));   // one shared axis for all lines
   let lo=Math.min(...vals),hi=Math.max(...vals);
   if(fixed){lo=Math.min(lo,fixed[0]);hi=Math.max(hi,fixed[1]);}
   if(hi-lo<1e-9){hi=lo+1;}
@@ -327,9 +332,9 @@ function chart(cv,rows,key,label,color,fixed,s2){
   g.globalAlpha=1;
   g.strokeStyle=color;g.lineWidth=1.6;g.beginPath();
   pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
-  if(p2.length<2)return;
-  g.strokeStyle=s2.color;g.lineWidth=1.6;g.beginPath();
-  p2.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s2.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+  ex.forEach((s,k)=>{if(ep[k].length<2)return;
+    g.strokeStyle=s.color;g.lineWidth=1.6;g.beginPath();
+    ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();});
 }
 async function history(){
   try{
@@ -339,7 +344,8 @@ async function history(){
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10]);
     chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"));
-    chart($("c3"),rows,"temp_c","coil temperature (°C)",col("--ok"),[-5,5],{key:"chip_temp_c",label:"chip °C",color:col("--ice")});
+    chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
+      [{key:"chip_temp_c",label:"chip °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}]);
   }catch(e){}
 }
 

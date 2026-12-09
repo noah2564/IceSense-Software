@@ -71,6 +71,7 @@ def test_state_endpoint(dev, api):
     assert s["baseline"]["captured"] and s["relay"] == {"enabled": False, "on": False}
     assert s["params"]["ice_pct"] == 20.0
     assert isinstance(s["internal_temp_c"], float)
+    assert isinstance(s["cap_temp_c"], float)
 
 
 def test_history_csv_columns_and_rows(dev, api):
@@ -78,7 +79,8 @@ def test_history_csv_columns_and_rows(dev, api):
     code, body = call(api + "/api/history.csv")
     lines = body.decode().strip().split("\n")
     assert lines[0].startswith("uptime_s,state,state_name,thickness_mm,defrost_request")
-    assert len(lines) == 11 and all(len(l.split(",")) == 10 for l in lines)
+    assert len(lines) == 11 and all(len(l.split(",")) == 11 for l in lines)
+    assert lines[0].endswith(",chip_temp_c,cap_temp_c")
 
 
 def test_page_is_served(api):

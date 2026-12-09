@@ -60,6 +60,9 @@ def state_at(t): return json.loads(find(t, "GET", "/api/state")[5])
 check(find(6, "GET", "/api/state", "noauth")[4] == "401", "request without credentials is refused (401)")
 check(abs(state_at(12).get("internal_temp_c", 0) - 41.25) <= 0.06, "chip temperature in /api/state")
 check(status and status["system"].get("internal_temp_c") is not None, "chip temperature in the MQTT status")
+check(state_at(12).get("cap_temp_c") is not None, "capacitive (sensor-board LM75A) temperature in /api/state")
+check(any(m["status"]["system"].get("cap_temp_c") is not None for _, m, _ in msgs if m["message_type"] == "status"),
+      "capacitive temperature in a later MQTT status (the boot one comes before the first read)")
 for path in ("/generate_204", "/hotspot-detect.html", "/connecttest.txt"):
     row = find(0, "GET", path, "noauth")
     check(row[4] == "302" and "Location: /" in row[5], f"{path} redirects unauthenticated clients to /")
@@ -103,8 +106,9 @@ log_rows = log_resp[log_resp.index("boot,uptime_s"):].split(" ")
 header = log_rows[0].split(",")
 recs = [dict(zip(header, l.split(","))) for l in log_rows[1:] if l]
 check(header == ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
-                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c"], "data log CSV has the agreed columns")
+                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"], "data log CSV has the agreed columns")
 check(recs and all(r.get("chip_temp_c") for r in recs), "chip temperature in every data log record")
+check(recs and all(r.get("cap_temp_c") for r in recs), "capacitive temperature in every data log record")
 check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
 periodic = [float(r["uptime_s"]) for r in recs if r["trigger"] == "periodic"]
 gaps = [b - a for a, b in zip(periodic, periodic[1:])]

@@ -84,7 +84,9 @@ partial; `ssid:""` forgets the network, `pass` may be omitted to keep it for the
 byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `text`, `save`, `boot`, `files`),
 `POST /api/console {"save":bool}`, `GET /api/console/file?boot=N`, `POST /api/console/clear`. `/api/state` includes `internal_temp_c` (ESP32 on-die
 sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the last column
-(`chip_temp_c`) of `/api/history.csv` and the data log, and is drawn on the coil-temperature chart), `log`, `clock` and `net`
+(`chip_temp_c`) of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board
+LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in
+MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 

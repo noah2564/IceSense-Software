@@ -57,7 +57,7 @@ CONSOLE_CHUNK = 3072
 CONSOLE_FILE_MAX = 256 * 1024
 CONSOLE_KEEP_FILES = 4
 LOG_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
-               "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c"]
+               "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"]
 LOG_LIMITS = {"interval_s": (2, 3600), "retention_h": (1, 24 * 366)}   # firmware: DataLog::kMin*/kMax*
 LOG_FS_BYTES = 0x4A0000 - 64 * 1024                                    # firmware "logfs" partition minus reserve
 LOG_BYTES_PER_RECORD = 95
@@ -65,9 +65,11 @@ SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # wh
                 {"ssid": "Office", "rssi_dbm": -67, "open": False},
                 {"ssid": "Guest", "rssi_dbm": -80, "open": True}]
 SIM_CHIP_TEMP_C = 41.3                                                      # no real chip: fixed value
+# Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
+# coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request",
-               "cap_delta_pct", "res_log10", "temp_c", "cap_counts", "chip_temp_c"]
+               "cap_delta_pct", "res_log10", "temp_c", "cap_counts", "chip_temp_c", "cap_temp_c"]
 
 
 class VirtualDevice:
@@ -163,7 +165,7 @@ class VirtualDevice:
                          "thickness_mm": w["thickness_mm"], "defrost_request": w["defrost_request"],
                          "heater_on": False, "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
                          "res_log10": w["res_log10"], "temp_c": w["temp_c"],
-                         "chip_temp_c": SIM_CHIP_TEMP_C})
+                         "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"]})
         while len(self.log) > self._log_max_records():
             self.log.popleft()
         if trigger != "change":
@@ -213,6 +215,7 @@ class VirtualDevice:
                 "algorithm": {"name": ALGORITHM_NAME, "version": ALGORITHM_VERSION},
                 "uptime_s": int(self.t), "boot_count": self.boot_count, "seq": self.seq,
                 "internal_temp_c": SIM_CHIP_TEMP_C,
+                **({"cap_temp_c": w["temp_c"]} if w["temp_c"] is not None else {}),
                 "state": w["state"], "state_name": w["state_name"],
                 "thickness_mm": w["thickness_mm"], "thickness_calibrated": False,
                 "defrost_request": w["defrost_request"],
@@ -387,7 +390,7 @@ class VirtualDevice:
             rows = list(self.history)
         lines = [",".join(CSV_COLUMNS)]
         for w in rows:
-            w = {**w, "chip_temp_c": SIM_CHIP_TEMP_C}
+            w = {**w, "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"]}
             lines.append(",".join(
                 "" if w[c] is None else ("1" if w[c] is True else "0" if w[c] is False else str(w[c]))
                 for c in CSV_COLUMNS))

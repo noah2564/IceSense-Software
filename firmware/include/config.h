@@ -202,7 +202,7 @@
 #define LOG_DEFAULT_RETENTION_H     168   // 1..8784 h; the log also stops growing when flash is full
 #define LOG_FS_RESERVE_BYTES        (64UL * 1024UL)  // kept free for the web pages and LittleFS itself
 #define LOG_CSV_HEADER "boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request," \
-                       "heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c\n"
+                       "heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c\n"
 // ---- MQTT (optional, research phase)
 #define OUTQ_MAX            20      // messages kept in RAM while offline (oldest dropped first)
 #define MQTT_BUFFER_BYTES   4096

@@ -43,8 +43,16 @@
 ## Chip temperature (feat/chip-temp)
 - `temperatureRead()` (ESP32-S3 on-die sensor) every `CHIP_TEMP_INTERVAL_MS` (1 s, raw: no averaging, user's choice; sensor steps ~0.5-1 C) -> `internal_temp_c` in `/api/state`, MQTT
   status `system` and the page's Status card. Health value only (reads above ambient).
-- Also `chip_temp_c` as the last column of the chart CSV (solid blue line, shares the left axis, on the coil-temperature chart)
+- Also `chip_temp_c` as a column of the chart CSV (solid blue line, shares the left axis, on the temperature chart)
   and of the data log. Log rows written before 0.3.x+chip have one column less.
+
+## Temperature names on the page (feat/cap-board-temp)
+- `temp_c` (detector temperature, `TEMP_SOURCE_DETECTOR`, main-board LM75 on Wire by default) is labelled
+  "Main PCB temperature" on the page; protocol keys (`temp_c`, MQTT channel `temp-coil`) were left unchanged.
+- `cap_temp_c` = sensor-board LM75A on Wire1, "Capacitive temperature": raw latest read (`capTempC`, NAN on failure,
+  key omitted), in `/api/state`, MQTT status `system` (schema too), last column of history CSV and data log (rows
+  from before this have one column less), orange line on the temperature chart. Simulator reports the scenario's
+  coil temp for it. `chart()` in index.html takes an array of extra lines.
 
 ## Serial console on the page (feat/web-console)
 - All prints in main.cpp go through `Console` (UART + `conRing`); never call `Serial.` directly there. Core `log_x`
