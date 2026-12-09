@@ -209,6 +209,16 @@ static uint64_t windowStartStamp = 0;
 static float rollCap[ROLL_LEN], rollResVFront[ROLL_LEN], rollResVBack[ROLL_LEN];
 static int rollN = 0, rollPos = 0;
 static SemaphoreHandle_t rollMux;
+// Latest single sample of every sensor, not averaged, for the page's "Raw readings" tab (GET /api/raw).
+// Written by the sensor task under rollMux. Index 0 = front / main-PCB LM75B, 1 = back / sensor-board LM75A.
+struct RawNow {
+  uint32_t samples;                                   // sensorTick() calls since boot
+  // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
+  uint32_t capMs; bool capOk; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
+  uint32_t resMs[2]; bool resOk[2], resSat[2]; uint8_t resErr[2]; int32_t resCode[2]; float resV[2];
+  uint32_t tMs[2]; bool tOk[2]; uint8_t tErr[2]; float tC[2];
+};
+static RawNow rawNow{};
 static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
@@ -242,6 +252,7 @@ static String cmdInbox;
 static uint32_t rebootAt = 0, nextStatusMs = 0;
 // ESP32-S3 on-die temperature sensor: the chip itself (runs above ambient), not the coil or the room.
 static float chipTempC = NAN;
+static uint32_t chipTempMs = 0;   // millis() of the last valid chipTempC, 0 = none yet
 // Sensor-board LM75A (Wire1, "capacitive temperature" on the page): latest raw reading, NAN when it failed.
 // Written by the sensor task, read by the main loop (a float store is atomic on the ESP32).
 static volatile float capTempC = NAN;
@@ -251,6 +262,7 @@ static void readChipTemp(uint32_t now) {
   nextChipTempMs = now + CHIP_TEMP_INTERVAL_MS;
   const float t = temperatureRead();
   chipTempC = (isnan(t) || t < -40 || t > 150) ? NAN : t;   // raw reading, no averaging
+  if (!isnan(chipTempC)) chipTempMs = now ? now : 1;
 }
 [[maybe_unused]] static bool bootEventSent = false;
 
@@ -526,10 +538,10 @@ static double capacitiveDeltaPct(double baselineCode, double windowCode) {
   return (ratio * ratio - 1.0) * 100.0;
 }
 
-static bool readResistiveVoltage(uint8_t channel, float& volts) {
-  int32_t code = 0;
-  bool saturated = false;
-  MCP3426::Error error;
+static bool readResistiveVoltage(uint8_t channel, float& volts, int32_t& code, bool& saturated,
+                                 MCP3426::Error& error) {
+  code = 0;
+  saturated = false;
   return mcp3426.readVoltage(channel, MCP3426_RESOLUTION_BITS, MCP3426_GAIN,
                              MCP3426_CONTINUOUS, MCP3426_CONVERSION_TIMEOUT_MS,
                              MCP3426_REFERENCE_V, code, volts, saturated, error);
@@ -576,10 +588,16 @@ static void sensorTick() {
   if (capOk) stCap.add(capCode); else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
   float frontVolts = NAN, backVolts = NAN;
-  if (readResistiveVoltage(MCP3426_CHANNEL_FRONT, frontVolts)) stResVFront.add(frontVolts);
-  else windowResFrontFailures++;
-  if (readResistiveVoltage(MCP3426_CHANNEL_BACK, backVolts)) stResVBack.add(backVolts);
-  else windowResBackFailures++;
+  int32_t resCode[2] = {0, 0};
+  bool resSat[2] = {false, false};
+  MCP3426::Error resErr[2];
+  const bool frontOk = readResistiveVoltage(MCP3426_CHANNEL_FRONT, frontVolts, resCode[0], resSat[0], resErr[0]);
+  if (frontOk) stResVFront.add(frontVolts); else windowResFrontFailures++;
+  const bool backOk = readResistiveVoltage(MCP3426_CHANNEL_BACK, backVolts, resCode[1], resSat[1], resErr[1]);
+  if (backOk) stResVBack.add(backVolts); else windowResBackFailures++;
+  bool tempRead = false, tOk[2] = {false, false};
+  float tC[2] = {NAN, NAN};
+  LM75B::Error tErr[2] = {LM75B::Error::None, LM75B::Error::None};
 
   static uint32_t lastTempReadMs = 0;
   static bool tempReadYet = false;
@@ -590,6 +608,8 @@ static void sensorTick() {
     LM75B::Error mainError, sensorError;
     const bool mainOk = lm75.readTemperatureC(mainC, mainError);
     const bool sensorOk = lm75Sensor.readTemperatureC(sensorC, sensorError);
+    tempRead = true;
+    tOk[0] = mainOk; tOk[1] = sensorOk; tC[0] = mainC; tC[1] = sensorC; tErr[0] = mainError; tErr[1] = sensorError;
     capTempC = sensorOk ? sensorC : NAN;
     const bool detectorOk = (TEMP_SOURCE_DETECTOR == 0) ? mainOk : sensorOk;
     const float detectorC = (TEMP_SOURCE_DETECTOR == 0) ? mainC : sensorC;
@@ -607,6 +627,23 @@ static void sensorTick() {
   rollResVBack[rollPos] = isfinite(backVolts) ? backVolts : NAN;
   rollPos = (rollPos + 1) % ROLL_LEN;
   if (rollN < ROLL_LEN) rollN++;
+  const uint32_t now = millis();
+  rawNow.samples++;
+  rawNow.capOk = capOk; rawNow.capErr = (uint8_t)(capOk ? FDC2214::Error::None : fdcError);
+  if (capOk) { rawNow.capCode = capCode; rawNow.capMs = now ? now : 1; }
+  rawNow.capStatus = fdc2214.lastStatus();
+  const bool resOk[2] = {frontOk, backOk};
+  const float resV[2] = {frontVolts, backVolts};
+  for (int i = 0; i < 2; i++) {
+    rawNow.resOk[i] = resOk[i]; rawNow.resErr[i] = (uint8_t)resErr[i];
+    if (resOk[i]) { rawNow.resCode[i] = resCode[i]; rawNow.resV[i] = resV[i]; rawNow.resSat[i] = resSat[i]; rawNow.resMs[i] = now ? now : 1; }
+  }
+  if (tempRead) {
+    for (int i = 0; i < 2; i++) {
+      rawNow.tOk[i] = tOk[i]; rawNow.tErr[i] = (uint8_t)tErr[i];
+      if (tOk[i]) { rawNow.tC[i] = tC[i]; rawNow.tMs[i] = now ? now : 1; }
+    }
+  }
   xSemaphoreGive(rollMux);
 
   if (millis() - windowStartMs >= gWindowMs) {
@@ -1189,6 +1226,94 @@ static void consoleJson(JsonDocument& d, bool files) {
   for (int i = 0; i < n; i++) { JsonObject o = a.add<JsonObject>(); o["boot"] = boots[i]; o["bytes"] = sizes[i]; }
 }
 
+static const char* fdcErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
+                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+static const char* mcpErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error (no answer)", "no conversion ready (timeout)", "invalid config", "saturated"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+static const char* lm75ErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error (no answer)", "timeout", "invalid data"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+// One entry of /api/raw: ok = the latest attempt worked; values are from the last good reading, age_ms its age.
+static JsonObject rawEntry(JsonArray a, const char* id, const char* name, const char* part, bool ok,
+                           const char* err, uint32_t goodMs, uint32_t now) {
+  JsonObject o = a.add<JsonObject>();
+  o["id"] = id; o["name"] = name; o["part"] = part; o["ok"] = ok;
+  if (ok) o["error"] = nullptr; else o["error"] = err;
+  if (goodMs) o["age_ms"] = now - goodMs; else o["age_ms"] = nullptr;
+  return o["values"].to<JsonObject>();
+}
+// GET /api/raw: the latest single sample of every sensor, not averaged ("Raw readings" tab).
+static void rawJson(String& out) {
+  xSemaphoreTake(rollMux, portMAX_DELAY);
+  const RawNow r = rawNow;
+  xSemaphoreGive(rollMux);
+  const uint32_t now = millis();
+  JsonDocument d;
+  d["uptime_ms"] = now; d["samples"] = r.samples; d["sample_rate_hz"] = SAMPLE_RATE_HZ;
+  JsonArray a = d["sensors"].to<JsonArray>();
+  char part[48];
+
+  snprintf(part, sizeof part, "LM75B, Wire 0x%02X", LM75B_I2C_ADDRESS);
+  JsonObject v = rawEntry(a, "temp_main", "Main PCB temperature", part, r.tOk[0], lm75ErrorName(r.tErr[0]), r.tMs[0], now);
+  if (r.tMs[0]) v["temp_c"] = rnd(r.tC[0], 3); else v["temp_c"] = nullptr;
+  snprintf(part, sizeof part, "LM75A, Wire1 0x%02X", LM75_SENSOR_ADDRESS);
+  v = rawEntry(a, "temp_cap", "Capacitive temperature", part, r.tOk[1], lm75ErrorName(r.tErr[1]), r.tMs[1], now);
+  if (r.tMs[1]) v["temp_c"] = rnd(r.tC[1], 3); else v["temp_c"] = nullptr;
+  const float chipT = chipTempC;
+  v = rawEntry(a, "temp_chip", "Chip temperature", "ESP32-S3 internal sensor", !isnan(chipT), "no reading", chipTempMs, now);
+  if (chipTempMs) v["temp_c"] = rnd(chipT, 2); else v["temp_c"] = nullptr;
+
+  snprintf(part, sizeof part, "FDC2214 CH0, Wire1 0x%02X", FDC2214_I2C_ADDRESS);
+  v = rawEntry(a, "cap", "Capacitance", part, r.capOk, fdcErrorName(r.capErr), r.capMs, now);
+  float freqHz = NAN, tankPf = NAN, sensorPf = NAN;
+  if (r.capMs) {
+    const uint16_t finSelect = (FDC2214_CLOCK_DIVIDERS_CH0 >> 12) & 0x03;
+    const uint8_t inputDivider = finSelect == 1 ? 1 : (finSelect == 2 ? 2 : 0);
+    const uint16_t referenceDivider = FDC2214_CLOCK_DIVIDERS_CH0 & 0x03FF;
+    FDC2214::Error e;
+    if (inputDivider != 0 && referenceDivider != 0) {
+      if (!FDC2214::codeToFrequency(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider, freqHz, e)) freqHz = NAN;
+      if (!FDC2214::codeToCapacitancePf(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider,
+                                        FDC_TANK_L_UH, 0.0f, tankPf, e)) tankPf = NAN;
+      if (!FDC2214::codeToCapacitancePf(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider,
+                                        FDC_TANK_L_UH, FDC_TANK_C_PF, sensorPf, e)) sensorPf = NAN;
+    }
+    v["code"] = r.capCode;
+  } else v["code"] = nullptr;
+  setNum(v, "freq_hz", freqHz, 1);
+  setNum(v, "tank_pf", tankPf, 3);
+  setNum(v, "sensor_pf", sensorPf, 3);
+  char st[8];
+  snprintf(st, sizeof st, "0x%04X", r.capStatus);
+  v["status"] = st;
+
+  const resistive_model::Model model = resistanceModel();
+  for (int i = 0; i < 2; i++) {
+    snprintf(part, sizeof part, "MCP3426 CH%d, Wire 0x%02X", (i == 0 ? MCP3426_CHANNEL_FRONT : MCP3426_CHANNEL_BACK) + 1,
+             mcp3426.address());
+    v = rawEntry(a, i ? "res_back" : "res_front", i ? "Resistance back" : "Resistance front", part, r.resOk[i],
+                 mcpErrorName(r.resErr[i]), r.resMs[i], now);
+    double ohm = NAN;
+    if (r.resMs[i]) {
+      v["adc_code"] = r.resCode[i];
+      v["volts"] = rnd(r.resV[i], 6);
+      v["saturated"] = r.resSat[i];
+      resistive_model::Estimate est;
+      if (resistive_model::resistanceFromVoltageDiff(r.resV[i], MCP3426_GAIN, model, est)) {
+        ohm = est.resistanceOhm;
+        v["open"] = est.openCircuit; v["short"] = est.shortCircuit;
+      }
+    } else { v["adc_code"] = nullptr; v["volts"] = nullptr; }
+    setNum(v, "ohm", ohm, 1);
+  }
+  serializeJson(d, out);
+}
 static void sendState(int code = 200) { String s; stateJson(s); web.send(code, "application/json", s); }
 static bool bodyJson(JsonDocument& d) {
   if (web.arg("plain").length() > 1024) { web.send(400, "text/plain", "body too large"); return false; }
@@ -1239,6 +1364,10 @@ static void setupWeb() {
     web.send(302, "text/plain", "");
   });
   web.on("/api/state", HTTP_GET, []() { if (authed()) sendState(); });
+  web.on("/api/raw", HTTP_GET, []() {
+    if (!authed()) return;
+    String s; rawJson(s); web.send(200, "application/json", s);
+  });
   web.on("/api/history.csv", HTTP_GET, []() { if (authed()) historyCsv(); });
   web.on("/api/baseline", HTTP_POST, []() {
     if (!authed()) return;

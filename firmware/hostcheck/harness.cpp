@@ -200,6 +200,7 @@ int main() {
     if (at(10, 8)) http("POST", "/api/params", R"({"ice_pct":20})");
     if (at(11, 9)) http("POST", "/api/relay", R"({"enabled":"yes"})");
     if (at(12, 10)) http("GET", "/api/state");
+    if (at(12, 33)) { http("GET", "/api/raw"); http("GET", "/api/raw", "", false); }   // raw-readings tab
     if (at(100, 11)) http("POST", "/api/relay", R"({"enabled":true})");           // cycle 1 ran with the relay disabled
     if (at(60, 16))  http("GET", "/api/state");                                     // clear period, relay disabled
     if (at(450, 15)) http("GET", "/api/state");                                    // ice, relay enabled
