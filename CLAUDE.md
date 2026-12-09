@@ -100,6 +100,11 @@
   orange = ERR_AHW/ALW, grey = no result.
 - The simulator's `/api/raw` reports the last window (no sample stream). FDC freq/pF and the ADC code/volts are null there.
 
+## Chart time axis (feat/chart-time-axis)
+- Charts show a fixed window (select: 5 / 15 / 30 min, default 5, saved in localStorage `icsWin`) ending at the newest
+  row; the CSV still has the full HISTORY_LEN (30 min). X ticks are browser clock time (HH:MM, newest row = now),
+  every 1 / 3 / 5 min; lines are clipped to the plot area.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found
