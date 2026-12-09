@@ -21,10 +21,21 @@ Use the DevKit's **UART** USB port. The firmware uses its own partition table (`
 slot, ~4.6 MB LittleFS for the data log, 256 KB LittleFS for the web page), so after switching to it run both
 commands once.
 
+### Web page
+Three tabs. **Overview**: ice state, thickness, defrost request, live values, charts, and Commissioning (capture
+baseline, enable the relay); a banner asks for a baseline while none is captured. **Diagnostics**: raw sensor readings
+(polled only while open), Output test, serial console. **Settings**: Network, data log, detection parameters, Device
+(versions, restart). The header line shows uptime, device clock and SoC (ESP32-S3) temperature.
+
+Output test switches the board heater (and the relay, on boards that have one: this board has `PIN_RELAY -1`) to
+Auto / On / Off by hand to check the wiring (the heater LED D1 lights while it is on). It is not saved: each output goes back
+to automatic after 10 minutes (`MANUAL_OUTPUT_MS` in `config.h`) or at a restart. A forced-on heater still switches off
+at `HEATER_HARD_MAX_C` and without a valid temperature reading.
+
 ### Data log on the device
 The device logs to its own flash partition (LittleFS, label `logfs`) and keeps the log across power cycles: one CSV record per interval plus one
 at every state or defrost change; the first record after power-up is marked `boot`. Interval (2-3600 s, default
-60 s), retention (1-8784 h, default 7 days) and on/off are set on the web page ("Data log on the device") and stored
+60 s), retention (1-8784 h, default 7 days) and on/off are set on the web page (Settings, "Data log on the device") and stored
 in NVS. At 60 s the ~4.6 MB partition holds about 5 weeks. Retention counts logged time: without a battery-backed
 clock, power-off time is not counted. Wall-clock time comes from NTP when the device is on a WiFi network, otherwise
 from the technician's browser when the page is opened; records without a set clock have an empty `time_utc` but
@@ -32,7 +43,7 @@ always carry `boot` and `uptime_s`. `pio run -t uploadfs` only rewrites the web 
 can erase it.
 
 ### Serial console on the web page
-Card "Serial console" shows everything the device prints on its serial port since it started (boot line, I2C scan,
+Card "Serial console" (Diagnostics tab) shows everything the device prints on its serial port since it started (boot line, I2C scan,
 sensor detection, `[E][Wire...]` core errors, WiFi), so a missing sensor is visible without a USB cable. The device
 keeps the last 32 kB in RAM; that RAM survives a crash or software restart (not a power cycle), so the page still
 shows the last lines before it, under a `---- restart (panic) ----` line. Not shown: the ROM boot text and the
@@ -41,7 +52,7 @@ to `/console/<boot>.txt` on the log partition (every 2 s, up to 256 kB per boot,
 from the card); it is off by default because it writes to flash continuously.
 
 ### Joining the factory WiFi
-The device always keeps its own access point `icesense-xxxx` (http://192.168.4.1). On the web page, card "Network",
+The device always keeps its own access point `icesense-xxxx` (http://192.168.4.1). On the web page, card "Network" (Settings tab),
 it can also join another WiFi ("Search networks", pick one, password, "Save & connect"). It is then reachable on that
 network at **http://icesense.local**, at **http://icesense-xxxx.local** (its access-point name, unique per device)
 and at its IP address (all shown on the page and on the serial port). The first name can be changed there; give

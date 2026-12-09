@@ -7,12 +7,20 @@
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667085;--line:#e3e6ea;--ok:#1a7f4b;--warn:#b25e09;--bad:#c0262d;--ice:#1c6fd1;--acc:#1c6fd1}
 @media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--ok:#4cc38a;--warn:#f0a04b;--bad:#ff6b6b;--ice:#5aa2ff;--acc:#5aa2ff}}
-a{color:inherit;text-decoration:none}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+[hidden]{display:none!important}a{color:inherit;text-decoration:none}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
 main{max-width:900px;margin:0 auto;padding:16px}
-h1{font-size:18px;margin:0}header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-.hr{display:flex;align-items:center;gap:10px}.hr form{margin:0}.hr button{padding:4px 10px;font-size:13px}
+h1{font-size:18px;margin:0}h2{font-size:15px;margin:0}
+header{margin-bottom:8px}.hline{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sys{font-size:12px}
+.hr{display:flex;align-items:center;gap:10px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--mut);opacity:.5}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad);opacity:.8}
+.dot.beat{animation:beat 1s ease-out}@keyframes beat{from{opacity:1}to{opacity:.5}}
+@media (prefers-reduced-motion:reduce){.dot.beat{animation:none}}.hr form{margin:0}.hr button{padding:4px 10px;font-size:13px}
 .mut{color:var(--mut);font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .top{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:560px){.top{grid-template-columns:1fr}}
 .badge{display:inline-block;padding:4px 12px;border-radius:999px;font-weight:600;font-size:20px;background:var(--line)}
 .s-clear{background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ok)}
@@ -22,24 +30,25 @@ h1{font-size:18px;margin:0}header{display:flex;justify-content:space-between;ali
 .row{display:flex;justify-content:space-between;gap:8px;padding:3px 0}
 .defrost{margin-top:8px;font-weight:600;padding:6px 10px;border-radius:8px;border:1px solid var(--line)}
 .defrost.on{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad);border-color:var(--bad)}
+.banner{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--card))}
 canvas{width:100%;height:160px;display:block}
 .winsel{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:1px 4px;font-size:13px}
 button,input,select{font:inherit;color:inherit}
-button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button,a.btn{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
 button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
 button:disabled{opacity:.5;cursor:default}
-.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-.params{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.params{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-top:10px}
 .params label{display:flex;flex-direction:column;font-size:12px;color:var(--mut)}
 .params input,.params select{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px;font-size:14px}
-.warn{color:var(--warn)}
+.warn{color:var(--warn)}.ok{color:var(--ok)}.err{color:var(--bad)}
 .note{font-size:13px;color:var(--mut);margin-top:6px}
-#msg{min-height:1.4em;font-size:13px}.err{color:var(--bad)}
-details summary{cursor:pointer;font-weight:600}
-#conOut{height:300px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.msg{font-size:13px;margin-top:6px}.msg:empty{display:none}
+details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary{cursor:pointer;width:max-content}
+#conOut{height:min(45vh,300px);overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
 #conFiles a{margin-right:14px;text-decoration:underline}
 .chk{display:flex;align-items:center;gap:6px;font-size:14px}
-.tabs{display:flex;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2;background:var(--bg)}
 .tabs button{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;color:var(--mut)}
 .tabs button.on{color:var(--fg);border-bottom-color:var(--acc);font-weight:600}
 .raw{width:100%;border-collapse:collapse;margin-top:8px}
@@ -48,27 +57,30 @@ details summary{cursor:pointer;font-weight:600}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:1px 12px;font-variant-numeric:tabular-nums}
 .kv span{color:var(--mut);font-size:13px}
 .stale .kv{opacity:.5}
-.ok{color:var(--ok)}
+.set{padding:10px 0;border-top:1px solid var(--line)}.set:first-of-type{border-top:none}
+.out{display:grid;grid-template-columns:130px auto 1fr;gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+@media(max-width:560px){.out{grid-template-columns:1fr auto}.out .mut{grid-column:1/-1}}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:none;border-radius:0;border-left:1px solid var(--line);padding:5px 14px}
+.seg button:first-child{border-left:none}
+.seg button.on{background:var(--acc);color:#fff}
+#wChips button{padding:3px 10px;font-size:13px}
 </style>
 </head>
 <body>
 <main>
-<header><h1>ICE-SENSE <span class="mut" id="dev"></span></h1><span class="hr"><span class="mut" id="conn">connecting&hellip;</span><form method="post" action="/logout"><button>Log out</button></form></span></header>
-<nav class="tabs"><button id="tOverview" class="on">Overview</button><button id="tRaw">Raw readings</button></nav>
+<header>
+  <div class="hline"><h1>ICE-SENSE <span class="mut" id="dev"></span></h1><span class="mut" style="white-space:nowrap"><span class="dot" id="dot"></span><span id="conn">connecting&hellip;</span></span></div>
+  <div class="mut" id="sys">&ndash;</div>
+</header>
+<nav class="tabs"><button id="t-overview" class="on">Overview</button><button id="t-diag">Diagnostics</button><button id="t-settings">Settings</button></nav>
 
-<div id="pRaw" hidden>
-<section class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-    <b>Raw sensor readings</b>
-    <span class="hr"><span class="mut" id="rawInfo">&ndash;</span><button id="bRawPause">Pause</button></span>
-  </div>
-  <div class="mut" style="margin-top:4px">The latest single sample from every sensor, as read: not averaged, no baseline, no detection. Refreshed twice a second. When a read fails, the error is shown and the last good values are greyed out.</div>
-  <table class="raw"><thead><tr><th>Sensor</th><th>Reading</th><th>Status</th></tr></thead><tbody id="rawBody"></tbody></table>
-  <div class="note">Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h.</div>
+<!-- ================================================================ Overview -->
+<div id="p-overview">
+<section class="card banner" id="baseBanner" hidden>
+  <span><b>No baseline captured.</b> Capacitance changes mean nothing until one is captured on a clean, dry sensor.</span>
+  <button class="primary bBase">Capture baseline</button>
 </section>
-</div>
-
-<div id="pOverview">
 <div class="top">
   <section class="card">
     <div class="mut">Ice state</div>
@@ -76,102 +88,130 @@ details summary{cursor:pointer;font-weight:600}
     <div class="big"><span id="thick">&ndash;</span> <span class="unit">mm</span></div>
     <div class="mut">thickness estimate &middot; <b>not calibrated</b>: use as a relative indicator</div>
     <div class="defrost" id="defrost">Defrost request: &ndash;</div>
+    <div class="note" id="relayLine">&ndash;</div>
   </section>
   <section class="card">
     <div class="mut" style="margin-bottom:4px">Live values</div>
     <div class="row"><span>Capacitance change</span><b><span id="cap">&ndash;</span> %</b></div>
-    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit" id="resu">log10 &Omega;</span></b></div>
+    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit">log10 &Omega;</span></b></div>
     <div class="row"><span>Main PCB temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Capacitive temperature</span><b><span id="capT">&ndash;</span> &deg;C</b></div>
-    <div class="row"><span>Baseline</span><b id="base">&ndash;</b></div>
-    <div class="row"><span>Relay output</span><b id="relay">&ndash;</b></div>
-    <div class="row"><span>Chip temperature</span><b><span id="chipT">&ndash;</span> &deg;C</b></div>
-    <div class="row"><span>Uptime</span><b id="up">&ndash;</b></div>
-    <div class="row"><span>Device clock (UTC)</span><b id="clk">&ndash;</b></div>
+    <div class="row"><span>Board heater</span><b id="heat">&ndash;</b></div>
   </section>
 </div>
 
 <section class="card">
   <div class="mut">Showing <select id="win" class="winsel"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="1800">last 30 min</option></select> &middot; <span id="span">&ndash;</span> of data kept</div>
   <canvas id="c1"></canvas><canvas id="c2"></canvas><canvas id="c3"></canvas>
-  <div class="btns"><a href="/api/history.csv" download="ice-sense-history.csv"><button>Download chart data (CSV)</button></a></div>
+  <div class="btns"><a class="btn" href="/api/history.csv" download="ice-sense-history.csv">Download chart data (CSV)</a></div>
 </section>
 
 <section class="card">
-  <b>Serial console</b>
-  <div class="mut" style="margin-top:4px">Everything the device prints on its serial port since it started: sensor detection, I2C errors, WiFi. After a crash or software restart the last lines of the previous run are still shown.</div>
+  <h2>Commissioning</h2>
+  <div class="set">
+    <div class="head"><span>Baseline: <b id="base">&ndash;</b></span><button class="primary bBase">Capture baseline</button></div>
+    <div class="note">Capture it with the sensor clean and dry (no frost, ice or water). All capacitance changes are measured against it; it is stored on the device.</div>
+  </div>
+  <div class="set" id="relaySet">
+    <div class="head"><span>Relay output: <b id="relayState">&ndash;</b></span><button id="bRelay">&ndash;</button></div>
+    <div class="note">The relay is a defrost <i>request</i> contact and is disabled by default. Enable it only after the thresholds have been checked on the real evaporator.</div>
+  </div>
+  <div class="msg" id="cMsg"></div>
+</section>
+</div>
+
+<!-- ================================================================ Diagnostics -->
+<div id="p-diag" hidden>
+<section class="card">
+  <div class="head"><h2>Raw sensor readings</h2><span class="hr"><span class="mut" id="rawInfo">&ndash;</span><button id="bRawPause">Pause</button></span></div>
+  <div class="mut" style="margin-top:4px">The latest single sample from every sensor, as read: not averaged, no baseline, no detection. Refreshed twice a second.</div>
+  <table class="raw"><thead><tr><th>Sensor</th><th>Reading</th><th>Status</th></tr></thead><tbody id="rawBody"></tbody></table>
+  <details class="help"><summary>How to read this</summary>When a read fails, the error is shown and the last good values are greyed out. Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h.</details>
+</section>
+
+<section class="card">
+  <h2>Output test</h2>
+  <div class="mut" style="margin-top:4px">Switch the outputs by hand to check the wiring. Not saved: each output goes back to automatic after 10 minutes or at a restart.</div>
+  <div class="out"><b>Board heater</b><span class="seg" data-out="heater"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oHeater">&ndash;</span></div>
+  <div class="out"><b>Relay</b><span class="seg" data-out="relay"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oRelay">&ndash;</span></div>
+  <div class="msg" id="oMsg"></div>
+</section>
+
+<section class="card">
+  <h2>Serial console</h2>
+  <div class="mut" style="margin-top:4px">Everything the device prints on its serial port since it started. After a crash or software restart the last lines of the previous run are still shown.</div>
   <pre id="conOut"></pre>
-  <div class="btns" style="align-items:center">
+  <div class="btns">
     <label class="chk"><input type="checkbox" id="conSave"> Save to flash (one file per boot, last 4 boots kept)</label>
     <button id="bConDl">Download shown text</button>
     <button id="bConClear">Delete saved files</button>
   </div>
   <div class="note">Saved: <span id="conFiles">&ndash;</span></div>
-  <div class="note" id="conMsg"></div>
+  <div class="msg" id="conMsg"></div>
+</section>
+</div>
+
+<!-- ================================================================ Settings -->
+<div id="p-settings" hidden>
+<section class="card">
+  <h2>Network</h2>
+  <div class="mut" id="netInfo" style="margin-top:4px">&ndash;</div>
+  <div class="btns" id="netLinks"></div>
+  <div class="params">
+    <label>WiFi network (SSID)<input id="wSsid" maxlength="32" autocomplete="off" spellcheck="false"></label>
+    <label>Password<input type="password" id="wPass" maxlength="64" autocomplete="new-password" placeholder="unchanged"></label>
+    <label>Name on the network (.local)<input id="wHost" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  </div>
+  <div class="btns" id="wChips"></div>
+  <div class="btns">
+    <button class="primary" id="bWifiSave">Save &amp; connect</button>
+    <button id="bScan">Search networks</button>
+    <button id="bWifiForget">Forget network</button>
+  </div>
+  <div class="msg" id="wifiMsg"></div>
+  <details class="help"><summary>How the WiFi works</summary>The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local, and always also <i>device-name</i>.local, e.g. icesense-1328.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</details>
 </section>
 
 <section class="card">
-  <b>Data log on the device</b>
+  <h2>Data log on the device</h2>
   <div class="mut" id="logInfo" style="margin-top:4px">&ndash;</div>
-  <div class="note">Saved in the device's flash memory and kept when the power is switched off. One record per interval, plus one at every state or defrost change; the first record after power-up is marked <i>boot</i>. Power-off time does not count towards the retention. Without a network the device clock is set from this browser.</div>
-  <div class="params" style="margin-top:10px">
+  <div class="params">
     <label>Logging<select id="logEn"><option value="1">on</option><option value="0">off</option></select></label>
     <label>Interval (seconds, 2&ndash;3600)<input type="number" id="logInt" min="2" max="3600" step="1"></label>
     <label>Keep (hours, 1&ndash;8784)<input type="number" id="logRet" min="1" max="8784" step="1"></label>
   </div>
   <div class="btns">
     <button class="primary" id="bLogSave">Save logging settings</button>
-    <a href="/api/log.csv" download><button>Download data log (CSV)</button></a>
+    <a class="btn" href="/api/log.csv" download>Download data log (CSV)</a>
     <button id="bLogClear">Clear data log</button>
   </div>
-  <div class="note" id="logMsg"></div>
+  <div class="msg" id="logMsg"></div>
+  <details class="help"><summary>What is logged</summary>Saved in the device's flash memory and kept when the power is switched off. One record per interval, plus one at every state or defrost change; the first record after power-up is marked <i>boot</i>. Power-off time does not count towards the retention. Without a network the device clock is set from this browser.</details>
 </section>
 
 <section class="card">
-  <b>Network</b>
-  <div class="mut" id="netInfo" style="margin-top:4px">&ndash;</div>
-  <div class="btns" id="netLinks"></div>
-  <div class="note">The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local, and always also <i>device-name</i>.local, e.g. icesense-1328.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</div>
-  <div class="params" style="margin-top:10px">
-    <label>WiFi network (SSID)<input id="wSsid" list="wList" maxlength="32" autocomplete="off" spellcheck="false"><datalist id="wList"></datalist></label>
-    <label>Password<input type="password" id="wPass" maxlength="64" autocomplete="new-password" placeholder="unchanged"></label>
-    <label>Name on the network (.local)<input id="wHost" maxlength="32" autocomplete="off" spellcheck="false"></label>
-  </div>
-  <div class="btns">
-    <button class="primary" id="bWifiSave">Save &amp; connect</button>
-    <button id="bScan">Search networks</button>
-    <button id="bWifiForget">Forget network</button>
-  </div>
-  <div class="note" id="wifiMsg"></div>
+  <h2>Detection parameters</h2>
+  <div class="note warn">Placeholders until calibrated on the real evaporator.</div>
+  <div class="params" id="params"></div>
+  <div class="btns"><button class="primary" id="bSave">Apply &amp; save</button><button id="bDef">Restore defaults</button></div>
+  <div class="msg" id="pMsg"></div>
 </section>
 
 <section class="card">
-  <b>Calibration &amp; output</b>
-  <div class="note">1. Make sure the sensor is clean and dry (no deposit). 2. Capture baseline. All capacitance changes are measured against it. It is stored on the device.</div>
-  <div class="btns">
-    <button class="primary" id="bBase">Capture baseline (sensor clean &amp; dry)</button>
-    <button id="bRelay">Relay: &ndash;</button>
-  </div>
-  <div class="note">The relay is a defrost <i>request</i> contact. It is disabled by default. Enable it only after the thresholds have been checked on the real evaporator.</div>
-  <div id="msg"></div>
-</section>
-
-<section class="card">
-  <details>
-    <summary>Detection parameters <span class="mut">(placeholders until calibrated)</span></summary>
-    <div class="params" id="params" style="margin-top:10px"></div>
-    <div class="btns"><button class="primary" id="bSave">Apply &amp; save</button><button id="bDef">Restore defaults</button></div>
-  </details>
+  <h2>Device</h2>
+  <div class="kv" id="devInfo" style="margin-top:8px"></div>
+  <div class="btns"><button id="bRestart">Restart device</button><form method="post" action="/logout" style="display:contents"><button>Log out</button></form></div>
+  <div class="msg" id="dMsg"></div>
 </section>
 </div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null?"–":Number(v).toFixed(d);
-let cur=null, paramsBuilt=false, logBuilt=false, netBuilt=false, timeSent=false;
+let cur=null, paramsBuilt=false, logBuilt=false, netBuilt=false, tab="overview";
 
 function loggedOut(r){if(r.status===401)location.replace("/login");}  // session expired or device rebooted
-function say(t,bad){const m=$("msg");m.textContent=t;m.className=bad?"err":"";}
+function say(id,t,bad){const m=$(id);m.textContent=t;m.className="msg"+(bad?" err":"");}
 async function api(path,body){
   const o=body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
   const r=await fetch(path,o);
@@ -180,30 +220,91 @@ async function api(path,body){
   return r.json();
 }
 function hms(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h} h ${m} min`:m?`${m} min ${s%60} s`:`${s} s`;}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 
 function render(s){
   cur=s;
   $("dev").textContent=s.device_id+(s.simulated?" (simulator)":"");
+  const clk=!s.clock?null:s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" UTC ("+s.clock.source+")":"clock not set";
+  $("sys").textContent=["up "+hms(s.uptime_s),clk,s.internal_temp_c!=null?"SoC "+fmt(s.internal_temp_c,1)+" °C":null].filter(x=>x).join(" · ");
+  syncClock(s);
+  // overview
   const b=$("state");b.textContent=s.state_name;b.className="badge s-"+s.state_name;
   $("thick").textContent=s.state===0?"–":fmt(s.thickness_mm,1);
   const d=$("defrost");d.textContent="Defrost request: "+(s.state===0?"no judgement (state unknown)":s.defrost_request?"YES":"no");
   d.className="defrost"+(s.defrost_request?" on":"");
+  const r=s.relay,fitted=r.fitted!==false;
+  $("relayLine").textContent="Relay output: "+(!fitted?"not fitted on this board":r.manual?(r.on?"ON":"off")+" (manual test)":!r.enabled?"disabled":r.on?"ON":"open");
   $("cap").textContent=fmt(s.raw.cap_delta_pct,1);
   $("res").textContent=fmt(s.raw.res_log10,2);
   $("temp").textContent=fmt(s.raw.temp_c,1);
-  $("base").textContent=s.baseline.captured?"captured ("+Math.round(s.baseline.cap_counts)+" counts)":"NOT captured";
-  $("relay").textContent=s.relay.enabled?(s.relay.on?"enabled, ON":"enabled, off"):"disabled";
-  $("bRelay").textContent="Relay: "+(s.relay.enabled?"disable":"enable");
-  $("chipT").textContent=fmt(s.internal_temp_c,1);
   $("capT").textContent=fmt(s.cap_temp_c,1);
-  $("up").textContent=hms(s.uptime_s);
-  if(s.clock){$("clk").textContent=s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set";
-    if(s.clock.source==="none"&&!timeSent){timeSent=true;api("/api/time",{epoch_ms:Date.now()}).catch(()=>{timeSent=false;});}}
+  const h=s.heater;
+  $("heat").textContent=!h?"–":(h.on?"on":"off")+(h.manual?" (manual test)":h.enabled===false?" (disabled)":"");
+  $("baseBanner").hidden=s.baseline.captured;
+  $("base").textContent=s.baseline.captured?"captured ("+Math.round(s.baseline.cap_counts)+" counts)":"NOT captured";
+  $("base").className=s.baseline.captured?"":"warn";
+  $("relaySet").hidden=!fitted;
+  $("relayState").textContent=r.enabled?"enabled":"disabled";
+  $("bRelay").textContent=r.enabled?"Disable relay":"Enable relay";
+  renderOut(s);
   if(s.log)renderLog(s.log);
   if(s.net&&s.net.ap_ssid!==undefined)renderNet(s.net);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
+  renderDev(s);
+}
+// The device has no battery clock: give it this browser's time until it reports one (NTP or ours).
+// Retried every 3 s with a 3 s timeout: right after page load the ESP32 (one request at a time) can drop or stall it.
+let timeTry=0;
+function syncClock(s){
+  if(!s.clock||s.clock.source!=="none"||Date.now()-timeTry<3000)return;
+  timeTry=Date.now();
+  const ac=new AbortController();setTimeout(()=>ac.abort(),3000);
+  fetch("/api/time",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({epoch_ms:Date.now()}),signal:ac.signal})
+    .then(r=>r.ok?r.json():null).then(x=>{if(x)render(x);}).catch(()=>{});
 }
 function days(h){const d=h/24;return h>=24?`${Math.round(h)} h (${d>=10?Math.round(d):d.toFixed(1).replace(/\.0$/,"")} days)`:`${Math.round(h)} h`;}
+
+// ---- commissioning: baseline and relay enable (saved on the device)
+document.querySelectorAll(".bBase").forEach(x=>x.onclick=async()=>{
+  if(!confirm("Is the sensor clean and dry (no frost, ice or water)?"))return;
+  try{const r=await api("/api/baseline",{});render(r);say("cMsg","Baseline captured: "+Math.round(r.baseline.cap_counts)+" counts.");}
+  catch(e){say("cMsg","Baseline failed: "+e.message,true);$("cMsg").scrollIntoView({block:"nearest"});}
+});
+$("bRelay").onclick=async()=>{
+  if(!cur)return;
+  const en=!cur.relay.enabled;
+  if(en&&!confirm("Enable the relay output? It will switch whenever a defrost is requested."))return;
+  try{render(await api("/api/relay",{enabled:en}));say("cMsg",en?"Relay enabled: it closes while a defrost is requested.":"Relay disabled: it stays open.");}
+  catch(e){say("cMsg","Relay: "+e.message,true);}
+};
+
+// ---- output test: POST /api/manual {output, mode}; RAM only on the device, back to auto after 10 min
+const mins=s=>s>=60?Math.ceil(s/60)+" min":s+" s";
+function renderOut(s){
+  const h=s.heater||{},r=s.relay,fitted=r.fitted!==false;
+  const seg=(out,mode,off)=>document.querySelectorAll(`.seg[data-out=${out}] button`).forEach(x=>{x.className=x.dataset.mode===mode?"on":"";x.disabled=off;});
+  seg("heater",h.manual||"auto",false);
+  let t=h.on?"ON":"off";
+  if(h.manual){t+=` · manual, automatic again in ${mins(h.manual_left_s)}`;
+    if(h.manual==="on"&&!h.on)t+=` · held off: no temperature reading, or at the ${h.hard_max_c} °C limit`;}
+  else if(h.enabled===false)t+=" · thermostat disabled (HEATER_ENABLED in config.h)";
+  else if(h.on_below_c!=null)t+=` · thermostat: on below ${h.on_below_c} °C, off above ${h.off_above_c} °C`;
+  if(h.temp_c!=null)t+=` · now ${fmt(h.temp_c,1)} °C`;
+  $("oHeater").textContent=t;
+  seg("relay",r.manual||"auto",!fitted);
+  $("oRelay").textContent=!fitted?"No relay output on this board (PIN_RELAY in config.h).":
+    (r.on?"ON":"open")+(r.manual?` · manual, automatic again in ${mins(r.manual_left_s)}`:r.enabled?" · automatic: closes while a defrost is requested":" · automatic switching disabled (Overview, Commissioning)");
+}
+document.querySelectorAll(".seg button").forEach(x=>x.onclick=async()=>{
+  const out=x.parentNode.dataset.out,mode=x.dataset.mode;
+  if(out==="relay"&&mode==="on"&&!confirm("Close the relay now? A connected defrost controller will start a defrost."))return;
+  try{render(await api("/api/manual",{output:out,mode}));
+    say("oMsg",mode==="auto"?(out==="relay"?"Relay":"Heater")+" back to automatic.":(out==="relay"?"Relay":"Heater")+" forced "+mode+" for 10 minutes.");}
+  catch(e){say("oMsg","Rejected: "+e.message,true);}
+});
+
+// ---- network
 function renderNet(n){
   $("apName").textContent=n.ap_ssid;
   const i=$("netInfo");
@@ -212,43 +313,46 @@ function renderNet(n){
   i.className=n.sta_ssid&&!n.sta_connected?"warn":"mut";
   const links=n.sta_connected?[`http://${n.hostname}.local`,...(n.device_name&&n.device_name!==n.hostname?[`http://${n.device_name}.local`]:[]),`http://${n.sta_ip}`]:[];
   const box=$("netLinks"), key=links.join(" ");
-  if(box.dataset.k!==key){box.dataset.k=key;box.replaceChildren(...links.map(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.marginRight="14px";return a;}));}
+  if(box.dataset.k!==key){box.dataset.k=key;box.replaceChildren(...links.map(u=>{const a=el("a",null,u);a.href=u;a.style.textDecoration="underline";return a;}));}
   if(!netBuilt){$("wSsid").value=n.sta_ssid;$("wHost").value=n.hostname;$("wPass").value="";netBuilt=true;}
 }
-function wifiSay(t,bad){const m=$("wifiMsg");m.textContent=t;m.className="note"+(bad?" err":"");}
 async function saveWifi(body){
   try{const r=await api("/api/wifi",body);netBuilt=false;render(r);
-    wifiSay(body.ssid===""?"Network forgotten.":body.ssid!==undefined?"Saved. Joining “"+body.ssid+"”: watch the status above (this page may pause for a few seconds).":"Saved.");}
-  catch(e){wifiSay("Rejected: "+e.message,true);}
+    say("wifiMsg",body.ssid===""?"Network forgotten.":body.ssid!==undefined?"Saved. Joining “"+body.ssid+"”: watch the status above (this page may pause for a few seconds).":"Saved.");}
+  catch(e){say("wifiMsg","Rejected: "+e.message,true);}
 }
 $("bWifiSave").onclick=()=>{
   const ssid=$("wSsid").value.trim(), pass=$("wPass").value, host=$("wHost").value.trim().toLowerCase(), n=cur&&cur.net||{};
   const body={};
   if(host&&host!==n.hostname)body.hostname=host;
   if(ssid!==(n.sta_ssid||"")||pass){
-    if(!ssid){wifiSay("Enter a network name, or use “Forget network”.",true);return;}
+    if(!ssid){say("wifiMsg","Enter a network name, or use “Forget network”.",true);return;}
     body.ssid=ssid;
     if(pass)body.pass=pass;
     else if(ssid!==n.sta_ssid){if(!confirm("No password entered. Is “"+ssid+"” an open network?"))return;body.pass="";}
   }
-  if(!Object.keys(body).length){wifiSay("Nothing changed.");return;}
+  if(!Object.keys(body).length){say("wifiMsg","Nothing changed.");return;}
   saveWifi(body);
 };
 $("bWifiForget").onclick=()=>{
-  if(!confirm("Leave the other network? The device stays reachable on its own WiFi only."))return;
+  const n=cur&&cur.net||{};
+  if(!confirm("Disconnect from “"+(n.sta_ssid||"the other network")+"”? The device stays reachable on its own WiFi."))return;
   saveWifi({ssid:""});
 };
 $("bScan").onclick=async()=>{
-  const b=$("bScan");b.disabled=true;wifiSay("Searching…");
+  const b=$("bScan");b.disabled=true;say("wifiMsg","Searching…");
   try{
     let r;
     for(let i=0;i<20;i++){r=await api("/api/wifi/scan");if(!r.running)break;await new Promise(f=>setTimeout(f,1000));}
     if(r.running)throw new Error("no answer, try again");
-    $("wList").replaceChildren(...r.networks.map(x=>{const o=document.createElement("option");o.value=x.ssid;o.label=`${x.rssi_dbm} dBm${x.open?", open":""}`;return o;}));
-    wifiSay(r.networks.length?`${r.networks.length} networks found: `+r.networks.map(x=>`${x.ssid} (${x.rssi_dbm} dBm${x.open?", open":""})`).join(", ")+". Pick one in the network field.":"No networks found.");
-  }catch(e){wifiSay("Search failed: "+e.message,true);}
+    $("wChips").replaceChildren(...r.networks.map(x=>{const c=el("button",null,`${x.ssid} · ${x.rssi_dbm} dBm${x.open?" · open":""}`);
+      c.onclick=()=>{$("wSsid").value=x.ssid;$("wPass").value="";$("wPass").focus();};return c;}));
+    say("wifiMsg",r.networks.length?`${r.networks.length} networks found: tap one to fill in the network name.`:"No networks found.");
+  }catch(e){say("wifiMsg","Search failed: "+e.message,true);}
   b.disabled=false;
 };
+
+// ---- data log
 function renderLog(l){
   const kb=l.bytes/1024, size=kb>=1024?(kb/1024).toFixed(1)+" MB":kb.toFixed(0)+" kB";
   let t=!l.ready?"data log not available (flash filesystem failed)":
@@ -259,17 +363,53 @@ function renderLog(l){
   const i=$("logInfo");i.textContent=t;i.className=(short||l.write_errors||!l.ready)?"warn":"mut";
   if(!logBuilt){$("logEn").value=l.enabled?"1":"0";$("logInt").value=l.interval_s;$("logRet").value=l.retention_h;logBuilt=true;}
 }
+$("bLogSave").onclick=async()=>{
+  const body={enabled:$("logEn").value==="1",interval_s:parseInt($("logInt").value,10),retention_h:parseInt($("logRet").value,10)};
+  try{const r=await api("/api/log",body);logBuilt=false;render(r);say("logMsg","Logging settings saved.");}
+  catch(e){say("logMsg","Rejected: "+e.message,true);}
+};
+$("bLogClear").onclick=async()=>{
+  if(!confirm("Delete the whole data log on the device? Download it first if you still need it."))return;
+  try{render(await api("/api/log/clear",{}));say("logMsg","Data log cleared.");}
+  catch(e){say("logMsg","Failed: "+e.message,true);}
+};
+
+// ---- detection parameters
 function buildParams(p){
   const box=$("params");box.innerHTML="";
   for(const k of Object.keys(p)){
-    const l=document.createElement("label");l.textContent=k;
-    const i=document.createElement("input");i.type="number";i.step="any";i.id="p_"+k;i.value=p[k];
+    const l=el("label",null,k);
+    const i=el("input");i.type="number";i.step="any";i.id="p_"+k;i.value=p[k];
     l.appendChild(i);box.appendChild(l);
   }
 }
+$("bSave").onclick=async()=>{
+  const body={};for(const k of Object.keys(cur.params))body[k]=parseFloat($("p_"+k).value);
+  try{const r=await api("/api/params",body);buildParams(r.params);say("pMsg","Parameters saved.");}
+  catch(e){say("pMsg","Rejected: "+e.message,true);}
+};
+$("bDef").onclick=async()=>{
+  if(!confirm("Restore default parameters?"))return;
+  try{const r=await api("/api/params/defaults",{});buildParams(r.params);say("pMsg","Defaults restored.");}
+  catch(e){say("pMsg","Failed: "+e.message,true);}
+};
 
-// ---- serial console: fetch new output from the device's console buffer (/api/console) every second
-let conNext=null,conBusy=false,conN=0;
+// ---- device
+function renderDev(s){
+  const rows=[["Device ID",s.device_id],["Firmware",s.fw],["Algorithm",s.algorithm?s.algorithm.name+" "+s.algorithm.version:"–"],
+    ["Boot count",s.boot_count],["Uptime",hms(s.uptime_s)],["Clock (UTC)",s.clock&&s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set"],
+    ["SoC temperature",s.internal_temp_c!=null?fmt(s.internal_temp_c,1)+" °C":"–"]];
+  $("devInfo").replaceChildren(...rows.flatMap(([k,v])=>[el("span",null,k),el("b",null,v==null?"–":String(v))]));
+}
+$("bRestart").onclick=async()=>{
+  if(!confirm("Restart the device? Measurements pause for a few seconds and you will have to log in again. Settings are kept."))return;
+  try{await api("/api/restart",{});say("dMsg","Restarting… this page goes to the login once the device is back.");}
+  catch(e){say("dMsg","Failed: "+e.message,true);}
+};
+
+// ---- serial console: fetch new output from the device's console buffer (/api/console),
+// every second while Diagnostics is open, every 5 s otherwise (so the history stays complete)
+let conNext=null,conBusy=false,conN=0,conTick=0;
 const CON_KEEP=300000;   // characters kept in the page
 function conAdd(t){
   if(!t)return;
@@ -284,11 +424,11 @@ function renderCon(r){
   if(!r.files)return;
   const f=r.files.slice().reverse();
   if(!f.length){$("conFiles").textContent=r.save?"nothing yet":"none";return;}
-  $("conFiles").replaceChildren(...f.map(x=>{const a=document.createElement("a");a.href="/api/console/file?boot="+x.boot;a.download="";
-    a.textContent="boot "+x.boot+(x.boot===r.boot?" (this run)":"")+", "+(x.bytes/1024).toFixed(1)+" kB";return a;}));
+  $("conFiles").replaceChildren(...f.map(x=>{const a=el("a",null,"boot "+x.boot+(x.boot===r.boot?" (this run)":"")+", "+(x.bytes/1024).toFixed(1)+" kB");
+    a.href="/api/console/file?boot="+x.boot;a.download="";return a;}));
 }
 async function pollCon(){
-  if(conBusy)return;conBusy=true;
+  if(conBusy||(tab!=="diag"&&conTick++%5))return;conBusy=true;
   try{
     for(let i=0;i<30;i++){
       const files=conN++%10===0;
@@ -304,25 +444,33 @@ async function pollCon(){
   }catch(e){}
   conBusy=false;
 }
-function conSay(t,bad){const m=$("conMsg");m.textContent=t;m.className="note"+(bad?" err":"");}
 $("conSave").onchange=async e=>{
   try{const r=await api("/api/console",{save:e.target.checked});renderCon(r);
-    conSay(r.save?"Saving: this run's output since boot is written to flash every 2 s.":"Not saving any more; saved files are kept.");}
-  catch(x){e.target.checked=!e.target.checked;conSay("Failed: "+x.message,true);}
+    say("conMsg",r.save?"Saving: this run's output since boot is written to flash every 2 s.":"Not saving any more; saved files are kept.");}
+  catch(x){e.target.checked=!e.target.checked;say("conMsg","Failed: "+x.message,true);}
 };
 $("bConClear").onclick=async()=>{
   if(!confirm("Delete all saved console files on the device?"))return;
-  try{renderCon(await api("/api/console/clear",{}));conSay("Saved files deleted.");}catch(x){conSay("Failed: "+x.message,true);}
+  try{renderCon(await api("/api/console/clear",{}));say("conMsg","Saved files deleted.");}catch(x){say("conMsg","Failed: "+x.message,true);}
 };
 $("bConDl").onclick=()=>{
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([$("conOut").textContent],{type:"text/plain"}));
   a.download="ice-sense-console.txt";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 
-async function poll(){
-  try{render(await api("/api/state"));$("conn").textContent="live";$("conn").className="mut";}
-  catch(e){$("conn").textContent="no connection";$("conn").className="mut err";}
+// connection dot: a short, dim pulse for every state update received; red after 5 s without one
+let lastOk=0;
+function connShow(ok){
+  const d=$("dot");
+  if(ok){d.className="dot ok";void d.offsetWidth;d.className="dot ok beat";}   // reflow restarts the pulse
+  else d.className="dot bad";
+  $("conn").textContent=ok?"live":"no connection";$("conn").className=ok?"":"err";
 }
+async function poll(){
+  try{render(await api("/api/state"));lastOk=Date.now();connShow(true);}
+  catch(e){connShow(false);}
+}
+setInterval(()=>{if(lastOk&&Date.now()-lastOk>5000)connShow(false);},1000);   // a request that hangs counts too
 
 // ---- charts: plain canvas, no libraries ----
 function parseCsv(t){
@@ -337,7 +485,7 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
   const css=getComputedStyle(document.body);
   const fg=css.getPropertyValue("--mut").trim(),line=css.getPropertyValue("--line").trim();
   const pts=rows.filter(r=>r[key]!=null);
-  g.font="12px system-ui";g.fillStyle=ex.length?color:fg;g.fillText(label,6,13);
+  g.font="12px system-ui";g.fillStyle=ex.length?color:fg;g.fillText(label,48,13);   // right of the axis numbers
   const ep=ex.map(s=>rows.filter(r=>r[s.key]!=null));
   let lx=w-6;g.textAlign="right";
   ex.forEach(s=>{g.fillStyle=s.color;g.fillText(s.label,lx,13);lx-=g.measureText(s.label).width+12;});
@@ -373,7 +521,7 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
   g.restore();
 }
 async function drawCharts(){
-  if($("pOverview").hidden)return;   // canvases have no size while hidden
+  if(tab!=="overview")return;   // canvases have no size while hidden
   try{
     const r=await fetch("/api/history.csv");loggedOut(r);if(!r.ok)return;
     const all=parseCsv(await r.text());if(all.length<2)return;
@@ -384,49 +532,19 @@ async function drawCharts(){
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
     chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"),null,[],win);
     chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
-      [{key:"chip_temp_c",label:"chip °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
+      [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
   }catch(e){}
 }
 
-$("bBase").onclick=async()=>{
-  if(!confirm("Is the sensor clean and dry (no frost, ice or water)?"))return;
-  try{const r=await api("/api/baseline",{});say("Baseline captured: "+Math.round(r.baseline.cap_counts)+" counts.");poll();}
-  catch(e){say("Baseline failed: "+e.message,true);}
-};
-$("bRelay").onclick=async()=>{
-  if(!cur)return;
-  if(!cur.relay.enabled&&!confirm("Enable the relay output? It will switch whenever a defrost is requested."))return;
-  try{await api("/api/relay",{enabled:!cur.relay.enabled});poll();}catch(e){say("Relay: "+e.message,true);}
-};
-$("bSave").onclick=async()=>{
-  const body={};for(const k of Object.keys(cur.params))body[k]=parseFloat($("p_"+k).value);
-  try{const r=await api("/api/params",body);buildParams(r.params);say("Parameters saved.");}
-  catch(e){say("Rejected: "+e.message,true);}
-};
-$("bLogSave").onclick=async()=>{
-  const body={enabled:$("logEn").value==="1",interval_s:parseInt($("logInt").value,10),retention_h:parseInt($("logRet").value,10)};
-  try{const r=await api("/api/log",body);logBuilt=false;render(r);$("logMsg").textContent="Logging settings saved.";$("logMsg").className="note";}
-  catch(e){$("logMsg").textContent="Rejected: "+e.message;$("logMsg").className="note err";}
-};
-$("bLogClear").onclick=async()=>{
-  if(!confirm("Delete the whole data log on the device? Download it first if you still need it."))return;
-  try{render(await api("/api/log/clear",{}));$("logMsg").textContent="Data log cleared.";$("logMsg").className="note";}
-  catch(e){$("logMsg").textContent="Failed: "+e.message;$("logMsg").className="note err";}
-};
-$("bDef").onclick=async()=>{
-  if(!confirm("Restore default parameters?"))return;
-  try{const r=await api("/api/params/defaults",{});buildParams(r.params);say("Defaults restored.");}
-  catch(e){say("Failed: "+e.message,true);}
-};
-// ---- tabs: Overview / Raw readings (remembered in the address as #raw)
-function showTab(raw){
-  $("pRaw").hidden=!raw;$("pOverview").hidden=raw;
-  $("tRaw").className=raw?"on":"";$("tOverview").className=raw?"":"on";
-  history.replaceState(null,"",raw?"#raw":location.pathname);
-  if(raw)pollRaw();else drawCharts();
+// ---- tabs: Overview / Diagnostics / Settings (remembered in the address as #diag, #settings; old #raw = #diag)
+const TABS=["overview","diag","settings"];
+function showTab(t){
+  tab=t;
+  for(const x of TABS){$("p-"+x).hidden=x!==t;$("t-"+x).className=x===t?"on":"";}
+  history.replaceState(null,"",t==="overview"?location.pathname:"#"+t);
+  if(t==="diag"){pollRaw();pollCon();}else if(t==="overview")drawCharts();
 }
-$("tOverview").onclick=()=>showTab(false);
-$("tRaw").onclick=()=>showTab(true);
+for(const x of TABS)$("t-"+x).onclick=()=>showTab(x);
 
 // ---- raw readings: GET /api/raw, the latest single sample of each sensor
 let rawPaused=false,rawBusy=false;
@@ -450,7 +568,6 @@ function fdcStatus(hex){
   if(e.length)return{cls:v&0x800?"err":"warn",text:hex+" "+e.join(", ")};
   return{cls:v&0x8?"ok":"mut",text:hex};
 }
-function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 function renderRaw(r){
   $("rawInfo").textContent=`sample #${r.samples} · ${r.sample_rate_hz} per second`;
   $("rawBody").replaceChildren(...r.sensors.map(x=>{
@@ -473,7 +590,7 @@ function renderRaw(r){
   }));
 }
 async function pollRaw(){
-  if(rawPaused||rawBusy||$("pRaw").hidden)return;rawBusy=true;
+  if(rawPaused||rawBusy||tab!=="diag")return;rawBusy=true;
   try{renderRaw(await api("/api/raw"));}catch(e){$("rawInfo").textContent="no connection";}
   rawBusy=false;
 }
@@ -481,7 +598,9 @@ $("bRawPause").onclick=()=>{rawPaused=!rawPaused;$("bRawPause").textContent=rawP
 setInterval(pollRaw,500);
 
 $("win").value=localStorage.icsWin||"300";$("win").onchange=()=>{localStorage.icsWin=$("win").value;drawCharts();};
-poll();if(location.hash==="#raw")showTab(true);else drawCharts();pollCon();setInterval(poll,1000);setInterval(pollCon,1000);setInterval(drawCharts,5000);
+const h0=location.hash.slice(1);
+poll();showTab(h0==="raw"?"diag":TABS.includes(h0)?h0:"overview");pollCon();
+setInterval(poll,1000);setInterval(pollCon,1000);setInterval(drawCharts,5000);
 addEventListener("resize",drawCharts);
 </script>
 </body>

@@ -89,10 +89,11 @@ check(find(8, "POST", "/api/params")[4] == "200", "valid parameter change accept
 bad = [r for r in rows if r[2] == "/api/params" and r[4] == "400"]
 check(len(bad) == 3, "invalid parameter changes rejected (wrong type, unknown name, hysteresis violated)")
 check(find(11, "POST", "/api/relay")[4] == "400", "relay request with non-boolean rejected")
-check(state_at(12)["relay"] == {"enabled": False, "on": False}, "relay disabled by default")
+def relay(s): return (s["relay"]["enabled"], s["relay"]["on"])
+check(relay(state_at(12)) == (False, False) and state_at(12)["relay"]["fitted"] is False, "relay disabled by default, reported as not fitted (PIN_RELAY -1)")
 check(state_at(60)["defrost_request"] is False, "no defrost request while clear")
 s450 = state_at(450)
-check(s450["defrost_request"] and s450["relay"] == {"enabled": True, "on": True}, "relay closes on defrost request once enabled")
+check(s450["defrost_request"] and relay(s450) == (True, True), "relay closes on defrost request once enabled")
 check(s450["state_name"] == "ice" and s450["thickness_calibrated"] is False, "state 'ice', thickness flagged uncalibrated")
 s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
@@ -129,6 +130,17 @@ check(any(r["defrost_request"] == "1" for r in recs), "defrost request visible i
 cleared = [r for r in rows if r[2] == "/api/log/clear"]
 check(cleared and json.loads(cleared[0][5])["log"]["records"] == 0 and
       find(634, "GET", "/api/log.csv")[5].strip().endswith(" " + ",".join(header)), "clearing the log leaves only the header")
+# ---- output test (manual heater / relay) and restart
+man = posts("/api/manual", 35)
+check([r[4] for r in man] == ["200", "409", "400", "400"],
+      "manual output: heater accepted, relay refused without a relay pin (409), bad mode / output rejected")
+h36 = state_at(36)["heater"]
+check(h36["on"] and h36["manual"] == "on" and 0 < h36["manual_left_s"] <= 600 and h36["hard_max_c"] == 35,
+      "forced heater is on, with the time left until automatic")
+check(all(r["heater_on"] == "1" for r in recs if 37 <= float(r["uptime_s"]) <= 630), "data log records the forced heater")
+check("manual" not in state_at(637)["heater"], "forced heater back to automatic after 10 min")
+rs = posts("/api/restart", 639)
+check(rs and rs[0][4] == "200" and json.loads(rs[0][5])["restarting"] is True, "restart request accepted")
 # ---- WiFi station + mDNS name
 scan = [r for r in rows if r[2] == "/api/wifi/scan"]
 nets = json.loads(scan[-1][5])

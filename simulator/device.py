@@ -16,6 +16,8 @@ HTTP API (identical on the firmware):
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
     POST /api/relay {"enabled"} enable / disable the defrost-request relay output
+    POST /api/manual {"output", "mode"}  output test: relay|heater forced on|off, or auto (ends after 10 min)
+    POST /api/restart           restart the device (simulator: only logged)
     GET  /api/log.csv           on-device data log (firmware: LittleFS, survives power cycles)
     POST /api/log               {"enabled", "interval_s", "retention_h"} (partial)
     POST /api/log/clear         delete the data log
@@ -67,6 +69,8 @@ SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # wh
                 {"ssid": "Guest", "rssi_dbm": -80, "open": True}]
 SAMPLE_RATE_HZ = 10                                                         # firmware config.h
 SIM_CHIP_TEMP_C = 41.3                                                      # no real chip: fixed value
+MANUAL_OUTPUT_S = 600                                                       # firmware config.h MANUAL_OUTPUT_MS
+HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}   # firmware config.h HEATER_*
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
@@ -91,6 +95,7 @@ class VirtualDevice:
         self.boot_count = 1
         self.baseline_counts = None
         self.relay_enabled = False
+        self.manual = {"relay": None, "heater": None}   # (mode, until uptime_s); RAM only, like the firmware
         self.history = collections.deque(maxlen=HISTORY_LEN)
         self.last = None
         self.log_enabled, self.log_interval_s, self.log_retention_h = True, 60, 168
@@ -165,7 +170,7 @@ class VirtualDevice:
         self.log.append({"boot": self.boot_count, "uptime_s": w["uptime_s"], "time_utc": self._utc(),
                          "trigger": trigger, "state": w["state"], "state_name": w["state_name"],
                          "thickness_mm": w["thickness_mm"], "defrost_request": w["defrost_request"],
-                         "heater_on": False, "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
+                         "heater_on": self._heater_on(), "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
                          "res_log10": w["res_log10"], "temp_c": w["temp_c"],
                          "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"]})
         while len(self.log) > self._log_max_records():
@@ -184,7 +189,7 @@ class VirtualDevice:
             else:
                 cap_pct = float("nan")
             out = self.det.step(cap_pct, v["log10_ohm"])
-            relay_on = self.relay_enabled and out.defrost_request
+            relay_on = self._relay_on(out.defrost_request)
             w = {"uptime_s": round(self.t, 3), "seq": self.seq, "state": int(out.state),
                  "state_name": out.state.label, "thickness_mm": round(out.thickness_mm, 3),
                  "defrost_request": out.defrost_request, "relay_on": relay_on,
@@ -225,7 +230,9 @@ class VirtualDevice:
                         "res_log10": w["res_log10"], "temp_c": w["temp_c"]},
                 "baseline": {"captured": self.baseline_counts is not None,
                              "cap_counts": self.baseline_counts or 0},
-                "relay": {"enabled": self.relay_enabled, "on": bool(w["relay_on"])},
+                "relay": {"enabled": self.relay_enabled, "on": self._relay_on(w["defrost_request"]), "fitted": True,
+                          **self._manual_json("relay")},
+                "heater": {"on": self._heater_on(), **HEATER, **self._manual_json("heater")},
                 "params": asdict(self.params),
                 "net": self.net_status(),
                 "clock": {"set": self.clock_source != "none", "source": self.clock_source,
@@ -252,7 +259,7 @@ class VirtualDevice:
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
                         entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
                         entry("temp_cap", "Capacitive temperature", "LM75A, Wire1 0x48", {"temp_c": temp}),
-                        {**entry("temp_chip", "Chip temperature", "ESP32-S3 internal sensor",
+                        {**entry("temp_chip", "SoC temperature", "ESP32-S3 internal sensor",
                                  {"temp_c": SIM_CHIP_TEMP_C}, ok=True), "age_ms": 0},
                         entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
@@ -450,6 +457,40 @@ class VirtualDevice:
             self._save_state()
         return self.state_json()
 
+    # ---- manual output test (firmware setManual(): RAM only, automatic again after MANUAL_OUTPUT_S) ----
+    def _manual_mode(self, output: str):
+        m = self.manual[output]
+        if m and self.t >= m[1]:
+            self.manual[output] = m = None
+            self.con_print(f"[out] manual {output} test ended: {output} automatic\n")
+        return m[0] if m else None
+
+    def _manual_json(self, output: str) -> dict:
+        mode = self._manual_mode(output)
+        return {"manual": mode, "manual_left_s": int(self.manual[output][1] - self.t)} if mode else {}
+
+    def _relay_on(self, defrost_request: bool) -> bool:
+        mode = self._manual_mode("relay")
+        return mode == "on" if mode else bool(self.relay_enabled and defrost_request)
+
+    def _heater_on(self) -> bool:       # no thermostat model: off unless forced on
+        return self._manual_mode("heater") == "on"
+
+    def set_manual(self, body: dict) -> dict:
+        output, mode = body.get("output"), body.get("mode")
+        if mode not in ("auto", "on", "off"):
+            raise ValueError("'mode' must be auto, on or off")
+        if output not in self.manual:
+            raise ValueError("'output' must be relay or heater")
+        with self.lock:
+            self.manual[output] = None if mode == "auto" else (mode, self.t + MANUAL_OUTPUT_S)
+            self.con_print(f"[out] manual {output} test: {mode}\n")
+        return self.state_json()
+
+    def restart(self) -> dict:
+        self.con_print("[web] restart requested from the web page (simulator: ignored)\n")
+        return {"restarting": True}
+
     def set_relay(self, enabled: bool) -> dict:
         with self.lock:
             self.relay_enabled = bool(enabled)
@@ -557,6 +598,10 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     if not isinstance(body.get("enabled"), bool):
                         raise ValueError("'enabled' must be true or false")
                     self._json(dev.set_relay(body["enabled"]))
+                elif self.path == "/api/manual":
+                    self._json(dev.set_manual(body))
+                elif self.path == "/api/restart":
+                    self._json(dev.restart())
                 elif self.path == "/api/log":
                     self._json(dev.set_log(body))
                 elif self.path == "/api/log/clear":

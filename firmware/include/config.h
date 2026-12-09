@@ -84,6 +84,11 @@
 #define HEATER_COOLDOWN_MS        300000UL
 #define HEATER_SENSOR_TIMEOUT_MS  5000UL
 
+// Manual output test (web page, Diagnostics tab): forces the heater or relay on or off. RAM only, never saved:
+// back to automatic after this time or at a restart. A forced-on heater still switches off at
+// HEATER_HARD_MAX_C and without a valid temperature reading.
+#define MANUAL_OUTPUT_MS          600000UL
+
 // =====================================================================================================
 // Sampling and detection window
 // =====================================================================================================

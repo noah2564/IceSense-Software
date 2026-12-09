@@ -91,10 +91,34 @@
   lets every page/API request through; boot prints a "[web] WARNING: SKIP_LOGIN=1" line. Host check expects
   login, so with the flag on its 3 login checks fail by design. The simulator has no login unless `--password`.
 
-## Raw readings tab (feat/raw-readings-tab)
-- The page has two tabs, Overview and Raw readings (`#raw` in the URL keeps it after a reload). Raw polls `GET /api/raw`
-  every 0.5 s only while it is open: `rawNow` in main.cpp holds every sensor's latest single sample (written in
-  `sensorTick()` under `rollMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
+## Page layout (feat/ui-tabs, reviewed with Gemini 2026-12-09)
+- Three tabs: Overview (state, live values, charts, Commissioning = baseline + relay enable; banner while no baseline),
+  Diagnostics (raw readings, Output test, serial console), Settings (Network, data log, detection parameters, Device +
+  restart). URL `#diag` / `#settings` keeps the tab; old `#raw` opens Diagnostics. Header line = uptime, clock, SoC temp (page says "SoC" for the ESP32 on-die sensor; data keys stay internal_temp_c / chip_temp_c).
+- Connection dot before "live" (`connShow()`): dim green, pulses once per `/api/state` reply (so it stops when data
+  stops); red "no connection" on a failed poll or 5 s without a reply. Kept subtle on purpose (user: must not distract).
+- Browser time (`syncClock()`): re-sent every 3 s (3 s fetch timeout) while `clock.source` is "none". A one-shot send
+  stalled after page load on the board (ESP32 serves one request at a time) and only a reload set the clock.
+- Header = 2 lines on a phone (user): title + device ID (cut with "…" if long) with the live dot on the right, then the
+  status line. Log out is in Settings > Device next to Restart, not in the header.
+- Each card has its own `.msg` line (`say(id, text, bad)`). Console polls every 1 s while Diagnostics is open, else 5 s.
+- `[hidden]{display:none!important}` is needed: `.banner` and others set `display`, which beats the hidden attribute.
+- Not done (user's earlier choice): chip temp stays on the temperature chart even though ~41 C squashes the PCB lines.
+- The simulator reads index.html once at start: restart it after page edits. chrome-devtools MCP needs Chrome remote
+  debugging; headless Chrome `--screenshot` works without it, but its window is >= ~500 px wide, so check phone width
+  with the page in a 390 px iframe.
+
+## Output test (feat/ui-tabs)
+- `POST /api/manual {"output":"heater"|"relay","mode":"auto"|"on"|"off"}`: RAM only (`relayMan`/`heaterMan`), automatic
+  again after `MANUAL_OUTPUT_MS` (config.h, 10 min) or a restart. Thermostat keeps running underneath; forced-on heater
+  still stops at `HEATER_HARD_MAX_C` or without a valid reading. `heaterOn` = pin as driven (state + data log).
+- Relay: this board has `PIN_RELAY -1`, so the relay is refused with 409 and the page greys it out (`relay.fitted`).
+  The simulator reports `fitted: true` so the relay UI can be tried there.
+- `POST /api/restart` reuses `rebootAt` (1.5 s, like the MQTT reboot command).
+
+## Raw readings (feat/raw-readings-tab)
+- Diagnostics polls `GET /api/raw` every 0.5 s only while it is open: `rawNow` in main.cpp holds every sensor's latest
+  single sample (written in `sensorTick()` under `rollMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
 - The chart function in index.html is `drawCharts`, not `history`: a global `history` hides `window.history`.
 - Raw tab colours the FDC STATUS (`fdcStatus()` in index.html): green = CH0_UNREADCONV and no error bit, red = ERR_WD,
   orange = ERR_AHW/ALW, grey = no result.

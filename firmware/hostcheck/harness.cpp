@@ -188,6 +188,18 @@ int main() {
       if (LogFS.files.count(CONSOLE_DIR "/1.txt") || LogFS.files.count(CONSOLE_DIR "/3.txt")) { fprintf(stderr, "console files not deleted\n"); return 1; }
       http("POST", "/api/console", R"({"save":false})");
     }
+    if (at(35, 34)) {                                                               // output test on the Diagnostics tab
+      http("POST", "/api/manual", R"({"output":"heater","mode":"on"})");
+      http("POST", "/api/manual", R"({"output":"relay","mode":"on"})");            // PIN_RELAY -1: no relay -> 409
+      http("POST", "/api/manual", R"({"output":"heater","mode":"maybe"})");
+      http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
+    }
+    if (at(36, 35)) http("GET", "/api/state");
+    if (at(637, 36)) {                                                              // forced heater ran out after 10 min
+      http("GET", "/api/state");
+      if (consoleText().find("manual heater test ended") == std::string::npos) { fprintf(stderr, "manual heater test did not end\n"); return 1; }
+    }
+    if (at(639, 37)) http("POST", "/api/restart");                                  // restarts 1.5 s later = after the run
     if (at(631, 22)) http("GET", "/api/log.csv");
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }
     if (at(5, 1))  http("POST", "/api/baseline");

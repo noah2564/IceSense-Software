@@ -68,7 +68,8 @@ def test_state_endpoint(dev, api):
     code, body = call(api + "/api/state")
     s = json.loads(body)
     assert code == 200 and s["state_name"] == "ice" and s["thickness_calibrated"] is False
-    assert s["baseline"]["captured"] and s["relay"] == {"enabled": False, "on": False}
+    assert s["baseline"]["captured"] and s["relay"] == {"enabled": False, "on": False, "fitted": True}
+    assert s["heater"]["on"] is False and "manual" not in s["heater"]
     assert s["params"]["ice_pct"] == 20.0
     assert isinstance(s["internal_temp_c"], float)
     assert isinstance(s["cap_temp_c"], float)
@@ -118,6 +119,24 @@ def test_params_validation_and_update(dev, api):
 def test_relay_endpoint_rejects_non_boolean(api):
     assert call(api + "/api/relay", {"enabled": "yes"})[0] == 400
     assert call(api + "/api/relay", {"enabled": True})[0] == 200
+
+
+def test_manual_output_test_forces_outputs_then_returns_to_auto(dev, api):
+    assert call(api + "/api/manual", {"output": "relay", "mode": "maybe"})[0] == 400
+    assert call(api + "/api/manual", {"output": "fan", "mode": "on"})[0] == 400
+    code, body = call(api + "/api/manual", {"output": "relay", "mode": "on"})
+    s = json.loads(body)
+    assert code == 200 and s["relay"]["on"] and s["relay"]["manual"] == "on" and s["relay"]["manual_left_s"] == 600
+    assert not s["relay"]["enabled"]                                   # the saved setting is not touched
+    ws = run_windows(dev, 10)
+    assert all(w["relay_on"] for w in ws)                              # forced on, also without a defrost request
+    s = json.loads(call(api + "/api/manual", {"output": "heater", "mode": "on"})[1])
+    assert s["heater"]["on"] and s["heater"]["manual"] == "on"
+    run_windows(dev, 310)                                              # > 600 s later: both automatic again
+    s = json.loads(call(api + "/api/state")[1])
+    assert "manual" not in s["relay"] and "manual" not in s["heater"] and not s["heater"]["on"]
+    code, body = call(api + "/api/restart", {})
+    assert code == 200 and json.loads(body) == {"restarting": True}
 
 
 def test_baseline_without_auto_baseline_starts_unknown_then_works():

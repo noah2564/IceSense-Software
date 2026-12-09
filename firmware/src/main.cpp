@@ -111,6 +111,18 @@ static HeaterThermostat heater({HEATER_ENABLED != 0, HEATER_ON_BELOW_C, HEATER_O
                                 HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS});
 static volatile float gHeaterTempC = NAN;
 static volatile uint32_t gHeaterTempMs = 0;   // 0 = no reading yet
+static bool heaterOn = false;                  // the heater pin as driven (thermostat or manual test)
+
+// Manual output test from the web page: 0 = automatic, 1 = forced on, -1 = forced off.
+// RAM only, never saved; ends by itself after MANUAL_OUTPUT_MS.
+struct ManualOut { int8_t mode = 0; uint32_t untilMs = 0; };
+static ManualOut relayMan, heaterMan;
+static bool manualEnded(ManualOut& m, uint32_t now) {   // true once, when a forced state runs out
+  if (!m.mode || (int32_t)(now - m.untilMs) < 0) return false;
+  m.mode = 0;
+  return true;
+}
+static uint32_t manualLeftS(const ManualOut& m) { return m.mode ? (uint32_t)(m.untilMs - millis()) / 1000 : 0; }
 
 static MCP3426 mcp3426(Wire, MCP3426_I2C_ADDRESS);
 static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
@@ -676,14 +688,38 @@ static void sensorTask(void*) {
 
 // ============================================================================ outputs / history
 static void relayApply() {
-  last.relayOn = cfg.relayEnabled && last.defrost;
+  last.relayOn = relayMan.mode ? relayMan.mode > 0 : cfg.relayEnabled && last.defrost;
   if (PIN_RELAY >= 0) digitalWrite(PIN_RELAY, last.relayOn ? RELAY_ACTIVE_LEVEL : !RELAY_ACTIVE_LEVEL);
 }
 static void heaterTick(uint32_t now) {
   const uint32_t sampleMs = gHeaterTempMs;
   const bool valid = sampleMs != 0 && (uint32_t)(now - sampleMs) <= HEATER_SENSOR_TIMEOUT_MS;
-  const bool on = heater.update(now, valid, valid ? gHeaterTempC : NAN);
+  bool on = heater.update(now, valid, valid ? gHeaterTempC : NAN);   // keeps running during a manual test
+  if (manualEnded(heaterMan, now)) Console.println("[out] manual heater test ended: heater automatic");
+  if (heaterMan.mode) on = heaterMan.mode > 0 && valid && gHeaterTempC < HEATER_HARD_MAX_C;
+  heaterOn = on;
   digitalWrite(PIN_HEATER, on ? HEATER_ACTIVE_LEVEL : !HEATER_ACTIVE_LEVEL);
+}
+// Web page "Output test": output "relay" | "heater", mode "auto" | "on" | "off". Returns an error text or nullptr.
+static const char* const ERR_NO_RELAY = "no relay output on this board (PIN_RELAY in config.h)";
+static const char* setManual(const char* output, const char* mode) {
+  int8_t m;
+  if (!strcmp(mode, "auto")) m = 0;
+  else if (!strcmp(mode, "on")) m = 1;
+  else if (!strcmp(mode, "off")) m = -1;
+  else return "'mode' must be auto, on or off";
+  ManualOut* o;
+  if (!strcmp(output, "relay")) {
+    if (PIN_RELAY < 0) return ERR_NO_RELAY;
+    o = &relayMan;
+  } else if (!strcmp(output, "heater")) o = &heaterMan;
+  else return "'output' must be relay or heater";
+  o->mode = m;
+  o->untilMs = millis() + MANUAL_OUTPUT_MS;
+  if (o == &relayMan) relayApply(); else heaterTick(millis());
+  if (m) Console.printf("[out] manual %s test: %s (automatic again in %lu min)\n", output, mode, MANUAL_OUTPUT_MS / 60000UL);
+  else Console.printf("[out] manual %s test: auto\n", output);
+  return nullptr;
 }
 
 static DataLog::Config logConfig() { return {cfg.logEnabled, cfg.logIntervalS, cfg.logRetentionH}; }
@@ -709,7 +745,7 @@ static void logWindow(bool changed) {
   if (!isnan(capT)) snprintf(capt, sizeof capt, "%.2f", capT);
   snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
            ts, trigger, (int)last.state, icedetect::stateName(last.state), last.thick, last.defrost ? 1 : 0,
-           heater.isOn() ? 1 : 0, cap, counts, resl, temp, chip, capt);
+           heaterOn ? 1 : 0, cap, counts, resl, temp, chip, capt);
   dataLog.append(line);
   if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(now);
   logBootPending = false;
@@ -1058,6 +1094,8 @@ static void stateJson(String& out) {
   d["baseline"]["captured"] = !isnan(cfg.capBase) && cfg.capBase > 0;
   d["baseline"]["cap_counts"] = isnan(cfg.capBase) ? 0.0 : (double)cfg.capBase;
   d["relay"]["enabled"] = cfg.relayEnabled; d["relay"]["on"] = last.relayOn;
+  d["relay"]["fitted"] = PIN_RELAY >= 0;
+  if (relayMan.mode) { d["relay"]["manual"] = relayMan.mode > 0 ? "on" : "off"; d["relay"]["manual_left_s"] = manualLeftS(relayMan); }
 
   char iso[24];
   utcIso(iso, sizeof iso);
@@ -1072,8 +1110,11 @@ static void stateJson(String& out) {
   lg["capacity_h"] = rnd((double)dataLog.capacityRecords() * cfg.logIntervalS / 3600.0, 1);
   lg["fs_total_bytes"] = (uint64_t)LogFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LogFS.usedBytes();
 
-  d["heater"]["on"] = heater.isOn();
-  if (gHeaterTempMs != 0) d["heater"]["temp_c"] = rnd(gHeaterTempC, 2);
+  JsonObject ht = d["heater"].to<JsonObject>();
+  ht["on"] = heaterOn; ht["enabled"] = HEATER_ENABLED != 0;
+  ht["on_below_c"] = HEATER_ON_BELOW_C; ht["off_above_c"] = HEATER_OFF_ABOVE_C; ht["hard_max_c"] = HEATER_HARD_MAX_C;
+  if (gHeaterTempMs != 0) ht["temp_c"] = rnd(gHeaterTempC, 2);
+  if (heaterMan.mode) { ht["manual"] = heaterMan.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(heaterMan); }
   if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
   const float capT = capTempC;
   if (!isnan(capT)) d["cap_temp_c"] = rnd(capT, 2);
@@ -1262,7 +1303,7 @@ static void rawJson(String& out) {
   v = rawEntry(a, "temp_cap", "Capacitive temperature", part, r.tOk[1], lm75ErrorName(r.tErr[1]), r.tMs[1], now);
   if (r.tMs[1]) v["temp_c"] = rnd(r.tC[1], 3); else v["temp_c"] = nullptr;
   const float chipT = chipTempC;
-  v = rawEntry(a, "temp_chip", "Chip temperature", "ESP32-S3 internal sensor", !isnan(chipT), "no reading", chipTempMs, now);
+  v = rawEntry(a, "temp_chip", "SoC temperature", "ESP32-S3 internal sensor", !isnan(chipT), "no reading", chipTempMs, now);
   if (chipTempMs) v["temp_c"] = rnd(chipT, 2); else v["temp_c"] = nullptr;
 
   snprintf(part, sizeof part, "FDC2214 CH0, Wire1 0x%02X", FDC2214_I2C_ADDRESS);
@@ -1392,6 +1433,20 @@ static void setupWeb() {
     if (!d["enabled"].is<bool>()) { web.send(400, "text/plain", "'enabled' must be true or false"); return; }
     setRelay(d["enabled"].as<bool>());
     sendState();
+  });
+  web.on("/api/manual", HTTP_POST, []() {      // {"output": "relay"|"heater", "mode": "auto"|"on"|"off"}
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    const char* err = setManual(d["output"] | "", d["mode"] | "");
+    if (err) { web.send(err == ERR_NO_RELAY ? 409 : 400, "text/plain", err); return; }
+    sendState();
+  });
+  web.on("/api/restart", HTTP_POST, []() {
+    if (!authed()) return;
+    Console.println("[web] restart requested from the web page");
+    web.send(200, "application/json", "{\"restarting\":true}");
+    rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1;
   });
   web.on("/api/log", HTTP_POST, []() {
     if (!authed()) return;
@@ -1782,6 +1837,7 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   heaterTick(now);
+  if (manualEnded(relayMan, now)) { relayApply(); Console.println("[out] manual relay test ended: relay automatic"); }
   readChipTemp(now);
   consoleService(now);
   dnsServer.processNextRequest();

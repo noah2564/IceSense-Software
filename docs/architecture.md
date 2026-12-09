@@ -81,13 +81,18 @@ unless NTP has synced; MQTT then reports `ts_source: "manual"`), `POST /api/wifi
 partial; `ssid:""` forgets the network, `pass` may be omitted to keep it for the same SSID), `GET /api/wifi/scan`
 (asynchronous: `{"running":true}` until the list is ready), `GET /api/console?from=<pos>[&files=1]` (serial output from
 byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `text`, `save`, `boot`, `files`),
-`POST /api/console {"save":bool}`, `GET /api/console/file?boot=N`, `POST /api/console/clear`. `/api/state` includes `internal_temp_c` (ESP32 on-die
+`POST /api/console {"save":bool}`, `GET /api/console/file?boot=N`, `POST /api/console/clear`,
+`POST /api/manual {"output":"heater"|"relay","mode":"auto"|"on"|"off"}` (Output test: RAM only, automatic again after
+`MANUAL_OUTPUT_MS`; 409 for the relay when `PIN_RELAY` < 0, 400 for anything else wrong), `POST /api/restart`
+(`{"restarting":true}`, restarts 1.5 s later; sessions are lost). `/api/state` includes `relay` (`enabled`, `on`, `fitted`,
+and `manual`, `manual_left_s` while forced), `heater` (`on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`,
+`hard_max_c`, `temp_c`, `manual`, `manual_left_s`), `internal_temp_c` (ESP32 on-die
 sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the last column
 (`chip_temp_c`) of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board
 LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in
 MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
-`GET /api/raw` ("Raw readings" tab, polled every 0.5 s while open): the latest single sample of each sensor, not averaged:
+`GET /api/raw` (Diagnostics tab, polled every 0.5 s while open): the latest single sample of each sensor, not averaged:
 `sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res_front`, `res_back`, each with `name`, `part` (chip, bus,
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
 reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
