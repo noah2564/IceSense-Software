@@ -1118,7 +1118,7 @@ static Session* findSession() {
     if (s.tok[0] && now - s.ms < SESSION_MS && sameStr(s.tok, t.c_str())) return &s;
   return nullptr;
 }
-static bool loggedIn() { return SKIP_LOGIN || findSession(); }   // SKIP_LOGIN: testing only, see config.h
+static bool loggedIn() { return SKIP_LOGIN || findSession(); }   // SKIP_LOGIN: testing only, see secrets.h
 static void redirect(const char* to, int code = 302) {
   web.sendHeader("Location", to);
   web.send(code, "text/plain", "");

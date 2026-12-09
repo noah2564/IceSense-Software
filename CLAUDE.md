@@ -1,6 +1,9 @@
 # ICE-SENSE notes for Claude
 
 ## Hardware (verified against MainBoard schematic, 2026-12-07)
+- Config is split (refactor/config-cleanup): `config.h` = pins, I2C addresses, heater, sampling, MCP3426/FDC2214
+  tuning; `config_advanced.h` (included at the end of config.h) = chip constants, FDC CONFIG bit fields, protocol,
+  console, web/login, WiFi, log, MQTT internals.
 - All GPIOs and connector pinouts are in one block in `firmware/include/config.h`. Change pins only there; README and
   `docs/architecture.md` mirror it.
 - Heater = GPIO36 -> BS107 -> 120 ohm from +5 V. GPIO36 is an octal-PSRAM pin on N8R8. The PCB is already made, so PSRAM

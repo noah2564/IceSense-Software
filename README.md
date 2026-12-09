@@ -57,7 +57,7 @@ failed: "network not found" / "wrong password?").
 ## Main board
 Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
 [firmware/include/config.h](firmware/include/config.h), checked against the MainBoard schematic (connector pinouts
-are listed there). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
+are listed there; rarely changed internals are in `config_advanced.h`). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
 GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
 Bus A (`Wire`) connects the main-board LM75B at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
