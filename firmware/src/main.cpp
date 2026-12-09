@@ -1204,6 +1204,7 @@ static void conPath(char* p, size_t n, uint32_t boot) { snprintf(p, n, CONSOLE_D
 static void conMarkSaved(uint32_t pos) { portENTER_CRITICAL(&conMux); conRing.markSaved(pos); portEXIT_CRITICAL(&conMux); }
 // Saved boots, oldest first. Returns the count (at most max).
 static int conFiles(uint32_t* boots, uint32_t* sizes, int max) {
+  if (!LogFS.exists(CONSOLE_DIR)) return 0;   // open() of a missing path logs an [E] line from vfs_api
   File d = LogFS.open(CONSOLE_DIR);
   if (!d || !d.isDirectory()) return 0;
   int n = 0;
