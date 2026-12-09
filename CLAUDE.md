@@ -71,6 +71,11 @@
 - Host stubs: `esp_attr.h`, `esp_log.h`, `esp_rom_sys.h`, portMUX in `freertos/FreeRTOS.h`; harness drives core/IDF
   lines with `stub_ets_print` / `stub_esp_log` (stub vprintf goes to stderr: stdout is the MQTT stream).
 
+## Skip login (feat/skip-login-flag)
+- `SKIP_LOGIN` in config.h (default 0, or `-DSKIP_LOGIN=1` in build_flags): testing only, `loggedIn()` then
+  lets every page/API request through; boot prints a "[web] WARNING: SKIP_LOGIN=1" line. Host check expects
+  login, so with the flag on its 3 login checks fail by design. The simulator has no login unless `--password`.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

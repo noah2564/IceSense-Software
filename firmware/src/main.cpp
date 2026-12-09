@@ -1110,12 +1110,13 @@ static Session* findSession() {
     if (s.tok[0] && now - s.ms < SESSION_MS && sameStr(s.tok, t.c_str())) return &s;
   return nullptr;
 }
+static bool loggedIn() { return SKIP_LOGIN || findSession(); }   // SKIP_LOGIN: testing only, see config.h
 static void redirect(const char* to, int code = 302) {
   web.sendHeader("Location", to);
   web.send(code, "text/plain", "");
 }
 static bool authed() {
-  if (findSession()) return true;
+  if (loggedIn()) return true;
   if (web.authenticate(UI_USER, UI_PASS)) return true;   // scripts can still use: curl -u user:pass
   web.send(401, "text/plain", "login required");          // no WWW-Authenticate header -> no browser popup
   return false;
@@ -1344,10 +1345,10 @@ static void setupWeb() {
   static const char* cookieHeader[] = {"Cookie"};
   web.collectHeaders(cookieHeader, 1);
   web.on("/", HTTP_GET, []() {
-    if (findSession()) servePage("/index.html.gz"); else redirect("/login");
+    if (loggedIn()) servePage("/index.html.gz"); else redirect("/login");
   });
   web.on("/login", HTTP_GET, []() {
-    if (findSession()) redirect("/"); else servePage("/login.html.gz");
+    if (loggedIn()) redirect("/"); else servePage("/login.html.gz");
   });
   web.on("/login", HTTP_POST, handleLogin);
   web.on("/logout", HTTP_POST, []() {
@@ -1589,6 +1590,7 @@ static void setupWeb() {
   });
   web.onNotFound([]() { web.send(404, "text/plain", "not found"); });
   web.begin();
+  if (SKIP_LOGIN) Console.println("[web] WARNING: SKIP_LOGIN=1, no login required (testing build only)");
 }
 
 // ============================================================================ MQTT commands
