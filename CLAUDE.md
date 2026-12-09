@@ -18,6 +18,8 @@
   enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console
   "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
+- Boot scan names each address from `I2C_NAMES_WIRE` / `I2C_NAMES_WIRE1` in main.cpp ("I2C Wire found 0x48 (temperature
+  sensor on main PCB, LM75B)"); add new devices there. Init lines also name the sensor, ok or first-read error.
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel

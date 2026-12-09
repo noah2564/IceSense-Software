@@ -450,12 +450,41 @@ static void saveSettings() {
 }
 
 // ============================================================================ sensors (sensor task)
-static void scanI2c(TwoWire& bus, const char* busName) {
+// Error names for the console and /api/raw (index = the driver's Error value).
+static const char* fdcErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
+                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured",
+                                  "result out of range"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+static const char* mcpErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error (no answer)", "no conversion ready (timeout)", "invalid config", "saturated"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+static const char* lm75ErrorName(uint8_t e) {
+  static const char* const n[] = {"ok", "I2C error (no answer)", "timeout", "invalid data"};
+  return e < sizeof n / sizeof *n ? n[e] : "error";
+}
+// What each expected address is, so the boot scan can name it ("I2C Wire found 0x48 (...)").
+struct I2cDeviceName { uint8_t first, last; const char* name; };
+static const I2cDeviceName I2C_NAMES_WIRE[] = {
+  {LM75B_I2C_ADDRESS, LM75B_I2C_ADDRESS, "temperature sensor on main PCB, LM75B"},
+  {MCP3426_I2C_ADDRESS, 0x6F, "resistance ADC, MCP3426"},   // initSensors() searches 0x68-0x6F
+};
+static const I2cDeviceName I2C_NAMES_WIRE1[] = {
+  {FDC2214_I2C_ADDRESS, FDC2214_I2C_ADDRESS, "capacitance sensor on sensor board, FDC2214"},
+  {LM75_SENSOR_ADDRESS, LM75_SENSOR_ADDRESS, "temperature sensor on sensor board, LM75A"},
+};
+template <size_t N>
+static void scanI2c(TwoWire& bus, const char* busName, const I2cDeviceName (&names)[N]) {
   uint8_t found = 0;
   for (uint8_t address = 1; address < 0x7F; address++) {
     bus.beginTransmission(address);
     if (bus.endTransmission() == 0) {
-      Console.printf("I2C %s found 0x%02X\n", busName, address);
+      const char* name = "unknown device";
+      for (const I2cDeviceName& d : names)
+        if (address >= d.first && address <= d.last) name = d.name;
+      Console.printf("I2C %s found 0x%02X (%s)\n", busName, address, name);
       found++;
     }
   }
@@ -467,31 +496,38 @@ static void initSensors() {
   Wire1.begin(PIN_I2C_B_SDA, PIN_I2C_B_SCL, I2C_CLOCK_HZ);
   Wire.setTimeOut(I2C_TIMEOUT_MS);
   Wire1.setTimeOut(I2C_TIMEOUT_MS);
-  scanI2c(Wire, "Wire");
-  scanI2c(Wire1, "Wire1");
+  scanI2c(Wire, "Wire", I2C_NAMES_WIRE);
+  scanI2c(Wire1, "Wire1", I2C_NAMES_WIRE1);
 
   LM75B::Error temperatureError;
-  if (!lm75.begin(I2C_TIMEOUT_MS, temperatureError))
-    Console.printf("LM75B 0x%02X init failed (%u)\n", LM75B_I2C_ADDRESS, (unsigned)temperatureError);
+  if (lm75.begin(I2C_TIMEOUT_MS, temperatureError))
+    Console.printf("Main PCB temperature sensor (LM75B, Wire 0x%02X) ok\n", LM75B_I2C_ADDRESS);
+  else
+    Console.printf("Main PCB temperature sensor (LM75B, Wire 0x%02X) first read failed: %s\n", LM75B_I2C_ADDRESS,
+                   lm75ErrorName((uint8_t)temperatureError));
 
   LM75B::Error sensorTempError;
-  if (!lm75Sensor.begin(I2C_TIMEOUT_MS, sensorTempError))
-    Console.printf("Sensor-board LM75A 0x%02X init failed (%u)\n", LM75_SENSOR_ADDRESS, (unsigned)sensorTempError);
+  if (lm75Sensor.begin(I2C_TIMEOUT_MS, sensorTempError))
+    Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) ok\n", LM75_SENSOR_ADDRESS);
+  else
+    Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) first read failed: %s\n",
+                   LM75_SENSOR_ADDRESS, lm75ErrorName((uint8_t)sensorTempError));
 
   bool mcpAddressFound = false;
   for (uint8_t address = MCP3426_I2C_ADDRESS; address <= 0x6F; address++) {
     Wire.beginTransmission(address);
     if (Wire.endTransmission() == 0) {
       mcp3426.setAddress(address);
-      Console.printf("MCP3426 selected address 0x%02X\n", address);
+      Console.printf("Resistance ADC (MCP3426, Wire) selected address 0x%02X\n", address);
       mcpAddressFound = true;
       break;
     }
   }
-  if (!mcpAddressFound) Console.println("MCP3426 not found in address range 0x68-0x6F");
+  if (!mcpAddressFound) Console.println("Resistance ADC (MCP3426, Wire) not found in address range 0x68-0x6F");
   MCP3426::Error adcError;
   if (!mcp3426.begin(I2C_TIMEOUT_MS, adcError))
-    Console.printf("MCP3426 0x%02X reset failed (%u)\n", mcp3426.address(), (unsigned)adcError);
+    Console.printf("Resistance ADC (MCP3426, Wire 0x%02X) reset failed: %s\n", mcp3426.address(),
+                   mcpErrorName((uint8_t)adcError));
   FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0,
                             FDC2214_CLOCK_DIVIDERS_CH0, FDC2214_DRIVE_CURRENT_CH0,
                             FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
@@ -1248,20 +1284,6 @@ static void consoleJson(JsonDocument& d, bool files) {
   for (int i = 0; i < n; i++) { JsonObject o = a.add<JsonObject>(); o["boot"] = boots[i]; o["bytes"] = sizes[i]; }
 }
 
-static const char* fdcErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
-                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured",
-                                  "result out of range"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
-}
-static const char* mcpErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error (no answer)", "no conversion ready (timeout)", "invalid config", "saturated"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
-}
-static const char* lm75ErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error (no answer)", "timeout", "invalid data"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
-}
 // One entry of /api/raw: ok = the latest attempt worked; values are from the last good reading, age_ms its age.
 static JsonObject rawEntry(JsonArray a, const char* id, const char* name, const char* part, bool ok,
                            const char* err, uint32_t goodMs, uint32_t now) {
