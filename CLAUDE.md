@@ -72,7 +72,8 @@
   lines with `stub_ets_print` / `stub_esp_log` (stub vprintf goes to stderr: stdout is the MQTT stream).
 
 ## Skip login (feat/skip-login-flag)
-- `SKIP_LOGIN` in config.h (default 0, or `-DSKIP_LOGIN=1` in build_flags): testing only, `loggedIn()` then
+- `SKIP_LOGIN` in secrets.h (git-ignored; default 0 set in main.cpp right after `#include "secrets.h"`, since
+  config.h is included before it; `-DSKIP_LOGIN=1` in build_flags also works): testing only, `loggedIn()` then
   lets every page/API request through; boot prints a "[web] WARNING: SKIP_LOGIN=1" line. Host check expects
   login, so with the flag on its 3 login checks fail by design. The simulator has no login unless `--password`.
 

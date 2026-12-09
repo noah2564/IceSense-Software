@@ -187,11 +187,6 @@
 #define SESSION_DAYS                7     // login cookie lifetime; a reboot logs everyone out
 #define LOGIN_MAX_FAILS             5     // wrong passwords in a row before a short lockout
 #define LOGIN_LOCKOUT_S             30
-// TESTING ONLY: 1 = no login at all, the page and every /api endpoint are open to anyone on the network.
-// Set it here or with build_flags = -DSKIP_LOGIN=1. Boot prints a warning while it is on.
-#ifndef SKIP_LOGIN
-#define SKIP_LOGIN                  0
-#endif
 
 // ---- On-device data log (LittleFS, survives power cycles; see lib/datalog)
 // Defaults only: interval, retention and on/off are changed on the web page and stored in NVS.

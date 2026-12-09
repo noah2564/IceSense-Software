@@ -43,6 +43,9 @@
 #include "mcp3426.h"
 #include "resistive_model.h"
 #include "secrets.h"
+#ifndef SKIP_LOGIN          // testing switch, set in secrets.h (see secrets.h.example); off unless defined there
+#define SKIP_LOGIN 0
+#endif
 
 #if MQTT_ENABLED
   #include <PubSubClient.h>
