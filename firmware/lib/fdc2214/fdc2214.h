@@ -6,7 +6,8 @@
 class FDC2214 {
  public:
   enum class Error : uint8_t {
-    None, I2c, Timeout, ManufacturerMismatch, DeviceMismatch, DeviceStatus, InvalidConfig, NotConfigured
+    None, I2c, Timeout, ManufacturerMismatch, DeviceMismatch, DeviceStatus, InvalidConfig, NotConfigured,
+    OutOfRange  // conversion result 0 (under range) or 0xFFFFFFF (over range)
   };
   struct Config {
     uint16_t rcount;
@@ -32,6 +33,8 @@ class FDC2214 {
   // Diagnostics of the last readCode(): STATUS (0x18) and DATA_CH0 MSB (0x00) as read; 0 when not reached.
   uint16_t lastStatus() const { return lastStatus_; }
   uint16_t lastDataMsb() const { return lastDataMsb_; }
+  // The last good readCode() sample carried an amplitude warning (needs ERROR_CONFIG AH/AL_WARN2OUT).
+  bool lastAmplitudeWarning() const { return lastAmplitudeWarning_; }
   static bool codeToFrequency(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
                               uint8_t inputDivider, float& frequencyHz, Error& error);
   static bool codeToCapacitancePf(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
@@ -48,4 +51,5 @@ class FDC2214 {
   uint8_t lastI2cStatus_ = 0;
   uint16_t lastStatus_ = 0;
   uint16_t lastDataMsb_ = 0;
+  bool lastAmplitudeWarning_ = false;
 };

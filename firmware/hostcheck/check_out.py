@@ -65,7 +65,7 @@ raw = {x["id"]: x for x in json.loads(find(12, "GET", "/api/raw")[5])["sensors"]
 check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"] and all(x["ok"] for x in raw.values()),
       "/api/raw lists all six sensors, all read fine")
 check(raw["temp_main"]["values"]["temp_c"] is not None and raw["cap"]["values"]["code"] > 0
-      and raw["cap"]["values"]["freq_hz"] > 0 and raw["cap"]["values"]["status"] == "0x0048"
+      and raw["cap"]["values"]["freq_hz"] > 0 and raw["cap"]["values"]["status"] == "0x0008"
       and raw["res_front"]["values"]["ohm"] > 0 and raw["res_back"]["values"]["adc_code"] is not None,
       "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC code, ohms)")
 check(find(12, "GET", "/api/raw", "noauth")[4] == "401", "/api/raw needs login")

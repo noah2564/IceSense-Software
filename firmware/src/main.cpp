@@ -569,10 +569,14 @@ static void reportFdcFailure(FDC2214::Error e) {
   const char* why;
   switch (e) {
     case FDC2214::Error::I2c: why = "I2C read failed"; break;
-    case FDC2214::Error::Timeout: why = "no conversion ready in time (DRDY/UNREADCONV0 not set: asleep or no clock?)"; break;
+    case FDC2214::Error::Timeout: why = "no conversion ready in time (STATUS.CH0_UNREADCONV not set: asleep or no clock?)"; break;
     case FDC2214::Error::DeviceStatus:
-      why = (st & (1u << 11)) ? "STATUS ERR_WD: sensor not oscillating (coil/electrode, IDRIVE, FIN_SEL)"
-                              : "DATA_CH0 error bits set";
+      why = (st & (1u << 11)) || (msb & (1u << 13))
+                ? "watchdog timeout: sensor not oscillating (coil/electrode, IDRIVE, FIN_SEL)"
+                : "error flag set";
+      break;
+    case FDC2214::Error::OutOfRange:
+      why = (msb & 0x0FFF) == 0 ? "result 0x0000000 (under range)" : "result 0xFFFFFFF (over range)";
       break;
     default: why = "other"; break;
   }
@@ -583,12 +587,26 @@ static void reportFdcFailure(FDC2214::Error e) {
   lastKind = (int)e; lastMs = millis(); count = 0;
 }
 
+// Sensor amplitude outside 1.2-1.8 Vpk (DATA_CH0.CH0_ERR_AW): the sample is kept, only reported (first, then every 60 s).
+static void reportFdcAmplitudeWarning() {
+  static uint32_t lastMs = 0, count = 0;
+  static bool once = false;
+  count++;
+  if (once && millis() - lastMs < 60000) return;
+  const uint16_t st = fdc2214.lastStatus();
+  Console.printf("FDC2214 amplitude warning (%u x since last report): sensor oscillation outside 1.2-1.8 Vpk%s, "
+                 "adjust IDRIVE (DRIVE_CURRENT_CH0). Samples are still used.\n", (unsigned)count,
+                 (st & (1u << 10)) ? " (too high)" : (st & (1u << 9)) ? " (too low)" : "");
+  once = true; lastMs = millis(); count = 0;
+}
+
 // One sample; closes the window when its time is up. Called by the sensor task (or by the host test).
 static void sensorTick() {
   uint32_t capCode = 0;
   FDC2214::Error fdcError;
   const bool capOk = fdc2214.readCode(FDC2214_CONVERSION_TIMEOUT_MS, capCode, fdcError);
-  if (capOk) stCap.add(capCode); else { windowFdcFault = true; reportFdcFailure(fdcError); }
+  if (capOk) { stCap.add(capCode); if (fdc2214.lastAmplitudeWarning()) reportFdcAmplitudeWarning(); }
+  else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
   float frontVolts = NAN, backVolts = NAN;
   int32_t resCode[2] = {0, 0};
@@ -1232,7 +1250,8 @@ static void consoleJson(JsonDocument& d, bool files) {
 
 static const char* fdcErrorName(uint8_t e) {
   static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
-                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured"};
+                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured",
+                                  "result out of range"};
   return e < sizeof n / sizeof *n ? n[e] : "error";
 }
 static const char* mcpErrorName(uint8_t e) {

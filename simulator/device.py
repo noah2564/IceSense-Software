@@ -256,7 +256,7 @@ class VirtualDevice:
                                  {"temp_c": SIM_CHIP_TEMP_C}, ok=True), "age_ms": 0},
                         entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
-                               "tank_pf": None, "sensor_pf": None, "status": "0x0048"}),
+                               "tank_pf": None, "sensor_pf": None, "status": "0x0008"}),
                         entry("res_front", "Resistance front", "MCP3426 CH1, Wire 0x68", dict(res)),
                         entry("res_back", "Resistance back", "MCP3426 CH2, Wire 0x68", dict(res))]}
 

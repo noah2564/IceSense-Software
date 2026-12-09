@@ -17,11 +17,16 @@ constexpr uint8_t REG_RESET_DEV = 0x1C;
 constexpr uint8_t REG_DRIVE_CURRENT_CH0 = 0x1E;
 constexpr uint8_t REG_MANUFACTURER_ID = 0x7E;
 constexpr uint8_t REG_DEVICE_ID = 0x7F;
+// STATUS (0x18), datasheet SNOSCZ5 Table 7-36. DRDY (bit 6) is deliberately not used: the chip only sets it
+// when ERROR_CONFIG.DRDY_2INT is 1 (Table 7-37). CH0_UNREADCONV is set by every finished conversion and
+// cleared by reading DATA_CH0, so it is the "new sample" flag. ERR_WD needs ERROR_CONFIG.WD_ERR2INT.
 constexpr uint16_t STATUS_ERR_WD = 1u << 11;
-constexpr uint16_t STATUS_DRDY = 1u << 6;
 constexpr uint16_t STATUS_CH0_UNREAD_CONVERSION = 1u << 3;
+// DATA_CH0 (0x00) flags, Table 7-12: reported only with ERROR_CONFIG.WD_ERR2OUT / AH_WARN2OUT / AL_WARN2OUT.
+constexpr uint16_t DATA_ERR_WD = 1u << 13;
+constexpr uint16_t DATA_ERR_AW = 1u << 12;
 constexpr uint16_t DATA_MSB_MASK = 0x0FFF;
-constexpr uint32_t CODE_MASK = 0x0FFFFFFF;
+constexpr uint32_t CODE_MASK = 0x0FFFFFFF;  // 0x0000000 = under range, 0xFFFFFFF = over range (Table 7-4)
 constexpr double PI_VALUE = 3.14159265358979323846;
 }
 
@@ -77,14 +82,15 @@ bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
   const uint32_t started = millis();
   uint16_t status = 0;
   lastStatus_ = lastDataMsb_ = 0;
+  lastAmplitudeWarning_ = false;
   for (;;) {
-    if (!readRegister(REG_STATUS, status, error)) return false;
+    if (!readRegister(REG_STATUS, status, error)) return false;  // also clears the STATUS error bits
     lastStatus_ = status;
     if (status & STATUS_ERR_WD) {
       error = Error::DeviceStatus;
       return false;
     }
-    if ((status & STATUS_DRDY) && (status & STATUS_CH0_UNREAD_CONVERSION)) break;
+    if (status & STATUS_CH0_UNREAD_CONVERSION) break;
     if ((uint32_t)(millis() - started) >= timeoutMs) {
       error = Error::Timeout;
       return false;
@@ -95,11 +101,18 @@ bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
   uint16_t msb = 0, lsb = 0;
   if (!readRegister(REG_DATA_CH0_MSB, msb, error) || !readRegister(REG_DATA_CH0_LSB, lsb, error)) return false;
   lastDataMsb_ = msb;
-  if (msb & 0x3000) {
+  if (msb & DATA_ERR_WD) {
     error = Error::DeviceStatus;
     return false;
   }
-  code = ((((uint32_t)msb & DATA_MSB_MASK) << 16) | lsb) & CODE_MASK;
+  // Amplitude outside 1.2-1.8 Vpk only lowers SNR (datasheet 6.5 note 7): keep the sample, flag it.
+  lastAmplitudeWarning_ = (msb & DATA_ERR_AW) != 0;
+  const uint32_t value = ((((uint32_t)msb & DATA_MSB_MASK) << 16) | lsb) & CODE_MASK;
+  if (value == 0 || value == CODE_MASK) {
+    error = Error::OutOfRange;
+    return false;
+  }
+  code = value;
   error = Error::None;
   return true;
 }

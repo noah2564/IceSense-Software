@@ -104,14 +104,14 @@
 #define FDC2214_POWERUP_DELAY_MS  2     // TI requires >=2 ms after SD goes LOW
 #define FDC2214_RESET_DELAY_MS    2     // Bound/reset settling wait
 #define FDC2214_CONVERSION_TIMEOUT_MS 20 // Bound sensor task latency so two 14-bit ADC reads fit under 100 ms
-#define FDC2214_REFERENCE_CLOCK_HZ 43400000UL // external oscillator on CLKIN
+#define FDC2214_REFERENCE_CLOCK_HZ 43400000UL // internal oscillator, typ 43.4 MHz (35-55 MHz, datasheet 6.5)
 #define FDC2214_DEBUG              0     // Set to 1 to log code, inferred frequency and tank capacitance
 /*
 #ifndef FDC2214_USE_EXTERNAL_CLKIN
 #define FDC2214_USE_EXTERNAL_CLKIN 0 // 0 selects the internal oscillator; set 1 only when CLKIN is provided
 #endif
 */
-#define FDC2214_USE_EXTERNAL_CLKIN 0 // external 40 MHz oscillator on CLKIN
+#define FDC2214_USE_EXTERNAL_CLKIN 0 // 0 = internal oscillator (CONFIG.REF_CLK_SRC=0); 1 only with a clock on CLKIN
 #define FDC2214_CONFIG_ACTIVE_CHAN_CH0       (0u << 14)
 #define FDC2214_CONFIG_SLEEP_MODE_EN          (0u << 13)
 #define FDC2214_CONFIG_RESERVED_BIT12         (1u << 12)
@@ -134,22 +134,29 @@
 #define FDC2214_DRIVE_CURRENT_CH0 0x0000 // TODO: set after measuring sensor oscillation amplitude
 #define FDC2214_TANK_SETTINGS_VALID 0    // Set to 1 only after all four values above are measured/validated
 #define FDC2214_MUX_CONFIG_CH0    0x020D // Autoscan off; retain TI's required reserved/deglitch field values
-#define FDC2214_ERROR_CONFIG      0x0000 // No interrupt outputs; poll STATUS instead
+// ERROR_CONFIG (datasheet Table 7-37): WD_ERR2OUT|AH_WARN2OUT|AL_WARN2OUT (DATA_CH0 bits 13/12) and WD_ERR2INT
+// (STATUS.ERR_WD). With 0x0000 the chip reports no errors at all. DRDY_2INT stays 0, so STATUS.DRDY never
+// sets: the driver polls STATUS.CH0_UNREADCONV instead. INTB stays off (CONFIG.INTB_DIS).
+#define FDC2214_ERROR_CONFIG      0x3820
 #define FDC_TANK_L_UH             0.0   // TODO: populate with measured tank inductance to enable capacitance conversion
 #define FDC_TANK_C_PF             0.0   // TODO: populate parasitic/tank capacitance to enable capacitance conversion
 */
-#define FDC2214_RCOUNT_CH0        0x60AC // ~100 SPS at fREF=40 MHz: (24748*16+4)/40 MHz = 9.9 ms. Must be >= 0x0100
+#define FDC2214_RCOUNT_CH0        0x60AC // (24748*16+4)/43.4 MHz = 9.1 ms per conversion (~110 SPS). Must be >= 0x0100
 #define FDC2214_SETTLECOUNT_CH0   0x000A // datasheet value, margin over the computed ~8
-#define FDC2214_CLOCK_DIVIDERS_CH0 0x1001 // FIN_SEL=01 (differential, up to 8.75 MHz), FREF_DIVIDER=1 -> fREF=40 MHz
+#define FDC2214_CLOCK_DIVIDERS_CH0 0x1001 // FIN_SEL=01 (differential, up to 8.75 MHz), FREF_DIVIDER=1 -> fREF=43.4 MHz
 // TODO(datasheet SNOSCZ5 Table 7-1): single-channel mode (autoscan off) allows fREF <= 35 MHz, so
-// 40 MHz is out of spec; fIN must also stay < fREF/4. A plate on one IN pin against a grounded target
+// 43.4 MHz is out of spec; fIN must also stay < fREF/4. A plate on one IN pin against a grounded target
 // is the "single-ended" configuration, for which the datasheet asks FIN_SEL=b10. Candidate once the
-// sensor board's tank frequency is measured: 0x2002 (FIN_SEL=b10, fREF=20 MHz) with RCOUNT 0x30D4
-// (~10 ms). FIN_SEL x fREF stays 40 MHz, so raw codes keep the same scale.
+// sensor board's tank frequency and wiring are known: 0x2002 (FIN_SEL=b10, fREF=21.7 MHz) with RCOUNT
+// 0x34FA (~10 ms). FIN_SEL x fREF stays the same, so raw codes keep their scale. FREF_DIVIDER=2 alone
+// (0x1002) does not work: fIN = f_sensor (~5.9 MHz) would exceed fREF/4 = 5.4 MHz.
 #define FDC2214_DRIVE_CURRENT_CH0 0x7800 // IDRIVE=01111b; confirm amplitude on a scope
 #define FDC2214_TANK_SETTINGS_VALID 1
 #define FDC2214_MUX_CONFIG_CH0    0x020D // Autoscan off; TI's required reserved/deglitch field values
-#define FDC2214_ERROR_CONFIG      0x0000 // No interrupt outputs; poll STATUS instead
+// ERROR_CONFIG (datasheet Table 7-37): WD_ERR2OUT|AH_WARN2OUT|AL_WARN2OUT (DATA_CH0 bits 13/12) and WD_ERR2INT
+// (STATUS.ERR_WD). With 0x0000 the chip reports no errors at all. DRDY_2INT stays 0, so STATUS.DRDY never
+// sets: the driver polls STATUS.CH0_UNREADCONV instead. INTB stays off (CONFIG.INTB_DIS).
+#define FDC2214_ERROR_CONFIG      0x3820
 #define FDC_TANK_L_UH             18.5
 #define FDC_TANK_C_PF             39.0
 

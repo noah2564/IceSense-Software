@@ -11,12 +11,17 @@
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
 - FDC2214 is at 0x2B only (`FDC2214_I2C_ADDRESS`, ADDR high; no 0x2A fallback). Boot prints "FDC2214 ID check 0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
   status of an address-only probe: this core reports NACK/timeout only there, not on repeated-start reads).
+- FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
+  (datasheet Table 7-37); waiting for DRDY timed out every read on the board (fix/fdc-drdy). ERROR_CONFIG 0x3820
+  enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console
+  "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
+  only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
-  failure, on a reason change, then at most every 10 s). The host stub always answers STATUS 0x0048, so it never fires there.
+  failure, on a reason change, then at most every 10 s).
 - I2C_CLOCK_HZ is 400 kHz (user's edit in f8fe03e) although the comment above it still says 100 kHz without pull-ups.
-- FDC2214: fREF = 40 MHz in single-channel mode is out of spec (max 35 MHz, datasheet Table 7-1). There is a TODO in
-  `config.h` (candidate 0x2002 / RCOUNT 0x30D4) once the tank frequency is measured. Register values are left unchanged
-  on purpose.
+- FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel
+  mode (max 35 MHz, Table 7-1). TODO in `config.h` (candidate 0x2002 / RCOUNT 0x34FA) once tank frequency and
+  single-ended vs differential wiring are known; 0x1002 alone fails fIN < fREF/4. Register values left unchanged on purpose.
 
 ## Data log (feat/device-logging)
 - `lib/datalog` + `logWindow()` in main.cpp; settings in NVS keys `log_en`, `log_int`, `log_ret_h`. Custom partition

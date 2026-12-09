@@ -13,6 +13,9 @@ extern double g_trace_log10r;
 class TwoWire {
  public:
   explicit TwoWire(bool secondBus = false) : secondBus_(secondBus) {}
+  // FDC2214 test knobs (second bus): watchdog timeout, amplitude warning, fixed conversion code (-1 = trace).
+  bool fdcWatchdog = false, fdcAmplitudeWarning = false;
+  int64_t fdcCode = -1;
   void setTimeOut(uint16_t) {}
   void begin(int = -1, int = -1, uint32_t = 0) {}
   size_t registerWriteCount() const { return registerWriteCount_; }
@@ -83,18 +86,26 @@ class TwoWire {
     const double capRatio = 1.0 + g_cap_delta_pct / 100.0;
     return capRatio > 0 ? (uint32_t)std::llround(20000000.0 / std::sqrt(capRatio)) : 0;
   }
+  uint32_t fdcConversion() const { return fdcCode >= 0 ? (uint32_t)fdcCode : traceCapCode(); }
+  // Mirrors what the chip reports (datasheet SNOSCZ5 Tables 7-12, 7-36, 7-37): conversions run faster than the
+  // sensor task reads them, so CH0_UNREADCONV is always set; DRDY and ERR_WD only when ERROR_CONFIG (0x19)
+  // enables them, and the DATA_CH0 error bits only with the matching *2OUT bits.
   void fillFdc(uint8_t count) {
     if (count != 2) return;
+    const uint16_t errorConfig = registers_[0x19];
     uint16_t value = registers_[register_];
     if (register_ == 0x7E) value = 0x5449;
     else if (register_ == 0x7F) value = 0x3055;
-    else if (register_ == 0x18) value = 0x0048;
-    else if (register_ == 0x00) {
-      const uint32_t code = traceCapCode();
-      value = (uint16_t)((code >> 16) & 0x0FFF);
+    else if (register_ == 0x18) {
+      value = 0x0008;                                                  // CH0_UNREADCONV
+      if (errorConfig & 0x0001) value |= 0x0040;                       // DRDY_2INT -> DRDY
+      if (fdcWatchdog && (errorConfig & 0x0020)) value |= 0x0800;      // WD_ERR2INT -> ERR_WD
+    } else if (register_ == 0x00) {
+      value = (uint16_t)((fdcConversion() >> 16) & 0x0FFF);
+      if (fdcWatchdog && (errorConfig & 0x2000)) value |= 0x2000;          // WD_ERR2OUT -> CH0_ERR_WD
+      if (fdcAmplitudeWarning && (errorConfig & 0x1800)) value |= 0x1000;  // AH/AL_WARN2OUT -> CH0_ERR_AW
     } else if (register_ == 0x01) {
-      const uint32_t code = traceCapCode();
-      value = (uint16_t)code;
+      value = (uint16_t)fdcConversion();
     }
     pushWord(value);
   }

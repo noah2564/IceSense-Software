@@ -125,6 +125,32 @@ int main() {
     FDC2214 invalidDividerFdc(invalidDividerBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
     if (invalidDividerFdc.begin(configured, 20, 2, 2, fe) || fe != FDC2214::Error::InvalidConfig) return 31;
   }
+
+  // readCode(): STATUS.DRDY is only set with ERROR_CONFIG.DRDY_2INT (datasheet Table 7-37), so a sample must be
+  // taken on CH0_UNREADCONV alone. ERROR_CONFIG 0x0000 is the configuration that timed out on the board.
+  configured.clockDividers = 0x1001;
+  configured.errorConfig = 0x0000;
+  uint32_t capCode = 0;
+  TwoWire noDrdyBus(true);
+  FDC2214 noDrdyFdc(noDrdyBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
+  if (!noDrdyFdc.begin(configured, 20, 2, 2, fe) || !noDrdyFdc.readCode(20, capCode, fe) ||
+      fe != FDC2214::Error::None || capCode != 20000000u || noDrdyFdc.lastStatus() != 0x0008) return 32;
+
+  configured.errorConfig = FDC2214_ERROR_CONFIG;
+  TwoWire fdcBus(true);
+  FDC2214 fdc(fdcBus, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
+  if (!fdc.begin(configured, 20, 2, 2, fe) || !fdc.readCode(20, capCode, fe) || capCode != 20000000u ||
+      fdc.lastAmplitudeWarning()) return 33;
+  fdcBus.fdcAmplitudeWarning = true;   // low SNR only: sample kept, flagged
+  if (!fdc.readCode(20, capCode, fe) || capCode != 20000000u || !fdc.lastAmplitudeWarning()) return 34;
+  fdcBus.fdcAmplitudeWarning = false;
+  fdcBus.fdcWatchdog = true;
+  if (fdc.readCode(20, capCode, fe) || fe != FDC2214::Error::DeviceStatus || !(fdc.lastStatus() & 0x0800)) return 35;
+  fdcBus.fdcWatchdog = false;
+  fdcBus.fdcCode = 0;
+  if (fdc.readCode(20, capCode, fe) || fe != FDC2214::Error::OutOfRange) return 36;
+  fdcBus.fdcCode = 0x0FFFFFFF;
+  if (fdc.readCode(20, capCode, fe) || fe != FDC2214::Error::OutOfRange) return 37;
   return 0;
 }
 ''', encoding="utf-8")
