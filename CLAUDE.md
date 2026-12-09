@@ -11,6 +11,9 @@
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
 - FDC2214 is at 0x2B only (`FDC2214_I2C_ADDRESS`, ADDR high; no 0x2A fallback). Boot prints "FDC2214 ID check 0x2B" (MANUFACTURER_ID 0x7E = 0x5449, DEVICE_ID 0x7F = 0x3055, or the Wire
   status of an address-only probe: this core reports NACK/timeout only there, not on repeated-start reads).
+- Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
+  failure, on a reason change, then at most every 10 s). The host stub always answers STATUS 0x0048, so it never fires there.
+- I2C_CLOCK_HZ is 400 kHz (user's edit in f8fe03e) although the comment above it still says 100 kHz without pull-ups.
 - FDC2214: fREF = 40 MHz in single-channel mode is out of spec (max 35 MHz, datasheet Table 7-1). There is a TODO in
   `config.h` (candidate 0x2002 / RCOUNT 0x30D4) once the tank frequency is measured. Register values are left unchanged
   on purpose.

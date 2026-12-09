@@ -213,7 +213,7 @@ static SemaphoreHandle_t rollMux;
 static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
-struct Hist { uint32_t ms; uint8_t state, defrost; float thick, cap, resl, temp, counts, chipTemp; };
+struct Hist { uint32_t ms; uint8_t state, defrost; float thick, cap, resl, temp, counts, chipTemp, capTemp; };
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
 
@@ -243,6 +243,9 @@ static String cmdInbox;
 static uint32_t rebootAt = 0, nextStatusMs = 0;
 // ESP32-S3 on-die temperature sensor: the chip itself (runs above ambient), not the coil or the room.
 static float chipTempC = NAN;
+// Sensor-board LM75A (Wire1, "capacitive temperature" on the page): latest raw reading, NAN when it failed.
+// Written by the sensor task, read by the main loop (a float store is atomic on the ESP32).
+static volatile float capTempC = NAN;
 static uint32_t nextChipTempMs = 0;
 static void readChipTemp(uint32_t now) {
   if ((int32_t)(now - nextChipTempMs) < 0) return;
@@ -542,12 +545,36 @@ static void resetWindow() {
   windowStartStamp = stampMs();
 }
 
+// Why FDC2214 reads fail: first failure, a change of reason, then at most every 10 s (bring-up aid).
+static void reportFdcFailure(FDC2214::Error e) {
+  static uint32_t lastMs = 0, count = 0;
+  static int lastKind = -1;
+  count++;
+  if ((int)e == lastKind && millis() - lastMs < 10000) return;
+  const uint16_t st = fdc2214.lastStatus(), msb = fdc2214.lastDataMsb();
+  const char* why;
+  switch (e) {
+    case FDC2214::Error::I2c: why = "I2C read failed"; break;
+    case FDC2214::Error::Timeout: why = "no conversion ready in time (DRDY/UNREADCONV0 not set: asleep or no clock?)"; break;
+    case FDC2214::Error::DeviceStatus:
+      why = (st & (1u << 11)) ? "STATUS ERR_WD: sensor not oscillating (coil/electrode, IDRIVE, FIN_SEL)"
+                              : "DATA_CH0 error bits set";
+      break;
+    default: why = "other"; break;
+  }
+  Console.printf("FDC2214 read failed (%u x since last report): %s. STATUS 0x%04X [ERR_CHAN %u%s%s%s%s%s], DATA_MSB 0x%04X\n",
+                 (unsigned)count, why, st, (unsigned)(st >> 14), (st & (1u << 11)) ? " WD" : "",
+                 (st & (1u << 10)) ? " AMP_HIGH" : "", (st & (1u << 9)) ? " AMP_LOW" : "",
+                 (st & (1u << 6)) ? " DRDY" : "", (st & (1u << 3)) ? " UNREAD0" : "", msb);
+  lastKind = (int)e; lastMs = millis(); count = 0;
+}
+
 // One sample; closes the window when its time is up. Called by the sensor task (or by the host test).
 static void sensorTick() {
   uint32_t capCode = 0;
   FDC2214::Error fdcError;
   const bool capOk = fdc2214.readCode(FDC2214_CONVERSION_TIMEOUT_MS, capCode, fdcError);
-  if (capOk) stCap.add(capCode); else windowFdcFault = true;
+  if (capOk) stCap.add(capCode); else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
   float frontVolts = NAN, backVolts = NAN;
   if (readResistiveVoltage(MCP3426_CHANNEL_FRONT, frontVolts)) stResVFront.add(frontVolts);
@@ -564,6 +591,7 @@ static void sensorTick() {
     LM75B::Error mainError, sensorError;
     const bool mainOk = lm75.readTemperatureC(mainC, mainError);
     const bool sensorOk = lm75Sensor.readTemperatureC(sensorC, sensorError);
+    capTempC = sensorOk ? sensorC : NAN;
     const bool detectorOk = (TEMP_SOURCE_DETECTOR == 0) ? mainOk : sensorOk;
     const float detectorC = (TEMP_SOURCE_DETECTOR == 0) ? mainC : sensorC;
     if (detectorOk) stTemp.add(detectorC); else tempFailures++;
@@ -626,16 +654,18 @@ static void logWindow(bool changed) {
   else if (changed) trigger = "change";
   else if (dataLog.periodicDue(now)) trigger = "periodic";
   else return;
-  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", chip[16] = "", line[220];
+  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", chip[16] = "", capt[16] = "", line[240];
   utcIso(ts, sizeof ts);
   if (!isnan(last.cap)) snprintf(cap, sizeof cap, "%.3f", last.cap);
   if (!isnan(last.counts)) snprintf(counts, sizeof counts, "%.1f", last.counts);
   if (!isnan(last.resl)) snprintf(resl, sizeof resl, "%.4f", last.resl);
   if (!isnan(last.temp)) snprintf(temp, sizeof temp, "%.2f", last.temp);
   if (!isnan(chipTempC)) snprintf(chip, sizeof chip, "%.1f", chipTempC);
-  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
+  const float capT = capTempC;
+  if (!isnan(capT)) snprintf(capt, sizeof capt, "%.2f", capT);
+  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
            ts, trigger, (int)last.state, icedetect::stateName(last.state), last.thick, last.defrost ? 1 : 0,
-           heater.isOn() ? 1 : 0, cap, counts, resl, temp, chip);
+           heater.isOn() ? 1 : 0, cap, counts, resl, temp, chip, capt);
   dataLog.append(line);
   if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(now);
   logBootPending = false;
@@ -814,6 +844,8 @@ static void sendStatus() {
   sys["free_heap_bytes"] = ESP.getFreeHeap(); sys["min_free_heap_bytes"] = ESP.getMinFreeHeap();
   sys["cpu_freq_mhz"] = ESP.getCpuFreqMHz(); sys["reset_reason"] = resetReasonStr();
   if (!isnan(chipTempC)) sys["internal_temp_c"] = rnd(chipTempC, 1);
+  const float capT = capTempC;
+  if (!isnan(capT)) sys["cap_temp_c"] = rnd(capT, 2);
   JsonObject b = st["buffering"].to<JsonObject>();
   b["storage"] = "ram"; b["queued_messages"] = (uint32_t)outq.size(); b["capacity_messages"] = OUTQ_MAX;
   b["dropped_messages"] = dropped + winDropped; b["overflow_policy"] = "drop_oldest";
@@ -890,7 +922,7 @@ static void processWindow(RawWindow& w) {
   Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
 
   Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (float)out.thickness_mm,
-         (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean, chipTempC};
+         (float)in.cap_delta_pct, (float)in.res_log10, (float)in.temp_c, w.cap.mean, chipTempC, capTempC};
   histPush(h);
 
   bool tempFault = w.temp.n == 0;
@@ -998,6 +1030,8 @@ static void stateJson(String& out) {
   d["heater"]["on"] = heater.isOn();
   if (gHeaterTempMs != 0) d["heater"]["temp_c"] = rnd(gHeaterTempC, 2);
   if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
+  const float capT = capTempC;
+  if (!isnan(capT)) d["cap_temp_c"] = rnd(capT, 2);
 
   JsonObject pr = d["params"].to<JsonObject>();
   for (int i = 0; i < NPARAMS; i++) pr[PARAMS[i].name] = paramGet(det.params(), PARAMS[i]);
@@ -1164,17 +1198,17 @@ static bool bodyJson(JsonDocument& d) {
 static void historyCsv() {
   web.setContentLength(CONTENT_LENGTH_UNKNOWN);
   web.send(200, "text/csv", "");
-  web.sendContent("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts,chip_temp_c\n");
+  web.sendContent("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts,chip_temp_c,cap_temp_c\n");
   String chunk;
   char line[160];
   for (int i = 0; i < histN; i++) {
     const Hist& h = hist[(histHead + i) % HISTORY_LEN];
     auto f = [](char* b, size_t n, float v, const char* fmt) { if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v); };
-    char c1[16], c2[16], c3[16], c4[16];
+    char c1[16], c2[16], c3[16], c4[16], c5[16];
     f(c1, sizeof c1, h.cap, "%.3f"); f(c2, sizeof c2, h.resl, "%.4f"); f(c3, sizeof c3, h.temp, "%.3f");
-    f(c4, sizeof c4, h.chipTemp, "%.1f");
-    snprintf(line, sizeof line, "%.1f,%u,%s,%.3f,%u,%s,%s,%s,%.1f,%s\n", h.ms / 1000.0, h.state,
-             icedetect::stateName((State)h.state), h.thick, h.defrost, c1, c2, c3, h.counts, c4);
+    f(c4, sizeof c4, h.chipTemp, "%.1f"); f(c5, sizeof c5, h.capTemp, "%.2f");
+    snprintf(line, sizeof line, "%.1f,%u,%s,%.3f,%u,%s,%s,%s,%.1f,%s,%s\n", h.ms / 1000.0, h.state,
+             icedetect::stateName((State)h.state), h.thick, h.defrost, c1, c2, c3, h.counts, c4, c5);
     chunk += line;
     if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; }
   }

@@ -76,8 +76,10 @@ bool FDC2214::begin(const Config& config, uint16_t i2cTimeoutMs, uint16_t poweru
 bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
   const uint32_t started = millis();
   uint16_t status = 0;
+  lastStatus_ = lastDataMsb_ = 0;
   for (;;) {
     if (!readRegister(REG_STATUS, status, error)) return false;
+    lastStatus_ = status;
     if (status & STATUS_ERR_WD) {
       error = Error::DeviceStatus;
       return false;
@@ -92,6 +94,7 @@ bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
 
   uint16_t msb = 0, lsb = 0;
   if (!readRegister(REG_DATA_CH0_MSB, msb, error) || !readRegister(REG_DATA_CH0_LSB, lsb, error)) return false;
+  lastDataMsb_ = msb;
   if (msb & 0x3000) {
     error = Error::DeviceStatus;
     return false;

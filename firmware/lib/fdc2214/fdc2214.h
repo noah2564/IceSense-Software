@@ -29,6 +29,9 @@ class FDC2214 {
   // without changing the address the driver uses. lastI2cStatus() is the address probe's endTransmission() result (0 ok, 2 NACK, 5 timeout, 4 other).
   bool readIds(uint8_t address, uint16_t& manufacturer, uint16_t& device, Error& error);
   uint8_t lastI2cStatus() const { return lastI2cStatus_; }
+  // Diagnostics of the last readCode(): STATUS (0x18) and DATA_CH0 MSB (0x00) as read; 0 when not reached.
+  uint16_t lastStatus() const { return lastStatus_; }
+  uint16_t lastDataMsb() const { return lastDataMsb_; }
   static bool codeToFrequency(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
                               uint8_t inputDivider, float& frequencyHz, Error& error);
   static bool codeToCapacitancePf(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
@@ -43,4 +46,6 @@ class FDC2214 {
   uint8_t address_;
   uint8_t shutdownPin_;
   uint8_t lastI2cStatus_ = 0;
+  uint16_t lastStatus_ = 0;
+  uint16_t lastDataMsb_ = 0;
 };
