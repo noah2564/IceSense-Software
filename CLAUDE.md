@@ -11,10 +11,12 @@
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
 - I2C pull-ups are fitted on both buses (user, 2026-12-09); I2C_CLOCK_HZ is 400 kHz.
+- Both temperature chips (main PCB U5 and sensor board) are LM75A (user, 2026-12-09; the schematic says LM75B).
+  Only labels say LM75A: the driver class/lib `LM75B` and `LM75B_I2C_ADDRESS` kept their names.
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
   The sensing plate was not connected at the first good FDC read (2026-12-09: 10.26 MHz, 13 pF tank < the 39 pF
   FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
-- I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75B 0x48 on Wire, MCP3426 0x68 on Wire, FDC2214 0x2B and
+- I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75A 0x48 on Wire, MCP3426 0x68 on Wire, FDC2214 0x2B and
   LM75A 0x48 on Wire1. No boot scan, address search or ID probe (removed in refactor/fixed-i2c-addresses); the
   drivers' own begin() still report a missing/wrong device.
 - FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
@@ -23,7 +25,7 @@
   "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
 - Boot scan names each address from `I2C_NAMES_WIRE` / `I2C_NAMES_WIRE1` in main.cpp ("I2C Wire found 0x48 (temperature
-  sensor on main PCB, LM75B)"); add new devices there. Init lines also name the sensor, ok or first-read error.
+  sensor on main PCB, LM75A)"); add new devices there. Init lines also name the sensor, ok or first-read error.
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel

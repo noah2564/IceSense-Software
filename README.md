@@ -60,14 +60,14 @@ Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
 are listed there; rarely changed internals are in `config_advanced.h`). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
 GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
-Bus A (`Wire`) connects the main-board LM75B at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
+Bus A (`Wire`) connects the main-board LM75A at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
 scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
 `0x48`. Both buses run at 400 kHz with external I2C pull-ups. FDC2214 SD is active HIGH, so GPIO4 is driven
 LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a sample is ready when CH0_UNREADCONV is set) and INTB is disabled.
 
 | Signal | GPIO | Connector / use |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | U5 LM75B, J2 pins 6 / 4 (MCP3426 board) |
+| Wire SDA / SCL | 2 / 1 | U5 LM75A, J2 pins 6 / 4 (MCP3426 board) |
 | Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
 | Heater | 36 | Active-HIGH BS107 gate; switches R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |

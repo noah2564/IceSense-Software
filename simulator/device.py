@@ -250,7 +250,7 @@ class VirtualDevice:
             res = {"adc_code": None, "volts": None, "ohm": ohm}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
-                        entry("temp_main", "Main PCB temperature", "LM75B, Wire 0x48", {"temp_c": temp}),
+                        entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
                         entry("temp_cap", "Capacitive temperature", "LM75A, Wire1 0x48", {"temp_c": temp}),
                         {**entry("temp_chip", "Chip temperature", "ESP32-S3 internal sensor",
                                  {"temp_c": SIM_CHIP_TEMP_C}, ok=True), "age_ms": 0},

@@ -2,7 +2,7 @@
 
 ```
  ESP32-S3-DevKitC-1-N8R8 (works alone)             laptop, research phase only
- sensor task (core 1): Wire LM75B + MCP3426,       lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
+ sensor task (core 1): Wire LM75A + MCP3426,       lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
    Wire1 FDC2214 -> window (2 s) -> queue           lab/replay.py   re-run algorithm/icedetect.py on recorded data,
  main loop: icedetect -> state, thickness,                          fit mm_per_pct from reference measurements
    defrost request -> relay (default off)                  |
@@ -29,10 +29,10 @@ polls STATUS and disables INTB because its polarity is not confirmed.
 
 | Bus / signal | GPIO | Device or purpose |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | LM75B `0x48` (U5); via J2 pins 6/4: MCP3426 expected `0x68` (CH1 front, CH2 back) |
+| Wire SDA / SCL | 2 / 1 | LM75A `0x48` (U5); via J2 pins 6/4: MCP3426 expected `0x68` (CH1 front, CH2 back) |
 | Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
-| Heater | 36 | Active-HIGH BS107 gate, R5 120 ohm from +5 V; thermostat on the main-board LM75B |
+| Heater | 36 | Active-HIGH BS107 gate, R5 120 ohm from +5 V; thermostat on the main-board LM75A |
 | J3 ADC pins 2 / 4 | 19 / 20 | Defined but intentionally unused: USB D-/D+ and ADC2 |
 | Spare J6 pin 1 | 3 | Defined but unused; J6 pin 3 is the Vin supply input |
 

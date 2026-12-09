@@ -26,8 +26,8 @@
 //   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
 //   J7 test pad on the heater MOSFET drain.
 // =====================================================================================================
-#define PIN_I2C_A_SDA       2   // Wire:  U5 LM75B + J2 pin 6 (MCP3426 board)
-#define PIN_I2C_A_SCL       1   // Wire:  U5 LM75B + J2 pin 4
+#define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6 (MCP3426 board)
+#define PIN_I2C_A_SCL       1   // Wire:  U5 LM75A + J2 pin 4
 #define PIN_I2C_B_SDA       6   // Wire1: J1 pin 3 -> sensor board (FDC2214, LM75A)
 #define PIN_I2C_B_SCL       5   // Wire1: J1 pin 1
 #define PIN_FDC2214_SD      4   // J1 pin 8. FDC2214 SD is active HIGH shutdown; held LOW to run
@@ -61,7 +61,7 @@
 #define I2C_CLOCK_HZ              400000UL
 #define I2C_TIMEOUT_MS            20
 
-#define LM75B_I2C_ADDRESS         0x48  // Wire:  U5 LM75B on the main PCB (A2..A0 = GND)
+#define LM75B_I2C_ADDRESS         0x48  // Wire:  U5 LM75A on the main PCB (A2..A0 = GND)
 #define MCP3426_I2C_ADDRESS       0x68  // Wire:  resistance ADC on the J2 board
 #define FDC2214_I2C_ADDRESS       0x2B  // Wire1: capacitance sensor (ADDR pin high)
 #define LM75_SENSOR_ADDRESS       0x48  // Wire1: LM75A on the sensor board
@@ -69,7 +69,7 @@
 // =====================================================================================================
 // Temperature and heater
 // =====================================================================================================
-#define TEMP_SOURCE_DETECTOR      0     // 0 = main board LM75B (Wire), 1 = sensor board LM75A (Wire1)
+#define TEMP_SOURCE_DETECTOR      0     // 0 = main board LM75A (Wire), 1 = sensor board LM75A (Wire1)
 #define TEMP_SOURCE_HEATER        0
 #define TEMP_READ_INTERVAL_MS     300   // LM75A converts in up to 300 ms
 

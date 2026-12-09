@@ -1,6 +1,6 @@
 // ICE-SENSE node, edge-first.
 //
-//   sensor task (core 1): read LM75B / MCP3426 on Wire and FDC2214 on Wire1 -> aggregate one window
+//   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 on Wire1 -> aggregate one window
 //   main loop           : web server, optional MQTT, detection (icedetect), relay, history
 //
 // The device detects ice by itself and works without any server. The technician reaches it at
@@ -213,7 +213,7 @@ static float rollCap[ROLL_LEN], rollResVFront[ROLL_LEN], rollResVBack[ROLL_LEN];
 static int rollN = 0, rollPos = 0;
 static SemaphoreHandle_t rollMux;
 // Latest single sample of every sensor, not averaged, for the page's "Raw readings" tab (GET /api/raw).
-// Written by the sensor task under rollMux. Index 0 = front / main-PCB LM75B, 1 = back / sensor-board LM75A.
+// Written by the sensor task under rollMux. Index 0 = front / main-PCB LM75A, 1 = back / sensor-board LM75A.
 struct RawNow {
   uint32_t samples;                                   // sensorTick() calls since boot
   // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
@@ -474,9 +474,9 @@ static void initSensors() {
 
   LM75B::Error temperatureError;
   if (lm75.begin(I2C_TIMEOUT_MS, temperatureError))
-    Console.printf("Main PCB temperature sensor (LM75B, Wire 0x%02X) ok\n", LM75B_I2C_ADDRESS);
+    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) ok\n", LM75B_I2C_ADDRESS);
   else
-    Console.printf("Main PCB temperature sensor (LM75B, Wire 0x%02X) first read failed: %s\n", LM75B_I2C_ADDRESS,
+    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) first read failed: %s\n", LM75B_I2C_ADDRESS,
                    lm75ErrorName((uint8_t)temperatureError));
 
   LM75B::Error sensorTempError;
@@ -1255,7 +1255,7 @@ static void rawJson(String& out) {
   JsonArray a = d["sensors"].to<JsonArray>();
   char part[48];
 
-  snprintf(part, sizeof part, "LM75B, Wire 0x%02X", LM75B_I2C_ADDRESS);
+  snprintf(part, sizeof part, "LM75A, Wire 0x%02X", LM75B_I2C_ADDRESS);
   JsonObject v = rawEntry(a, "temp_main", "Main PCB temperature", part, r.tOk[0], lm75ErrorName(r.tErr[0]), r.tMs[0], now);
   if (r.tMs[0]) v["temp_c"] = rnd(r.tC[0], 3); else v["temp_c"] = nullptr;
   snprintf(part, sizeof part, "LM75A, Wire1 0x%02X", LM75_SENSOR_ADDRESS);
