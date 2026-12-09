@@ -3,7 +3,7 @@
 // baseline, relay enable) lives in the persisted settings in main.cpp and is changed from the web
 // page or by MQTT commands.
 
-#define FW_VERSION      "0.4.0"
+#define FW_VERSION      "0.5.0"
 #define SCHEMA_VERSION  "1.0.0"
 #define MQTT_TOPIC_PREFIX "ice/v1"
 
