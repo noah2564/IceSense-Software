@@ -3,14 +3,12 @@
 #include <Wire.h>
 #include <cstdint>
 
+// LM75A temperature sensor: 9-bit reading, 0.5 degC steps. The bus timeout is set by the caller (Wire.setTimeOut).
 class LM75A {
  public:
-  enum class Error : uint8_t { None, I2c, Timeout, InvalidData };
-
   LM75A(TwoWire& wire, uint8_t address) : wire_(wire), address_(address) {}
-  bool begin(uint16_t timeoutMs, Error& error);
-  bool readTemperatureC(float& temperatureC, Error& error);
-  static bool codeToC(uint16_t rawRegister, float& temperatureC, Error& error);
+  bool readTemperatureC(float& temperatureC);   // false = I2C error (no answer)
+  static float codeToC(uint16_t rawRegister);
 
  private:
   TwoWire& wire_;

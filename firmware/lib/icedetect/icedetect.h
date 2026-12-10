@@ -47,7 +47,6 @@ class Detector {
   const Params& params() const { return p_; }
   void reset();
   Output step(const Input& in);
-  State state() const { return state_; }
 
  private:
   State classify(bool haveCap, double cap, bool haveR, double r) const;

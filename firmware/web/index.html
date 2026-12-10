@@ -9,15 +9,14 @@
 @media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--ok:#4cc38a;--warn:#f0a04b;--bad:#ff6b6b;--ice:#5aa2ff;--acc:#5aa2ff}}
 [hidden]{display:none!important}a{color:inherit;text-decoration:none}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
 main{max-width:900px;margin:0 auto;padding:16px}
-h1{font-size:18px;margin:0}h2{font-size:15px;margin:0}
+h1{font-size:18px;margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}h2{font-size:15px;margin:0}
 header{margin-bottom:8px}.hline{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
-h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #sys{font-size:12px}
 .hr{display:flex;align-items:center;gap:10px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--mut);opacity:.5}
 .dot.ok{background:var(--ok)}.dot.bad{background:var(--bad);opacity:.8}
 .dot.beat{animation:beat 1s ease-out}@keyframes beat{from{opacity:1}to{opacity:.5}}
-@media (prefers-reduced-motion:reduce){.dot.beat{animation:none}}.hr form{margin:0}.hr button{padding:4px 10px;font-size:13px}
+@media (prefers-reduced-motion:reduce){.dot.beat{animation:none}}.hr button{padding:4px 10px;font-size:13px}
 .mut{color:var(--mut);font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
@@ -131,7 +130,7 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
 
 <section class="card">
   <h2>Output test</h2>
-  <div class="mut" style="margin-top:4px">Switch the outputs by hand to check the wiring. Not saved: each output goes back to automatic after 10 minutes or at a restart.</div>
+  <div class="mut" style="margin-top:4px">Switch the outputs by hand to check the wiring. Not saved: each output goes back to automatic by itself (time left shown next to it) or at a restart.</div>
   <div class="out"><b>Board heater</b><span class="seg" data-out="heater"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oHeater">&ndash;</span></div>
   <div class="out"><b>Relay</b><span class="seg" data-out="relay"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oRelay">&ndash;</span></div>
   <div class="msg" id="oMsg"></div>
@@ -212,20 +211,22 @@ let cur=null, paramsBuilt=false, logBuilt=false, netBuilt=false, tab="overview";
 
 function loggedOut(r){if(r.status===401)location.replace("/login");}  // session expired or device rebooted
 function say(id,t,bad){const m=$(id);m.textContent=t;m.className="msg"+(bad?" err":"");}
-async function api(path,body){
+async function api(path,body,timeoutMs){
   const o=body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
+  if(timeoutMs){const ac=new AbortController();setTimeout(()=>ac.abort(),timeoutMs);o.signal=ac.signal;}
   const r=await fetch(path,o);
   loggedOut(r);
   if(!r.ok) throw new Error((await r.text())||r.status);
   return r.json();
 }
 function hms(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h} h ${m} min`:m?`${m} min ${s%60} s`:`${s} s`;}
+const clockText=(c,u="")=>c.utc?c.utc.replace("T"," ").replace("Z","")+u+" ("+c.source+")":null;   // "2026-12-10 08:15:02 UTC (ntp)"
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 
 function render(s){
   cur=s;
   $("dev").textContent=s.device_id+(s.simulated?" (simulator)":"");
-  const clk=!s.clock?null:s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" UTC ("+s.clock.source+")":"clock not set";
+  const clk=clockText(s.clock," UTC")||"clock not set";
   $("sys").textContent=["up "+hms(s.uptime_s),clk,s.internal_temp_c!=null?"SoC "+fmt(s.internal_temp_c,1)+" °C":null].filter(x=>x).join(" · ");
   syncClock(s);
   // overview
@@ -233,23 +234,23 @@ function render(s){
   $("thick").textContent=s.state===0?"–":fmt(s.thickness_mm,1);
   const d=$("defrost");d.textContent="Defrost request: "+(s.state===0?"no judgement (state unknown)":s.defrost_request?"YES":"no");
   d.className="defrost"+(s.defrost_request?" on":"");
-  const r=s.relay,fitted=r.fitted!==false;
-  $("relayLine").textContent="Relay output: "+(!fitted?"not fitted on this board":r.manual?(r.on?"ON":"off")+" (manual test)":!r.enabled?"disabled":r.on?"ON":"open");
+  const r=s.relay;
+  $("relayLine").textContent="Relay output: "+(!r.fitted?"not fitted on this board":r.manual?(r.on?"ON":"off")+" (manual test)":!r.enabled?"disabled":r.on?"ON":"open");
   $("cap").textContent=fmt(s.raw.cap_delta_pct,1);
   $("res").textContent=fmt(s.raw.res_log10,2);
   $("temp").textContent=fmt(s.raw.temp_c,1);
   $("capT").textContent=fmt(s.cap_temp_c,1);
   const h=s.heater;
-  $("heat").textContent=!h?"–":(h.on?"on":"off")+(h.manual?" (manual test)":h.enabled===false?" (disabled)":"");
+  $("heat").textContent=(h.on?"on":"off")+(h.manual?" (manual test)":!h.enabled?" (disabled)":"");
   $("baseBanner").hidden=s.baseline.captured;
   $("base").textContent=s.baseline.captured?"captured ("+Math.round(s.baseline.cap_counts)+" counts)":"NOT captured";
   $("base").className=s.baseline.captured?"":"warn";
-  $("relaySet").hidden=!fitted;
+  $("relaySet").hidden=!r.fitted;
   $("relayState").textContent=r.enabled?"enabled":"disabled";
   $("bRelay").textContent=r.enabled?"Disable relay":"Enable relay";
   renderOut(s);
-  if(s.log)renderLog(s.log);
-  if(s.net&&s.net.ap_ssid!==undefined)renderNet(s.net);
+  renderLog(s.log);
+  renderNet(s.net);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
   renderDev(s);
 }
@@ -257,11 +258,9 @@ function render(s){
 // Retried every 3 s with a 3 s timeout: right after page load the ESP32 (one request at a time) can drop or stall it.
 let timeTry=0;
 function syncClock(s){
-  if(!s.clock||s.clock.source!=="none"||Date.now()-timeTry<3000)return;
+  if(s.clock.source!=="none"||Date.now()-timeTry<3000)return;
   timeTry=Date.now();
-  const ac=new AbortController();setTimeout(()=>ac.abort(),3000);
-  fetch("/api/time",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({epoch_ms:Date.now()}),signal:ac.signal})
-    .then(r=>r.ok?r.json():null).then(x=>{if(x)render(x);}).catch(()=>{});
+  api("/api/time",{epoch_ms:Date.now()},3000).then(render).catch(()=>{});
 }
 function days(h){const d=h/24;return h>=24?`${Math.round(h)} h (${d>=10?Math.round(d):d.toFixed(1).replace(/\.0$/,"")} days)`:`${Math.round(h)} h`;}
 
@@ -279,28 +278,28 @@ $("bRelay").onclick=async()=>{
   catch(e){say("cMsg","Relay: "+e.message,true);}
 };
 
-// ---- output test: POST /api/manual {output, mode}; RAM only on the device, back to auto after 10 min
+// ---- output test: POST /api/manual {output, mode}; RAM only on the device, back to auto after MANUAL_OUTPUT_MS (config.h)
 const mins=s=>s>=60?Math.ceil(s/60)+" min":s+" s";
 function renderOut(s){
-  const h=s.heater||{},r=s.relay,fitted=r.fitted!==false;
+  const h=s.heater,r=s.relay;
   const seg=(out,mode,off)=>document.querySelectorAll(`.seg[data-out=${out}] button`).forEach(x=>{x.className=x.dataset.mode===mode?"on":"";x.disabled=off;});
   seg("heater",h.manual||"auto",false);
   let t=h.on?"ON":"off";
   if(h.manual){t+=` · manual, automatic again in ${mins(h.manual_left_s)}`;
     if(h.manual==="on"&&!h.on)t+=` · held off: no temperature reading, or at the ${h.hard_max_c} °C limit`;}
-  else if(h.enabled===false)t+=" · thermostat disabled (HEATER_ENABLED in config.h)";
-  else if(h.on_below_c!=null)t+=` · thermostat: on below ${h.on_below_c} °C, off above ${h.off_above_c} °C`;
+  else if(!h.enabled)t+=" · thermostat disabled (HEATER_ENABLED in config.h)";
+  else t+=` · thermostat: on below ${h.on_below_c} °C, off above ${h.off_above_c} °C`;
   if(h.temp_c!=null)t+=` · now ${fmt(h.temp_c,1)} °C`;
   $("oHeater").textContent=t;
-  seg("relay",r.manual||"auto",!fitted);
-  $("oRelay").textContent=!fitted?"No relay output on this board (PIN_RELAY in config.h).":
+  seg("relay",r.manual||"auto",!r.fitted);
+  $("oRelay").textContent=!r.fitted?"No relay output on this board (PIN_RELAY in config.h).":
     (r.on?"ON":"open")+(r.manual?` · manual, automatic again in ${mins(r.manual_left_s)}`:r.enabled?" · automatic: closes while a defrost is requested":" · automatic switching disabled (Overview, Commissioning)");
 }
 document.querySelectorAll(".seg button").forEach(x=>x.onclick=async()=>{
   const out=x.parentNode.dataset.out,mode=x.dataset.mode;
   if(out==="relay"&&mode==="on"&&!confirm("Close the relay now? A connected defrost controller will start a defrost."))return;
-  try{render(await api("/api/manual",{output:out,mode}));
-    say("oMsg",mode==="auto"?(out==="relay"?"Relay":"Heater")+" back to automatic.":(out==="relay"?"Relay":"Heater")+" forced "+mode+" for 10 minutes.");}
+  try{const s=await api("/api/manual",{output:out,mode}),n=out==="relay"?"Relay":"Heater";render(s);
+    say("oMsg",mode==="auto"?n+" back to automatic.":n+" forced "+mode+" for "+Math.round(s[out].manual_left_s/60)+" min.");}
   catch(e){say("oMsg","Rejected: "+e.message,true);}
 });
 
@@ -396,8 +395,8 @@ $("bDef").onclick=async()=>{
 
 // ---- device
 function renderDev(s){
-  const rows=[["Device ID",s.device_id],["Firmware",s.fw],["Algorithm",s.algorithm?s.algorithm.name+" "+s.algorithm.version:"–"],
-    ["Boot count",s.boot_count],["Uptime",hms(s.uptime_s)],["Clock (UTC)",s.clock&&s.clock.utc?s.clock.utc.replace("T"," ").replace("Z","")+" ("+s.clock.source+")":"not set"],
+  const rows=[["Device ID",s.device_id],["Firmware",s.fw],["Algorithm",s.algorithm.name+" "+s.algorithm.version],
+    ["Boot count",s.boot_count],["Uptime",hms(s.uptime_s)],["Clock (UTC)",clockText(s.clock)||"not set"],
     ["SoC temperature",s.internal_temp_c!=null?fmt(s.internal_temp_c,1)+" °C":"–"]];
   $("devInfo").replaceChildren(...rows.flatMap(([k,v])=>[el("span",null,k),el("b",null,v==null?"–":String(v))]));
 }
@@ -409,15 +408,17 @@ $("bRestart").onclick=async()=>{
 
 // ---- serial console: fetch new output from the device's console buffer (/api/console),
 // every second while Diagnostics is open, every 5 s otherwise (so the history stays complete)
-let conNext=null,conBusy=false,conN=0,conTick=0;
+let conNext=null,conBusy=false,conN=0,conTick=0,conFollow=true;   // follow: user is at the bottom
+const conEnd=()=>{const p=$("conOut");p.scrollTop=p.scrollHeight;};
+$("conOut").onscroll=()=>{const p=$("conOut");if(p.clientHeight)conFollow=p.scrollTop+p.clientHeight>=p.scrollHeight-24;};
 const CON_KEEP=300000;   // characters kept in the page
 function conAdd(t){
   if(!t)return;
-  const p=$("conOut"),end=p.scrollTop+p.clientHeight>=p.scrollHeight-24;
+  const p=$("conOut");
   let v=p.textContent+t.replace(/\r/g,"");
   if(v.length>CON_KEEP)v=v.slice(v.length-CON_KEEP*0.8);
   p.textContent=v;
-  if(end)p.scrollTop=p.scrollHeight;
+  if(conFollow)conEnd();
 }
 function renderCon(r){
   $("conSave").checked=r.save;
@@ -475,7 +476,7 @@ setInterval(()=>{if(lastOk&&Date.now()-lastOk>5000)connShow(false);},1000);   //
 // ---- charts: plain canvas, no libraries ----
 function parseCsv(t){
   const L=t.trim().split("\n");const h=L[0].split(",");
-  return L.slice(1).map(l=>{const c=l.split(",");const o={};h.forEach((k,i)=>o[k]=c[i]===""||c[i]==="nan"?null:isNaN(c[i])?c[i]:+c[i]);return o;});
+  return L.slice(1).map(l=>{const c=l.split(",");const o={};h.forEach((k,i)=>o[k]=c[i]===""?null:isNaN(c[i])?c[i]:+c[i]);return o;});
 }
 // ex: extra lines [{key,label,color}] on the same axis, labelled top right
 // win: x axis span in s, ending at the newest row; ticks show browser clock time (HH:MM)
@@ -520,11 +521,25 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
     ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();});
   g.restore();
 }
-async function drawCharts(){
-  if(tab!=="overview")return;   // canvases have no size while hidden
+// rows cache: full CSV first, then only rows newer than the last one (?since=); refetched after a reboot
+const HIST_MAX=900;   // = the device's history (30 min of 2 s windows)
+let hist=[],histBoot=null,histBusy=false;
+async function fetchHist(){
+  if(histBusy)return;histBusy=true;
   try{
-    const r=await fetch("/api/history.csv");loggedOut(r);if(!r.ok)return;
-    const all=parseCsv(await r.text());if(all.length<2)return;
+    const last=hist.length?hist[hist.length-1].uptime_s:null;
+    if(cur&&(histBoot!==null&&cur.boot_count!==histBoot||last!=null&&cur.uptime_s<last-5))hist=[];
+    if(cur)histBoot=cur.boot_count;
+    const r=await fetch("/api/history.csv"+(hist.length?"?since="+hist[hist.length-1].uptime_s:""));loggedOut(r);
+    if(r.ok){const n=parseCsv(await r.text());hist=hist.concat(n).slice(-HIST_MAX);}
+  }catch(e){}
+  histBusy=false;
+}
+async function drawCharts(get){   // get: fetch new rows first; else redraw from the cache (window select, resize)
+  if(tab!=="overview")return;   // canvases have no size while hidden
+  if(get)await fetchHist();
+  try{
+    const all=hist;if(all.length<2)return;
     $("span").textContent=hms(all[all.length-1].uptime_s-all[0].uptime_s);
     const win=+$("win").value,tEnd=all[all.length-1].uptime_s;
     const rows=all.filter((r,i)=>r.uptime_s>=tEnd-win||(all[i+1]&&all[i+1].uptime_s>=tEnd-win));   // keep one row before the window so lines reach the left edge
@@ -542,7 +557,7 @@ function showTab(t){
   tab=t;
   for(const x of TABS){$("p-"+x).hidden=x!==t;$("t-"+x).className=x===t?"on":"";}
   history.replaceState(null,"",t==="overview"?location.pathname:"#"+t);
-  if(t==="diag"){pollRaw();pollCon();}else if(t==="overview")drawCharts();
+  if(t==="diag"){pollRaw();pollCon();requestAnimationFrame(()=>{if(conFollow)conEnd();});}else if(t==="overview")drawCharts(true);
 }
 for(const x of TABS)$("t-"+x).onclick=()=>showTab(x);
 
@@ -563,10 +578,8 @@ function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(
 // FDC2214 STATUS (datasheet 7.6.15): bit 11 ERR_WD, 10 ERR_AHW, 9 ERR_ALW, bit 3 CH0_UNREADCONV.
 // Green = a channel-0 result was waiting and no error flag; red = watchdog; orange = amplitude; grey = no result.
 function fdcStatus(hex){
-  const v=parseInt(hex,16),e=[];
-  if(v&0x800)e.push("watchdog");if(v&0x400)e.push("amplitude high");if(v&0x200)e.push("amplitude low");
-  if(e.length)return{cls:v&0x800?"err":"warn",text:hex+" "+e.join(", ")};
-  return{cls:v&0x8?"ok":"mut",text:hex};
+  const v=parseInt(hex,16),[cls,t]=v&0x800?["err","watchdog"]:v&0x600?["warn","amplitude"]:v&0x8?["ok","ok"]:["mut",""];
+  return{cls,text:(hex+" "+t).trim()};
 }
 function renderRaw(r){
   $("rawInfo").textContent=`sample #${r.samples} · ${r.sample_rate_hz} per second`;
@@ -575,6 +588,7 @@ function renderRaw(r){
     const c1=el("td");c1.append(el("b",null,x.name),el("div","mut",x.part));
     const kv=el("div","kv");
     for(const [k,v] of Object.entries(x.values)){
+      if(k==="amplitude_warning"){if(v)kv.append(el("span",null,"amplitude"),el("b","warn","warning (1.2-1.8 Vpk)"));continue;}
       if(!RAW_FMT[k])continue;
       if(k==="status"&&v!=null){const s=fdcStatus(v);kv.append(el("span",null,"STATUS"),el("b",s.cls,s.text));continue;}
       kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":RAW_FMT[k][1](v)));
@@ -600,8 +614,8 @@ setInterval(pollRaw,500);
 $("win").value=localStorage.icsWin||"300";$("win").onchange=()=>{localStorage.icsWin=$("win").value;drawCharts();};
 const h0=location.hash.slice(1);
 poll();showTab(h0==="raw"?"diag":TABS.includes(h0)?h0:"overview");pollCon();
-setInterval(poll,1000);setInterval(pollCon,1000);setInterval(drawCharts,5000);
-addEventListener("resize",drawCharts);
+setInterval(poll,1000);setInterval(pollCon,1000);setInterval(()=>drawCharts(true),5000);
+addEventListener("resize",()=>drawCharts());
 </script>
 </body>
 </html>

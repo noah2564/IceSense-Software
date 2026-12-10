@@ -1,6 +1,7 @@
 // ICE-SENSE node, edge-first.
 //
-//   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 on Wire1 -> aggregate one window
+//   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 + LM75A on Wire1 -> aggregate one window;
+//                         board heater thermostat
 //   main loop           : web server, optional MQTT, detection (icedetect), relay, history
 //
 // The device detects ice by itself and works without any server. The technician reaches it at
@@ -30,7 +31,6 @@
 #include <math.h>
 #include <stdarg.h>
 #include <sys/time.h>
-#include <deque>
 
 #include "config.h"
 #include "console_ring.h"
@@ -49,6 +49,7 @@
 
 #if MQTT_ENABLED
   #include <PubSubClient.h>
+  #include <deque>
   #ifdef MQTT_USE_TLS
     #include <WiFiClientSecure.h>
     static WiFiClientSecure netClient;
@@ -84,7 +85,7 @@ static int conVprintf(const char* fmt, va_list a) {
 // Drop-in for Serial in this file: prints to the UART and to the ring.
 struct ConsoleOut {
   void begin(unsigned long baud) { Serial.begin(baud); }
-  void println(const char* s) { Serial.println(s); conWrite(s, strlen(s)); conWrite("\n", 1); }
+  void println(const char* s) { printf("%s\n", s); }   // one ring write, so other tasks cannot split the line
   void printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
     char sb[256]; char* b = sb; va_list a;
     va_start(a, fmt); int n = vsnprintf(sb, sizeof sb, fmt, a); va_end(a);
@@ -94,7 +95,7 @@ struct ConsoleOut {
       if (big) { va_start(a, fmt); vsnprintf(big, (size_t)n + 1, fmt, a); va_end(a); b = big; }
       else n = sizeof sb - 1;
     }
-    Serial.printf("%s", b); conWrite(b, (size_t)n);
+    Serial.write((const uint8_t*)b, (size_t)n); conWrite(b, (size_t)n);
     if (b != sb) free(b);
   }
 };
@@ -107,33 +108,36 @@ static DNSServer dnsServer;
 
 static LM75A lm75(Wire, LM75_MAIN_ADDRESS);
 static LM75A lm75Sensor(Wire1, LM75_SENSOR_ADDRESS);
-static HeaterThermostat heater({HEATER_ENABLED != 0, HEATER_ON_BELOW_C, HEATER_OFF_ABOVE_C, HEATER_HARD_MAX_C,
-                                HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS});
-static volatile float gHeaterTempC = NAN;
-static volatile uint32_t gHeaterTempMs = 0;   // 0 = no reading yet
-static bool heaterOn = false;                  // the heater pin as driven (thermostat or manual test)
+static MCP3426 mcp3426(Wire, MCP3426_I2C_ADDRESS, MCP3426_RESOLUTION_BITS, MCP3426_GAIN, MCP3426_REFERENCE_V);
+static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
+static const uint8_t RES_CHANNEL[2] = {MCP3426_CHANNEL_FRONT, MCP3426_CHANNEL_BACK};   // index 0 front, 1 back
 
 // Manual output test from the web page: 0 = automatic, 1 = forced on, -1 = forced off.
 // RAM only, never saved; ends by itself after MANUAL_OUTPUT_MS.
-struct ManualOut { int8_t mode = 0; uint32_t untilMs = 0; };
-static ManualOut relayMan, heaterMan;
+struct ManualOut { int8_t mode; uint32_t untilMs; };   // globals start zeroed
+static ManualOut relayMan, heaterMan;   // heaterMan: under sensorMux (sensor task + web)
 static bool manualEnded(ManualOut& m, uint32_t now) {   // true once, when a forced state runs out
   if (!m.mode || (int32_t)(now - m.untilMs) < 0) return false;
   m.mode = 0;
   return true;
 }
-static uint32_t manualLeftS(const ManualOut& m) { return m.mode ? (uint32_t)(m.untilMs - millis()) / 1000 : 0; }
+static uint32_t manualLeftS(const ManualOut& m, uint32_t now) {
+  const int32_t left = (int32_t)(m.untilMs - now);
+  return m.mode && left > 0 ? (uint32_t)left / 1000 : 0;
+}
 
-static MCP3426 mcp3426(Wire, MCP3426_I2C_ADDRESS);
-static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
+// Board heater. Runs in the sensor task, next to its temperature reading, so a long web request in the main loop
+// cannot hold the output in one state. `heat` and heaterMan are shared with the web handlers under sensorMux.
+static HeaterThermostat heater({HEATER_ENABLED != 0, HEATER_ON_BELOW_C, HEATER_OFF_ABOVE_C, HEATER_HARD_MAX_C,
+                                HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS});
+struct HeaterNow { float tempC = NAN; uint32_t tempMs = 0; bool tempSeen = false, on = false; };
+static HeaterNow heat;   // tempC/tempMs = last good reading of the thermostat sensor; on = the pin as driven
 
 // ============================================================================ settings
 struct Settings {
   uint32_t version = 0;
   uint32_t windowMs = DEFAULT_WINDOW_S * 1000UL;
   float capBase = NAN;      // FDC2214 channel-0 code of the clean sensor; NAN = never captured
-  float resBase = NAN;      // mean front/back MCP3426 differential voltage at baseline (informational)
-  uint64_t baseTs = 0;
   bool relayEnabled = false;   // default OFF: the relay never switches until a technician enables it
   bool logEnabled = LOG_DEFAULT_ENABLED != 0;
   uint32_t logIntervalS = LOG_DEFAULT_INTERVAL_S;
@@ -148,9 +152,11 @@ static fs::LittleFSFS LogFS;
 static bool dropOversizedFs(const char* label) {
   const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
   if (!p) return false;
-  static uint8_t blk[2][4096];
-  if (esp_partition_read(p, 0, blk[0], 4096) != ESP_OK || esp_partition_read(p, 4096, blk[1], 4096) != ESP_OK) return false;
-  const uint32_t have = lfsguard::blockCount(blk[0], blk[1], 4096), fit = p->size / 4096;
+  uint8_t* blk = (uint8_t*)malloc(2 * 4096);   // boot only: freed again right away
+  if (!blk) return false;
+  const bool read = esp_partition_read(p, 0, blk, 4096) == ESP_OK && esp_partition_read(p, 4096, blk + 4096, 4096) == ESP_OK;
+  const uint32_t have = read ? lfsguard::blockCount(blk, blk + 4096, 4096) : 0, fit = p->size / 4096;
+  free(blk);
   if (have <= fit) return false;
   Console.printf("WARNING: filesystem \"%s\" is from an older, bigger partition layout (%lu > %lu blocks): "
                 "formatting it, its old content is lost\n", label, (unsigned long)have, (unsigned long)fit);
@@ -207,48 +213,53 @@ struct Stats {              // running mean/std/min/max (Welford), no sample buf
 struct RStats { uint32_t n; float mean, mn, mx, sd; };
 static RStats snap(const Stats& s) { return {s.n, (float)s.mean, (float)s.mn, (float)s.mx, (float)s.stddev()}; }
 
+struct ResWindow {          // one resistive channel over a window (index 0 front, 1 back)
+  RStats v;                 // MCP3426 differential voltage
+  uint32_t failures;        // failed reads in the window (+1 if the model rejected the mean)
+  double ohm, log10;        // NAN until processWindow() converts the mean voltage
+  bool open, shortCircuit;
+};
 struct RawWindow {          // sensor task -> main loop
   uint64_t startStamp, endStamp;
-  uint32_t durationMs, tempFailures, resFrontFailures, resBackFailures;
+  uint32_t durationMs;
   bool fdcFault;
-  bool resFrontOpen, resFrontShort, resBackOpen, resBackShort;
-  double resFrontOhm, resBackOhm, resFrontLog10, resBackLog10;
-  RStats cap, resFrontV, resBackV, temp;
+  RStats cap, temp;
+  ResWindow res[2];
 };
 
-static Stats stCap, stResVFront, stResVBack, stTemp;
-static uint32_t tempFailures = 0, windowStartMs = 0;
-static uint32_t windowResFrontFailures = 0, windowResBackFailures = 0;
+static Stats stCap, stResV[2], stTemp;
+static uint32_t windowStartMs = 0, windowResFailures[2] = {0, 0};
 static bool windowFdcFault = false;
 static uint64_t windowStartStamp = 0;
-static float rollCap[ROLL_LEN], rollResVFront[ROLL_LEN], rollResVBack[ROLL_LEN];
+static float rollCap[ROLL_LEN];   // latest raw capacitance codes, for capturing the baseline
 static int rollN = 0, rollPos = 0;
-static SemaphoreHandle_t rollMux;
+static SemaphoreHandle_t sensorMux;   // rollCap, rawNow, heat, heaterMan: sensor task <-> main loop
 // Latest single sample of every sensor, not averaged, for the page's "Raw readings" tab (GET /api/raw).
-// Written by the sensor task under rollMux. Index 0 = front / main-PCB LM75A, 1 = back / sensor-board LM75A.
+// Written by the sensor task under sensorMux. Index 0 = front / main-PCB LM75A, 1 = back / sensor-board LM75A.
 struct RawNow {
   uint32_t samples;                                   // sensorTick() calls since boot
   // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
-  uint32_t capMs; bool capOk; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
+  uint32_t capMs; bool capOk, capAmp; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
   uint32_t resMs[2]; bool resOk[2], resSat[2]; uint8_t resErr[2]; int32_t resCode[2]; float resV[2];
-  uint32_t tMs[2]; bool tOk[2]; uint8_t tErr[2]; float tC[2];
+  uint32_t tMs[2]; bool tOk[2]; float tC[2];
 };
 static RawNow rawNow{};
 static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
-struct Hist { uint32_t ms; uint8_t state, defrost; float thick, cap, resl, temp, counts, chipTemp, capTemp; };
+// One detection window: a row of the chart history and of the data log (CSV_ROW_HEADER).
+struct Hist { uint32_t ms; uint8_t state, defrost, heater; float thick, cap, counts, resl, temp, chipTemp, capTemp; };
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
 
 struct Last {
   bool valid = false;
   State state = State::Unknown;
-  double thick = 0, cap = NAN, resl = NAN, resFrontLog10 = NAN, resBackLog10 = NAN, temp = NAN, counts = NAN;
+  double thick = 0, cap = NAN, resl = NAN, temp = NAN, counts = NAN;
   bool defrost = false, relayOn = false;
   uint32_t sinceMs = 0;
 } last;
-static bool tempFaultActive = false, resFrontFaultActive = false, resBackFaultActive = false, fdcFaultActive = false;
+static bool tempFaultActive = false, resFaultActive[2] = {false, false}, fdcFaultActive = false;
 
 static char deviceId[24];
 // ---- WiFi: own access point (always on) + optional station on another network (factory WiFi).
@@ -258,13 +269,9 @@ static bool staApplyPending = false;
 static uint32_t staApplyAt = 0, staLastTry = 0;
 static uint8_t staTries = 0;
 static volatile uint8_t staLastReason = 0;   // last disconnect reason from the WiFi driver, 0 = none
-static uint32_t bootCount = 0, seqCounter = 0;
-
-struct OutMsg { String topic; String payload; };
-static std::deque<OutMsg> outq;
-static uint32_t txOk = 0, txFail = 0, dropped = 0, reconnects = 0;
-static String cmdInbox;
-static uint32_t rebootAt = 0, nextStatusMs = 0;
+static uint32_t bootCount = 0;
+static uint32_t rebootAt = 0;   // millis() of a requested restart, 0 = none
+static void scheduleReboot() { rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1; }   // reply gets out first
 // ESP32-S3 on-die temperature sensor: the chip itself (runs above ambient), not the coil or the room.
 static float chipTempC = NAN;
 static uint32_t chipTempMs = 0;   // millis() of the last valid chipTempC, 0 = none yet
@@ -279,7 +286,6 @@ static void readChipTemp(uint32_t now) {
   chipTempC = (isnan(t) || t < -40 || t > 150) ? NAN : t;   // raw reading, no averaging
   if (!isnan(chipTempC)) chipTempMs = now ? now : 1;
 }
-[[maybe_unused]] static bool bootEventSent = false;
 
 // ============================================================================ helpers
 static double rnd(double x, int decimals) { double f = pow(10.0, decimals); return round(x * f) / f; }
@@ -298,16 +304,8 @@ static void utcIso(char* out, size_t n) {   // "" while the clock is not set
 }
 static uint64_t epochMs() { struct timeval tv; gettimeofday(&tv, nullptr); return (uint64_t)tv.tv_sec * 1000ULL + tv.tv_usec / 1000; }
 static uint64_t stampMs() { return timeSynced() ? epochMs() : (uint64_t)millis(); }
-[[maybe_unused]] static String topicFor(const char* suffix) { return String("ice/v1/") + deviceId + "/" + suffix; }
+static bool haveBaseline() { return cfg.capBase > 0; }   // loadSettings() turns anything else into NAN
 
-static const char* chipName() {
-  String m = ESP.getChipModel();
-  if (m.startsWith("ESP32-S3")) return "ESP32-S3";
-  if (m.startsWith("ESP32-S2")) return "ESP32-S2";
-  if (m.startsWith("ESP32-C3")) return "ESP32-C3";
-  if (m.startsWith("ESP32")) return "ESP32";
-  return "other";
-}
 static const char* resetReasonStr() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power_on";
@@ -350,8 +348,6 @@ static void loadSettings() {
   if (cfg.windowMs < MIN_WINDOW_S * 1000UL || cfg.windowMs > MAX_WINDOW_S * 1000UL) cfg.windowMs = DEFAULT_WINDOW_S * 1000UL;
   cfg.capBase = prefFloat("capbase", NAN);
   if (!(cfg.capBase > 0)) cfg.capBase = NAN;
-  cfg.resBase = prefFloat("resbase", NAN);
-  cfg.baseTs = prefs.getULong64("basets", 0);
   cfg.relayEnabled = prefs.getUInt("relayen", 0) == 1;
   cfg.logEnabled = prefs.getUInt("log_en", LOG_DEFAULT_ENABLED) == 1;
   cfg.logIntervalS = prefs.getUInt("log_int", LOG_DEFAULT_INTERVAL_S);
@@ -447,7 +443,9 @@ static void staStart() {
   staTries = 0; staLastReason = 0; staLastTry = millis();
   if (staSsid[0]) WiFi.begin(staSsid, staPass);
 }
-static void saveSettings() {
+// Every settings change: new config_version (reported over MQTT), everything written to NVS.
+static void saveConfig() {
+  cfg.version++;
   prefs.putUInt("cfgver", cfg.version);
   prefs.putUInt("winms", cfg.windowMs);
   prefs.putUInt("relayen", cfg.relayEnabled ? 1 : 0);
@@ -455,67 +453,36 @@ static void saveSettings() {
   prefs.putUInt("log_int", cfg.logIntervalS);
   prefs.putUInt("log_ret_h", cfg.logRetentionH);
   prefs.putFloat("capbase", isnan(cfg.capBase) ? 0.0f : cfg.capBase);   // 0 = not captured
-  prefs.putFloat("resbase", isnan(cfg.resBase) ? 0.0f : cfg.resBase);
-  prefs.putULong64("basets", cfg.baseTs);
   const P& p = det.params();
   for (int i = 0; i < NPARAMS; i++) prefs.putFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i]));
 }
 
 // ============================================================================ sensors (sensor task)
-// Error names for the console and /api/raw (index = the driver's Error value).
-static const char* fdcErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
-                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config", "not configured",
-                                  "result out of range"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
+// Boot line per sensor: "<name> (<part>, <bus> 0x<address>) ok", or "... failed: <reason>".
+static void initLine(const char* name, const char* part, const char* bus, uint8_t address, const char* error) {
+  Console.printf("%s (%s, %s 0x%02X) %s%s\n", name, part, bus, address, error ? "failed: " : "ok", error ? error : "");
 }
-static const char* mcpErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error (no answer)", "no conversion ready (timeout)", "invalid config", "saturated"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
-}
-static const char* lm75ErrorName(uint8_t e) {
-  static const char* const n[] = {"ok", "I2C error (no answer)", "timeout", "invalid data"};
-  return e < sizeof n / sizeof *n ? n[e] : "error";
-}
+static const char* const LM75_NO_ANSWER = "I2C error (no answer)";
 static void initSensors() {
-  pinMode(PIN_FDC2214_INTB, INPUT);
   Wire.begin(PIN_I2C_A_SDA, PIN_I2C_A_SCL, I2C_CLOCK_HZ);
   Wire1.begin(PIN_I2C_B_SDA, PIN_I2C_B_SCL, I2C_CLOCK_HZ);
   Wire.setTimeOut(I2C_TIMEOUT_MS);
   Wire1.setTimeOut(I2C_TIMEOUT_MS);
 
-  LM75A::Error temperatureError;
-  if (lm75.begin(I2C_TIMEOUT_MS, temperatureError))
-    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) ok\n", LM75_MAIN_ADDRESS);
-  else
-    Console.printf("Main PCB temperature sensor (LM75A, Wire 0x%02X) first read failed: %s\n", LM75_MAIN_ADDRESS,
-                   lm75ErrorName((uint8_t)temperatureError));
-
-  LM75A::Error sensorTempError;
-  if (lm75Sensor.begin(I2C_TIMEOUT_MS, sensorTempError))
-    Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) ok\n", LM75_SENSOR_ADDRESS);
-  else
-    Console.printf("Sensor board temperature sensor (LM75A, Wire1 0x%02X) first read failed: %s\n",
-                   LM75_SENSOR_ADDRESS, lm75ErrorName((uint8_t)sensorTempError));
-
+  float t;
+  initLine("Main PCB temperature sensor", "LM75A", "Wire", LM75_MAIN_ADDRESS,
+           lm75.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
+  initLine("Sensor board temperature sensor", "LM75A", "Wire1", LM75_SENSOR_ADDRESS,
+           lm75Sensor.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
   MCP3426::Error adcError;
-  if (!mcp3426.begin(I2C_TIMEOUT_MS, adcError))
-    Console.printf("Resistance ADC (MCP3426, Wire 0x%02X) reset failed: %s\n", mcp3426.address(),
-                   mcpErrorName((uint8_t)adcError));
-  FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0,
-                            FDC2214_CLOCK_DIVIDERS_CH0, FDC2214_DRIVE_CURRENT_CH0,
-                            FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
-                            FDC2214_ERROR_CONFIG, FDC2214_TANK_SETTINGS_VALID != 0};
+  initLine("Resistance ADC", "MCP3426", "Wire", MCP3426_I2C_ADDRESS,
+           mcp3426.reset(adcError) ? nullptr : MCP3426::errorName(adcError));
+  const FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0, FDC2214_CLOCK_DIVIDERS_CH0,
+                                  FDC2214_DRIVE_CURRENT_CH0, FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
+                                  FDC2214_ERROR_CONFIG};
   FDC2214::Error fdcError;
-  const uint8_t a = FDC2214_I2C_ADDRESS;
-  bool fdcReady = fdc2214.begin(fdcConfig, I2C_TIMEOUT_MS, FDC2214_POWERUP_DELAY_MS,
-                                FDC2214_RESET_DELAY_MS, fdcError);
-  if (!fdcReady) {
-    if (fdcError == FDC2214::Error::NotConfigured)
-      Console.printf("FDC2214 detected at 0x%02X but tank settings are not configured\n", a);
-    else
-      Console.printf("FDC2214 init failed at 0x%02X (%u)\n", a, (unsigned)fdcError);
-  }
+  initLine("Capacitance sensor", "FDC2214", "Wire1", FDC2214_I2C_ADDRESS,
+           fdc2214.begin(fdcConfig, fdcError) ? nullptr : FDC2214::errorName(fdcError));
 }
 
 static resistive_model::Model resistanceModel() {
@@ -540,19 +507,9 @@ static double capacitiveDeltaPct(double baselineCode, double windowCode) {
   return (ratio * ratio - 1.0) * 100.0;
 }
 
-static bool readResistiveVoltage(uint8_t channel, float& volts, int32_t& code, bool& saturated,
-                                 MCP3426::Error& error) {
-  code = 0;
-  saturated = false;
-  return mcp3426.readVoltage(channel, MCP3426_RESOLUTION_BITS, MCP3426_GAIN,
-                             MCP3426_CONTINUOUS, MCP3426_CONVERSION_TIMEOUT_MS,
-                             MCP3426_REFERENCE_V, code, volts, saturated, error);
-}
-
 static void resetWindow() {
-  stCap.reset(); stResVFront.reset(); stResVBack.reset(); stTemp.reset();
-  tempFailures = 0;
-  windowResFrontFailures = windowResBackFailures = 0;
+  stCap.reset(); stResV[0].reset(); stResV[1].reset(); stTemp.reset();
+  windowResFailures[0] = windowResFailures[1] = 0;
   windowFdcFault = false;
   windowStartMs = millis();
   windowStartStamp = stampMs();
@@ -565,24 +522,16 @@ static void reportFdcFailure(FDC2214::Error e) {
   count++;
   if ((int)e == lastKind && millis() - lastMs < 10000) return;
   const uint16_t st = fdc2214.lastStatus(), msb = fdc2214.lastDataMsb();
-  const char* why;
-  switch (e) {
-    case FDC2214::Error::I2c: why = "I2C read failed"; break;
-    case FDC2214::Error::Timeout: why = "no conversion ready in time (STATUS.CH0_UNREADCONV not set: asleep or no clock?)"; break;
-    case FDC2214::Error::DeviceStatus:
-      why = (st & (1u << 11)) || (msb & (1u << 13))
-                ? "watchdog timeout: sensor not oscillating (coil/electrode, IDRIVE, FIN_SEL)"
-                : "error flag set";
-      break;
-    case FDC2214::Error::OutOfRange:
-      why = (msb & 0x0FFF) == 0 ? "result 0x0000000 (under range)" : "result 0xFFFFFFF (over range)";
-      break;
-    default: why = "other"; break;
-  }
-  Console.printf("FDC2214 read failed (%u x since last report): %s. STATUS 0x%04X [ERR_CHAN %u%s%s%s%s%s], DATA_MSB 0x%04X\n",
-                 (unsigned)count, why, st, (unsigned)(st >> 14), (st & (1u << 11)) ? " WD" : "",
-                 (st & (1u << 10)) ? " AMP_HIGH" : "", (st & (1u << 9)) ? " AMP_LOW" : "",
-                 (st & (1u << 6)) ? " DRDY" : "", (st & (1u << 3)) ? " UNREAD0" : "", msb);
+  const char* why = FDC2214::errorName(e);
+  if (e == FDC2214::Error::Timeout)
+    why = "no conversion ready in time (STATUS.CH0_UNREADCONV not set: asleep or no clock?)";
+  else if (e == FDC2214::Error::DeviceStatus && ((st & FDC2214::STATUS_ERR_WD) || (msb & FDC2214::DATA_ERR_WD)))
+    why = "watchdog timeout: sensor not oscillating (coil/electrode, IDRIVE, FIN_SEL)";
+  else if (e == FDC2214::Error::OutOfRange)
+    why = (msb & 0x0FFF) == 0 ? "result 0x0000000 (under range)" : "result 0xFFFFFFF (over range)";
+  Console.printf("FDC2214 read failed (%u x since last report): %s. STATUS 0x%04X%s%s, DATA_MSB 0x%04X\n",
+                 (unsigned)count, why, st, (st & FDC2214::STATUS_ERR_WD) ? " [ERR_WD]" : "",
+                 (st & FDC2214::STATUS_CH0_UNREADCONV) ? " [CH0_UNREADCONV]" : "", msb);
   lastKind = (int)e; lastMs = millis(); count = 0;
 }
 
@@ -592,87 +541,89 @@ static void reportFdcAmplitudeWarning() {
   static bool once = false;
   count++;
   if (once && millis() - lastMs < 60000) return;
-  const uint16_t st = fdc2214.lastStatus();
-  Console.printf("FDC2214 amplitude warning (%u x since last report): sensor oscillation outside 1.2-1.8 Vpk%s, "
-                 "adjust IDRIVE (DRIVE_CURRENT_CH0). Samples are still used.\n", (unsigned)count,
-                 (st & (1u << 10)) ? " (too high)" : (st & (1u << 9)) ? " (too low)" : "");
+  Console.printf("FDC2214 amplitude warning (%u x since last report): sensor oscillation outside 1.2-1.8 Vpk, "
+                 "adjust IDRIVE (DRIVE_CURRENT_CH0). Samples are still used.\n", (unsigned)count);
   once = true; lastMs = millis(); count = 0;
 }
 
-// One sample; closes the window when its time is up. Called by the sensor task (or by the host test).
+// Drives the heater from the last thermostat reading. Caller holds sensorMux and takes `now` after locking, so
+// heat.tempMs is never newer than now. Returns true once, when a manual heater test runs out.
+static bool heaterApply(uint32_t now) {
+  const bool valid = heat.tempSeen && now - heat.tempMs <= HEATER_SENSOR_TIMEOUT_MS;
+  bool on = heater.update(now, valid, valid ? heat.tempC : NAN);   // keeps running during a manual test
+  const bool ended = manualEnded(heaterMan, now);
+  if (heaterMan.mode) on = heaterMan.mode > 0 && valid && heat.tempC < HEATER_HARD_MAX_C;
+  heat.on = on;
+  digitalWrite(PIN_HEATER, on ? HEATER_ACTIVE_LEVEL : !HEATER_ACTIVE_LEVEL);
+  return ended;
+}
+static_assert(TEMP_SOURCE_HEATER == 0 || TEMP_SOURCE_HEATER == 1, "TEMP_SOURCE_HEATER: 0 main board, 1 sensor board");
+
+// One sample of every sensor, then the heater; closes the window when its time is up.
+// Called by the sensor task (or by the host test).
 static void sensorTick() {
   uint32_t capCode = 0;
   FDC2214::Error fdcError;
   const bool capOk = fdc2214.readCode(FDC2214_CONVERSION_TIMEOUT_MS, capCode, fdcError);
-  if (capOk) { stCap.add(capCode); if (fdc2214.lastAmplitudeWarning()) reportFdcAmplitudeWarning(); }
+  const bool capAmp = capOk && fdc2214.lastAmplitudeWarning();
+  if (capOk) { stCap.add(capCode); if (capAmp) reportFdcAmplitudeWarning(); }
   else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
-  float frontVolts = NAN, backVolts = NAN;
+  float resV[2] = {NAN, NAN};
   int32_t resCode[2] = {0, 0};
-  bool resSat[2] = {false, false};
+  bool resOk[2], resSat[2] = {false, false};
   MCP3426::Error resErr[2];
-  const bool frontOk = readResistiveVoltage(MCP3426_CHANNEL_FRONT, frontVolts, resCode[0], resSat[0], resErr[0]);
-  if (frontOk) stResVFront.add(frontVolts); else windowResFrontFailures++;
-  const bool backOk = readResistiveVoltage(MCP3426_CHANNEL_BACK, backVolts, resCode[1], resSat[1], resErr[1]);
-  if (backOk) stResVBack.add(backVolts); else windowResBackFailures++;
-  bool tempRead = false, tOk[2] = {false, false};
-  float tC[2] = {NAN, NAN};
-  LM75A::Error tErr[2] = {LM75A::Error::None, LM75A::Error::None};
+  for (int i = 0; i < 2; i++) {
+    resOk[i] = mcp3426.readVoltage(RES_CHANNEL[i], resCode[i], resV[i], resSat[i], resErr[i]);
+    if (resOk[i]) stResV[i].add(resV[i]); else windowResFailures[i]++;
+  }
 
+  // Both LM75As (index 0 main PCB = temp_c, 1 sensor board = cap_temp_c) every TEMP_READ_INTERVAL_MS.
   static uint32_t lastTempReadMs = 0;
   static bool tempReadYet = false;
-  if (!tempReadYet || millis() - lastTempReadMs >= TEMP_READ_INTERVAL_MS) {
+  const bool tempRead = !tempReadYet || millis() - lastTempReadMs >= TEMP_READ_INTERVAL_MS;
+  bool tOk[2] = {false, false};
+  float tC[2] = {NAN, NAN};
+  if (tempRead) {
     tempReadYet = true;
     lastTempReadMs = millis();
-    float mainC = NAN, sensorC = NAN;
-    LM75A::Error mainError, sensorError;
-    const bool mainOk = lm75.readTemperatureC(mainC, mainError);
-    const bool sensorOk = lm75Sensor.readTemperatureC(sensorC, sensorError);
-    tempRead = true;
-    tOk[0] = mainOk; tOk[1] = sensorOk; tC[0] = mainC; tC[1] = sensorC; tErr[0] = mainError; tErr[1] = sensorError;
-    capTempC = sensorOk ? sensorC : NAN;
-    const bool detectorOk = (TEMP_SOURCE_DETECTOR == 0) ? mainOk : sensorOk;
-    const float detectorC = (TEMP_SOURCE_DETECTOR == 0) ? mainC : sensorC;
-    if (detectorOk) stTemp.add(detectorC); else tempFailures++;
-    const bool heaterOk = (TEMP_SOURCE_HEATER == 0) ? mainOk : sensorOk;
-    if (heaterOk) {
-      gHeaterTempC = (TEMP_SOURCE_HEATER == 0) ? mainC : sensorC;
-      gHeaterTempMs = millis();
-    }
+    tOk[0] = lm75.readTemperatureC(tC[0]);
+    tOk[1] = lm75Sensor.readTemperatureC(tC[1]);
+    if (tOk[0]) stTemp.add(tC[0]);
+    capTempC = tOk[1] ? tC[1] : NAN;
   }
 
-  xSemaphoreTake(rollMux, portMAX_DELAY);
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  const uint32_t now = millis(), seen = now ? now : 1;   // *Ms: 0 = never
   rollCap[rollPos] = capOk ? (float)capCode : NAN;
-  rollResVFront[rollPos] = isfinite(frontVolts) ? frontVolts : NAN;
-  rollResVBack[rollPos] = isfinite(backVolts) ? backVolts : NAN;
   rollPos = (rollPos + 1) % ROLL_LEN;
   if (rollN < ROLL_LEN) rollN++;
-  const uint32_t now = millis();
   rawNow.samples++;
-  rawNow.capOk = capOk; rawNow.capErr = (uint8_t)(capOk ? FDC2214::Error::None : fdcError);
-  if (capOk) { rawNow.capCode = capCode; rawNow.capMs = now ? now : 1; }
+  rawNow.capOk = capOk; rawNow.capErr = (uint8_t)fdcError;
+  if (capOk) { rawNow.capCode = capCode; rawNow.capAmp = capAmp; rawNow.capMs = seen; }
   rawNow.capStatus = fdc2214.lastStatus();
-  const bool resOk[2] = {frontOk, backOk};
-  const float resV[2] = {frontVolts, backVolts};
   for (int i = 0; i < 2; i++) {
     rawNow.resOk[i] = resOk[i]; rawNow.resErr[i] = (uint8_t)resErr[i];
-    if (resOk[i]) { rawNow.resCode[i] = resCode[i]; rawNow.resV[i] = resV[i]; rawNow.resSat[i] = resSat[i]; rawNow.resMs[i] = now ? now : 1; }
+    if (resOk[i]) { rawNow.resCode[i] = resCode[i]; rawNow.resV[i] = resV[i]; rawNow.resSat[i] = resSat[i]; rawNow.resMs[i] = seen; }
+    if (!tempRead) continue;
+    rawNow.tOk[i] = tOk[i];
+    if (tOk[i]) { rawNow.tC[i] = tC[i]; rawNow.tMs[i] = seen; }
   }
-  if (tempRead) {
-    for (int i = 0; i < 2; i++) {
-      rawNow.tOk[i] = tOk[i]; rawNow.tErr[i] = (uint8_t)tErr[i];
-      if (tOk[i]) { rawNow.tC[i] = tC[i]; rawNow.tMs[i] = now ? now : 1; }
-    }
-  }
-  xSemaphoreGive(rollMux);
+  if (tempRead && tOk[TEMP_SOURCE_HEATER]) { heat.tempC = tC[TEMP_SOURCE_HEATER]; heat.tempMs = now; heat.tempSeen = true; }
+  const bool heaterTestEnded = heaterApply(now);
+  xSemaphoreGive(sensorMux);
+  if (heaterTestEnded) Console.println("[out] manual heater test ended: heater automatic");
 
   if (millis() - windowStartMs >= gWindowMs) {
     RawWindow w{};
     w.startStamp = windowStartStamp; w.endStamp = stampMs(); w.durationMs = millis() - windowStartMs;
-    w.tempFailures = tempFailures; w.resFrontFailures = windowResFrontFailures;
-    w.resBackFailures = windowResBackFailures; w.fdcFault = windowFdcFault;
-    w.resFrontOhm = w.resBackOhm = w.resFrontLog10 = w.resBackLog10 = NAN;
-    w.cap = snap(stCap); w.resFrontV = snap(stResVFront); w.resBackV = snap(stResVBack); w.temp = snap(stTemp);
+    w.fdcFault = windowFdcFault;
+    w.cap = snap(stCap); w.temp = snap(stTemp);
+    for (int i = 0; i < 2; i++) {
+      w.res[i].v = snap(stResV[i]);
+      w.res[i].failures = windowResFailures[i];
+      w.res[i].ohm = w.res[i].log10 = NAN;
+    }
     if (xQueueSend(winQueue, &w, 0) != pdTRUE) winDropped++;
     resetWindow();
   }
@@ -691,14 +642,11 @@ static void relayApply() {
   last.relayOn = relayMan.mode ? relayMan.mode > 0 : cfg.relayEnabled && last.defrost;
   if (PIN_RELAY >= 0) digitalWrite(PIN_RELAY, last.relayOn ? RELAY_ACTIVE_LEVEL : !RELAY_ACTIVE_LEVEL);
 }
-static void heaterTick(uint32_t now) {
-  const uint32_t sampleMs = gHeaterTempMs;
-  const bool valid = sampleMs != 0 && (uint32_t)(now - sampleMs) <= HEATER_SENSOR_TIMEOUT_MS;
-  bool on = heater.update(now, valid, valid ? gHeaterTempC : NAN);   // keeps running during a manual test
-  if (manualEnded(heaterMan, now)) Console.println("[out] manual heater test ended: heater automatic");
-  if (heaterMan.mode) on = heaterMan.mode > 0 && valid && gHeaterTempC < HEATER_HARD_MAX_C;
-  heaterOn = on;
-  digitalWrite(PIN_HEATER, on ? HEATER_ACTIVE_LEVEL : !HEATER_ACTIVE_LEVEL);
+// Heater state and test as the sensor task last left them.
+static void heaterSnapshot(HeaterNow& h, ManualOut& m) {
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  h = heat; m = heaterMan;
+  xSemaphoreGive(sensorMux);
 }
 // Web page "Output test": output "relay" | "heater", mode "auto" | "on" | "off". Returns an error text or nullptr.
 static const char* const ERR_NO_RELAY = "no relay output on this board (PIN_RELAY in config.h)";
@@ -708,15 +656,19 @@ static const char* setManual(const char* output, const char* mode) {
   else if (!strcmp(mode, "on")) m = 1;
   else if (!strcmp(mode, "off")) m = -1;
   else return "'mode' must be auto, on or off";
-  ManualOut* o;
-  if (!strcmp(output, "relay")) {
-    if (PIN_RELAY < 0) return ERR_NO_RELAY;
-    o = &relayMan;
-  } else if (!strcmp(output, "heater")) o = &heaterMan;
-  else return "'output' must be relay or heater";
-  o->mode = m;
-  o->untilMs = millis() + MANUAL_OUTPUT_MS;
-  if (o == &relayMan) relayApply(); else heaterTick(millis());
+  const bool relay = !strcmp(output, "relay");
+  if (!relay && strcmp(output, "heater")) return "'output' must be relay or heater";
+  if (relay && PIN_RELAY < 0) return ERR_NO_RELAY;
+  const ManualOut set{m, (uint32_t)(millis() + MANUAL_OUTPUT_MS)};
+  if (relay) {
+    relayMan = set;
+    relayApply();
+  } else {
+    xSemaphoreTake(sensorMux, portMAX_DELAY);
+    heaterMan = set;
+    heaterApply(millis());
+    xSemaphoreGive(sensorMux);
+  }
   if (m) Console.printf("[out] manual %s test: %s (automatic again in %lu min)\n", output, mode, MANUAL_OUTPUT_MS / 60000UL);
   else Console.printf("[out] manual %s test: auto\n", output);
   return nullptr;
@@ -724,30 +676,41 @@ static const char* setManual(const char* output, const char* mode) {
 
 static DataLog::Config logConfig() { return {cfg.logEnabled, cfg.logIntervalS, cfg.logRetentionH}; }
 
+// "" for a missing value, else the number in the given format.
+static const char* num(char* b, size_t n, float v, const char* fmt) {
+  if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v);
+  return b;
+}
+// One window as the CSV_ROW_HEADER columns, with '\n'. The history and the data log both use it.
+static void csvRow(const Hist& h, char* out, size_t n) {
+  char c[6][16];
+  snprintf(out, n, "%u,%s,%.3f,%u,%u,%s,%s,%s,%s,%s,%s\n", h.state, icedetect::stateName((State)h.state), h.thick,
+           h.defrost, h.heater, num(c[0], 16, h.cap, "%.3f"), num(c[1], 16, h.counts, "%.1f"),
+           num(c[2], 16, h.resl, "%.4f"), num(c[3], 16, h.temp, "%.2f"), num(c[4], 16, h.chipTemp, "%.1f"),
+           num(c[5], 16, h.capTemp, "%.2f"));
+}
+// Uptime in s with one decimal, from whole tenths so /api/history.csv?since= compares exactly.
+static int uptimeField(char* out, size_t n, uint32_t ms) {
+  return snprintf(out, n, "%lu.%lu,", (unsigned long)(ms / 1000), (unsigned long)(ms / 100 % 10));
+}
+
 // One CSV record per due interval, plus one on every state or defrost-request change. The first record
 // after power-up is marked "boot", so power cycles are visible in the log.
-static void logWindow(bool changed) {
+static void logWindow(const Hist& h, bool changed) {
   if (!logReady || !cfg.logEnabled) return;
-  const uint32_t now = millis();
   const char* trigger;
   if (logBootPending) trigger = "boot";
   else if (changed) trigger = "change";
-  else if (dataLog.periodicDue(now)) trigger = "periodic";
+  else if (dataLog.periodicDue(h.ms)) trigger = "periodic";
   else return;
-  char ts[24], cap[16] = "", counts[16] = "", resl[16] = "", temp[16] = "", chip[16] = "", capt[16] = "", line[240];
+  char ts[24], line[240];
   utcIso(ts, sizeof ts);
-  if (!isnan(last.cap)) snprintf(cap, sizeof cap, "%.3f", last.cap);
-  if (!isnan(last.counts)) snprintf(counts, sizeof counts, "%.1f", last.counts);
-  if (!isnan(last.resl)) snprintf(resl, sizeof resl, "%.4f", last.resl);
-  if (!isnan(last.temp)) snprintf(temp, sizeof temp, "%.2f", last.temp);
-  if (!isnan(chipTempC)) snprintf(chip, sizeof chip, "%.1f", chipTempC);
-  const float capT = capTempC;
-  if (!isnan(capT)) snprintf(capt, sizeof capt, "%.2f", capT);
-  snprintf(line, sizeof line, "%lu,%.1f,%s,%s,%d,%s,%.3f,%d,%d,%s,%s,%s,%s,%s,%s\n", (unsigned long)bootCount, now / 1000.0,
-           ts, trigger, (int)last.state, icedetect::stateName(last.state), last.thick, last.defrost ? 1 : 0,
-           heaterOn ? 1 : 0, cap, counts, resl, temp, chip, capt);
+  int k = snprintf(line, sizeof line, "%lu,", (unsigned long)bootCount);
+  k += uptimeField(line + k, sizeof line - k, h.ms);
+  k += snprintf(line + k, sizeof line - k, "%s,%s,", ts, trigger);
+  csvRow(h, line + k, sizeof line - k);
   dataLog.append(line);
-  if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(now);
+  if (strcmp(trigger, "change") != 0) dataLog.markPeriodic(h.ms);
   logBootPending = false;
 }
 
@@ -757,18 +720,25 @@ static void histPush(const Hist& h) {
 }
 
 // ============================================================================ messages (optional MQTT)
+#if MQTT_ENABLED
+struct OutMsg { String topic; String payload; };
+static std::deque<OutMsg> outq;
+static uint32_t seqCounter = 0, txOk = 0, txFail = 0, dropped = 0, reconnects = 0, nextStatusMs = 0;
+static bool bootEventSent = false;
+static String topicFor(const char* suffix) { return String(MQTT_TOPIC_PREFIX "/") + deviceId + "/" + suffix; }
+
 static void beginMessage(JsonDocument& doc, const char* type) {
   uint32_t s = seqCounter++;
-  doc["schema_version"] = "1.0.0";
+  doc["schema_version"] = SCHEMA_VERSION;
   doc["message_type"] = type;
   char id[64];
   snprintf(id, sizeof id, "%s-%lu-%lu", deviceId, (unsigned long)bootCount, (unsigned long)s);
-  doc["message_id"] = String(id);
+  doc["message_id"] = String(id);   // a char array would be stored by pointer (ArduinoJson 7.4): copy it
   doc["device_id"] = deviceId;
   doc["seq"] = s;
   doc["boot_count"] = bootCount;
   doc["ts"] = stampMs();
-  doc["ts_source"] = !timeSynced() ? "uptime_only" : (clockSource == ClockSource::Manual ? "manual" : "ntp");
+  doc["ts_source"] = timeSynced() ? clockSourceName() : "uptime_only";
   doc["uptime_ms"] = (uint64_t)millis();
   doc["config_version"] = cfg.version;
   if (!mqttUp()) doc["buffered"] = true;
@@ -776,31 +746,25 @@ static void beginMessage(JsonDocument& doc, const char* type) {
 static void addFirmware(JsonDocument& doc) {
   JsonObject f = doc["firmware"].to<JsonObject>();
   f["version"] = FW_VERSION;
-  f["chip"] = chipName();
+  f["chip"] = "ESP32-S3";   // config.h refuses to build for anything else
   char sdk[32];
   snprintf(sdk, sizeof sdk, "%.31s", ESP.getSdkVersion());
   f["idf_version"] = String(sdk);
 }
 static void enqueue(const char* type, const JsonDocument& doc) {
-#if MQTT_ENABLED
   OutMsg m;
   m.topic = topicFor(type);
   serializeJson(doc, m.payload);
   if (doc.overflowed() || m.payload.length() + m.topic.length() + 16 > MQTT_BUFFER_BYTES) { dropped++; return; }
   if (outq.size() >= OUTQ_MAX) { outq.pop_front(); dropped++; }
   outq.push_back(std::move(m));
-#else
-  (void)type; (void)doc;
-#endif
 }
 static void flushQueue() {
-#if MQTT_ENABLED
   int budget = 3;
   while (budget-- > 0 && mqtt.connected() && !outq.empty()) {
     OutMsg& m = outq.front();
     if (mqtt.publish(m.topic.c_str(), m.payload.c_str())) { txOk++; outq.pop_front(); } else { txFail++; break; }
   }
-#endif
 }
 static void addQuality(JsonObject ch, const char* status, const char* const* flags, int n) {
   JsonObject q = ch["quality"].to<JsonObject>();
@@ -834,26 +798,23 @@ static void sendEvent(const char* type, const char* severity, const char* lifecy
   enqueue("event", doc);
 }
 
-static void addResistiveChannel(JsonArray channels, const char* channelId, const RStats& voltage,
-                                double resistanceOhm, double log10Resistance, bool openCircuit,
-                                bool shortCircuit, uint32_t readFailures) {
+static void addResistiveChannel(JsonArray channels, const char* channelId, const ResWindow& r) {
   JsonObject channel = channels.add<JsonObject>();
   channel["channel_id"] = channelId;
   channel["kind"] = "resistive";
   JsonObject values = channel["resistive"].to<JsonObject>();
-  if (voltage.n) values["voltage_v"] = rnd(voltage.mean, 4);
-  if (isfinite(resistanceOhm)) values["resistance_ohm"] = rnd(resistanceOhm, 0);
-  if (isfinite(log10Resistance)) values["log10_resistance"] = rnd(log10Resistance, 3);
-  if (openCircuit) values["open_circuit"] = true;
-  if (shortCircuit) values["short_circuit"] = true;
+  if (r.v.n) values["voltage_v"] = rnd(r.v.mean, 4);
+  if (isfinite(r.ohm)) values["resistance_ohm"] = rnd(r.ohm, 0);
+  if (isfinite(r.log10)) values["log10_resistance"] = rnd(r.log10, 3);
+  if (r.open) values["open_circuit"] = true;
+  if (r.shortCircuit) values["short_circuit"] = true;
 
   const char* flags[3];
   int flagCount = 0;
-  if (openCircuit) flags[flagCount++] = "open_circuit";
-  if (shortCircuit) flags[flagCount++] = "short_circuit";
-  if (readFailures) flags[flagCount++] = "sensor_disconnected";
-  const char* quality = !voltage.n ? "bad" :
-      ((shortCircuit || readFailures || !isfinite(resistanceOhm)) ? "uncertain" : "good");
+  if (r.open) flags[flagCount++] = "open_circuit";
+  if (r.shortCircuit) flags[flagCount++] = "short_circuit";
+  if (r.failures) flags[flagCount++] = "sensor_disconnected";
+  const char* quality = !r.v.n ? "bad" : ((r.shortCircuit || r.failures || !isfinite(r.ohm)) ? "uncertain" : "good");
   addQuality(channel, quality, flags, flagCount);
 }
 
@@ -865,23 +826,19 @@ static void sendTelemetry(const RawWindow& w) {
   win["start_ts"] = w.startStamp; win["end_ts"] = w.endStamp; win["duration_ms"] = w.durationMs;
   win["sample_rate_hz"] = SAMPLE_RATE_HZ; win["sample_count"] = w.cap.n; win["aggregation"] = "mean"; win["trigger"] = "periodic";
   JsonArray chs = t["channels"].to<JsonArray>();
-  bool haveBase = !isnan(cfg.capBase) && cfg.capBase > 0;
   {
     JsonObject c = chs.add<JsonObject>();
     c["channel_id"] = "cap-1"; c["kind"] = "capacitive";
     JsonObject k = c["capacitive"].to<JsonObject>();
     if (w.cap.n) k["raw_counts"] = rnd(w.cap.mean, 1);
-    if (haveBase && w.cap.n) k["delta_pct"] = rnd(capacitiveDeltaPct(cfg.capBase, w.cap.mean), 2);
+    if (haveBaseline() && w.cap.n) k["delta_pct"] = rnd(capacitiveDeltaPct(cfg.capBase, w.cap.mean), 2);
     addStats(c, w.cap, 1);
     const char* fl[2]; int nf = 0;
-    if (!haveBase) fl[nf++] = "baseline_invalid";
+    if (!haveBaseline()) fl[nf++] = "baseline_invalid";
     if (!w.cap.n) fl[nf++] = "sensor_disconnected";
-    addQuality(c, !w.cap.n ? "bad" : (haveBase ? "good" : "uncertain"), fl, nf);
+    addQuality(c, !w.cap.n ? "bad" : (haveBaseline() ? "good" : "uncertain"), fl, nf);
   }
-  addResistiveChannel(chs, "res-1", w.resFrontV, w.resFrontOhm, w.resFrontLog10,
-                      w.resFrontOpen, w.resFrontShort, w.resFrontFailures);
-  addResistiveChannel(chs, "res-2", w.resBackV, w.resBackOhm, w.resBackLog10,
-                      w.resBackOpen, w.resBackShort, w.resBackFailures);
+  for (int i = 0; i < 2; i++) addResistiveChannel(chs, i ? "res-2" : "res-1", w.res[i]);
   {
     JsonObject c = chs.add<JsonObject>();
     c["channel_id"] = "temp-coil"; c["kind"] = "temperature";
@@ -910,7 +867,7 @@ static void sendStatus() {
   beginMessage(doc, "status");
   addFirmware(doc);
   JsonObject st = doc["status"].to<JsonObject>();
-  st["health"] = (tempFaultActive || fdcFaultActive || resFrontFaultActive || resBackFaultActive) ? "degraded" : "ok";
+  st["health"] = (tempFaultActive || fdcFaultActive || resFaultActive[0] || resFaultActive[1]) ? "degraded" : "ok";
   JsonObject c = st["connectivity"].to<JsonObject>();
   c["link"] = "wifi"; c["connected"] = mqttUp(); c["rssi_dbm"] = WiFi.RSSI() < 0 ? WiFi.RSSI() : -127;
   c["transport"] = "mqtt"; c["broker_connected"] = mqttUp(); c["reconnect_count"] = reconnects;
@@ -930,83 +887,58 @@ static void sendStatus() {
   b["storage"] = "ram"; b["queued_messages"] = (uint32_t)outq.size(); b["capacity_messages"] = OUTQ_MAX;
   b["dropped_messages"] = dropped + winDropped; b["overflow_policy"] = "drop_oldest";
   JsonArray sensors = st["sensors"].to<JsonArray>();
-  bool capBase = !isnan(cfg.capBase) && cfg.capBase > 0;
-  JsonObject s1 = sensors.add<JsonObject>(); s1["channel_id"] = "cap-1"; s1["state"] = fdcFaultActive ? "fault" : "ok"; s1["baseline_valid"] = capBase;
-  JsonObject s2 = sensors.add<JsonObject>(); s2["channel_id"] = "res-1"; s2["state"] = resFrontFaultActive ? "degraded" : "ok";
-  JsonObject s3 = sensors.add<JsonObject>(); s3["channel_id"] = "res-2"; s3["state"] = resBackFaultActive ? "degraded" : "ok";
+  JsonObject s1 = sensors.add<JsonObject>(); s1["channel_id"] = "cap-1"; s1["state"] = fdcFaultActive ? "fault" : "ok"; s1["baseline_valid"] = haveBaseline();
+  for (int i = 0; i < 2; i++) {
+    JsonObject s = sensors.add<JsonObject>(); s["channel_id"] = i ? "res-2" : "res-1"; s["state"] = resFaultActive[i] ? "degraded" : "ok";
+  }
   JsonObject s4 = sensors.add<JsonObject>(); s4["channel_id"] = "temp-coil"; s4["state"] = tempFaultActive ? "fault" : "ok";
   enqueue("status", doc);
 }
+#else   // MQTT compiled out: no message is built at all
+static void sendEvent(const char*, const char*, const char*, const char*, const char* = nullptr) {}
+static void sendTelemetry(const RawWindow&) {}
+static void sendStatus() {}
+#endif
 
 // ============================================================================ detection per window (main loop)
 static void processWindow(RawWindow& w) {
   const resistive_model::Model model = resistanceModel();
-  if (w.resFrontV.n) {
+  for (ResWindow& r : w.res) {
     resistive_model::Estimate estimate;
-    if (resistive_model::resistanceFromVoltageDiff(w.resFrontV.mean, MCP3426_GAIN, model, estimate)) {
-      w.resFrontOhm = estimate.resistanceOhm;
-      w.resFrontLog10 = log10(estimate.resistanceOhm);
-      w.resFrontOpen = estimate.openCircuit;
-      w.resFrontShort = estimate.shortCircuit;
-    } else w.resFrontFailures++;
-  }
-  if (w.resBackV.n) {
-    resistive_model::Estimate estimate;
-    if (resistive_model::resistanceFromVoltageDiff(w.resBackV.mean, MCP3426_GAIN, model, estimate)) {
-      w.resBackOhm = estimate.resistanceOhm;
-      w.resBackLog10 = log10(estimate.resistanceOhm);
-      w.resBackOpen = estimate.openCircuit;
-      w.resBackShort = estimate.shortCircuit;
-    } else w.resBackFailures++;
+    if (!r.v.n) continue;
+    if (!resistive_model::resistanceFromVoltageDiff(r.v.mean, MCP3426_GAIN, model, estimate)) { r.failures++; continue; }
+    r.ohm = estimate.resistanceOhm;
+    r.log10 = log10(estimate.resistanceOhm);
+    r.open = estimate.openCircuit;
+    r.shortCircuit = estimate.shortCircuit;
   }
 
-  bool haveBase = !isnan(cfg.capBase) && cfg.capBase > 0;
   icedetect::Input in;
-  if (haveBase && w.cap.n) in.cap_delta_pct = capacitiveDeltaPct(cfg.capBase, w.cap.mean);
-  in.res_log10 = combineResistance(w.resFrontOhm, w.resBackOhm);
+  if (haveBaseline() && w.cap.n) in.cap_delta_pct = capacitiveDeltaPct(cfg.capBase, w.cap.mean);
+  in.res_log10 = combineResistance(w.res[0].ohm, w.res[1].ohm);
   // Temperature is reported, but not used for detection: the sensors sit in heated cases, not on the coil.
   const float tempC = w.temp.n ? w.temp.mean : NAN;
-#if FDC2214_DEBUG
-  if (w.cap.n) {
-    const uint16_t finSelect = (FDC2214_CLOCK_DIVIDERS_CH0 >> 12) & 0x03;
-    const uint8_t inputDivider = finSelect == 1 ? 1 : (finSelect == 2 ? 2 : 0);
-    const uint16_t referenceDivider = FDC2214_CLOCK_DIVIDERS_CH0 & 0x03FF;
-    float frequencyHz = NAN, capacitancePf = NAN;
-    const uint32_t code = (uint32_t)w.cap.mean;
-    if (inputDivider && referenceDivider) {
-      FDC2214::Error debugError;
-      FDC2214::codeToFrequency(code, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider,
-                               inputDivider, frequencyHz, debugError);
-      FDC2214::codeToCapacitancePf(code, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider,
-                                   inputDivider, FDC_TANK_L_UH, FDC_TANK_C_PF,
-                                   capacitancePf, debugError);
-    }
-    Console.printf("FDC2214 code=%lu frequency_hz=%.3f capacitance_pf=%.3f\n",
-                  (unsigned long)code, frequencyHz, capacitancePf);
-  }
-#endif
-
-  const bool resFrontFault = w.resFrontShort || w.resFrontFailures > 0;
-  const bool resBackFault = w.resBackShort || w.resBackFailures > 0;
 
   icedetect::Output out = det.step(in);
-  State prev = last.state;
-  bool prevDefrost = last.defrost;
+  const State prev = last.state;
+  const bool prevDefrost = last.defrost;
   if (!last.valid || out.state != prev) last.sinceMs = millis();
   last.valid = true; last.state = out.state; last.thick = out.thickness_mm; last.defrost = out.defrost_request;
-  last.cap = in.cap_delta_pct; last.resl = in.res_log10;
-  last.resFrontLog10 = w.resFrontLog10; last.resBackLog10 = w.resBackLog10; last.temp = tempC;
+  last.cap = in.cap_delta_pct; last.resl = in.res_log10; last.temp = tempC;
   last.counts = w.cap.n ? w.cap.mean : NAN;
   relayApply();
-  logWindow(out.state != prev || out.defrost_request != prevDefrost);
 
-  Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state), last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
-
-  Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (float)out.thickness_mm,
-         (float)in.cap_delta_pct, (float)in.res_log10, tempC, w.cap.mean, chipTempC, capTempC};
+  HeaterNow ht; ManualOut hm;
+  heaterSnapshot(ht, hm);
+  const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (uint8_t)ht.on, (float)out.thickness_mm,
+               (float)last.cap, (float)last.counts, (float)last.resl, tempC, chipTempC, capTempC};
+  logWindow(h, out.state != prev || out.defrost_request != prevDefrost);
   histPush(h);
 
-  bool tempFault = w.temp.n == 0;
+  Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state),
+                 last.thick, last.defrost, last.cap, last.resl, last.temp, last.counts);
+
+  const bool tempFault = w.temp.n == 0;
   if (tempFault != tempFaultActive) {
     tempFaultActive = tempFault;
     sendEvent("sensor_fault", tempFault ? "warning" : "info", tempFault ? "raised" : "cleared", "coil temperature sensor");
@@ -1016,11 +948,12 @@ static void processWindow(RawWindow& w) {
     fdcFaultActive = fdcFault;
     sendEvent("sensor_fault", fdcFault ? "warning" : "info", fdcFault ? "raised" : "cleared", "FDC2214 capacitive sensor");
   }
-  if (resFrontFault != resFrontFaultActive || resBackFault != resBackFaultActive) {
-    resFrontFaultActive = resFrontFault;
-    resBackFaultActive = resBackFault;
-    const bool resFault = resFrontFault || resBackFault;
-    sendEvent("sensor_fault", resFault ? "warning" : "info", resFault ? "raised" : "cleared",
+  const bool resFault[2] = {w.res[0].shortCircuit || w.res[0].failures > 0, w.res[1].shortCircuit || w.res[1].failures > 0};
+  if (resFault[0] != resFaultActive[0] || resFault[1] != resFaultActive[1]) {
+    resFaultActive[0] = resFault[0];
+    resFaultActive[1] = resFault[1];
+    const bool any = resFault[0] || resFault[1];
+    sendEvent("sensor_fault", any ? "warning" : "info", any ? "raised" : "cleared",
               "resistive sensor short or MCP3426 read failure");
   }
   if (out.state != prev) {
@@ -1035,8 +968,8 @@ static void processWindow(RawWindow& w) {
 }
 
 // ============================================================================ operations shared by web and MQTT
-static bool applyParams(JsonObjectConst o, String& err) {
-  P p = det.params();
+// Checks a (partial) parameter object and merges it into p. Nothing is applied yet: the caller does that.
+static bool parseParams(JsonObjectConst o, P& p, String& err) {
   for (JsonPairConst kv : o) {
     const ParamDef* d = nullptr;
     for (int i = 0; i < NPARAMS; i++) if (!strcmp(PARAMS[i].name, kv.key().c_str())) d = &PARAMS[i];
@@ -1048,54 +981,44 @@ static bool applyParams(JsonObjectConst o, String& err) {
     paramSet(p, *d, v);
   }
   if (p.defrost_off_mm >= p.defrost_on_mm) { err = "defrost_off_mm must be below defrost_on_mm (hysteresis)"; return false; }
-  det.setParams(p);
-  cfg.version++;
-  saveSettings();
   return true;
 }
 static bool captureBaseline(String& err) {
-  xSemaphoreTake(rollMux, portMAX_DELAY);
-  int n = rollN, capN = 0, resN = 0;
-  double a = 0, b = 0;
-  for (int i = 0; i < n; i++) {
-    if (isfinite(rollCap[i])) { a += rollCap[i]; capN++; }
-    if (isfinite(rollResVFront[i])) { b += rollResVFront[i]; resN++; }
-    if (isfinite(rollResVBack[i])) { b += rollResVBack[i]; resN++; }
-  }
-  xSemaphoreGive(rollMux);
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  int capN = 0;
+  double sum = 0;
+  for (int i = 0; i < rollN; i++)
+    if (isfinite(rollCap[i])) { sum += rollCap[i]; capN++; }
+  xSemaphoreGive(sensorMux);
   if (capN < BASELINE_MIN_SAMPLES) { err = "not enough capacitive samples yet, retry in a few seconds"; return false; }
-  cfg.capBase = (float)(a / capN);
-  cfg.resBase = resN ? (float)(b / resN) : NAN;
-  cfg.baseTs = stampMs();
-  cfg.version++;
-  saveSettings();
+  cfg.capBase = (float)(sum / capN);
+  saveConfig();
   det.reset();
-  last.state = State::Unknown; last.defrost = false; last.thick = 0;
+  last.state = State::Unknown; last.defrost = false; last.thick = 0; last.cap = NAN; last.sinceMs = millis();
   relayApply();
   sendEvent("baseline_updated", "notice", "instant", "baseline captured");
   return true;
 }
-static void setRelay(bool en) { cfg.relayEnabled = en; cfg.version++; saveSettings(); relayApply(); }
+static void setRelay(bool en) { cfg.relayEnabled = en; saveConfig(); relayApply(); }
 
 // ============================================================================ web server
 static void stateJson(String& out) {
   JsonDocument d;
   d["device_id"] = deviceId; d["simulated"] = false; d["fw"] = FW_VERSION;
   d["algorithm"]["name"] = ICEDETECT_NAME; d["algorithm"]["version"] = ICEDETECT_VERSION;
-  d["uptime_s"] = millis() / 1000; d["boot_count"] = bootCount; d["seq"] = seqCounter;
+  const uint32_t now = millis();
+  d["uptime_s"] = now / 1000; d["boot_count"] = bootCount;
   d["state"] = (int)last.state; d["state_name"] = icedetect::stateName(last.state);
   d["thickness_mm"] = rnd(last.thick, 3); d["thickness_calibrated"] = false; d["defrost_request"] = last.defrost;
   JsonObject r = d["raw"].to<JsonObject>();
   setNum(r, "cap_delta_pct", last.cap, 3); setNum(r, "cap_counts", last.counts, 1);
   setNum(r, "res_log10", last.resl, 4);
-  setNum(r, "res_front_log10", last.resFrontLog10, 4);
-  setNum(r, "res_back_log10", last.resBackLog10, 4);
   setNum(r, "temp_c", last.temp, 3);
-  d["baseline"]["captured"] = !isnan(cfg.capBase) && cfg.capBase > 0;
-  d["baseline"]["cap_counts"] = isnan(cfg.capBase) ? 0.0 : (double)cfg.capBase;
+  d["baseline"]["captured"] = haveBaseline();
+  d["baseline"]["cap_counts"] = haveBaseline() ? (double)cfg.capBase : 0.0;
   d["relay"]["enabled"] = cfg.relayEnabled; d["relay"]["on"] = last.relayOn;
   d["relay"]["fitted"] = PIN_RELAY >= 0;
-  if (relayMan.mode) { d["relay"]["manual"] = relayMan.mode > 0 ? "on" : "off"; d["relay"]["manual_left_s"] = manualLeftS(relayMan); }
+  if (relayMan.mode) { d["relay"]["manual"] = relayMan.mode > 0 ? "on" : "off"; d["relay"]["manual_left_s"] = manualLeftS(relayMan, now); }
 
   char iso[24];
   utcIso(iso, sizeof iso);
@@ -1110,11 +1033,13 @@ static void stateJson(String& out) {
   lg["capacity_h"] = rnd((double)dataLog.capacityRecords() * cfg.logIntervalS / 3600.0, 1);
   lg["fs_total_bytes"] = (uint64_t)LogFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LogFS.usedBytes();
 
+  HeaterNow h; ManualOut hm;
+  heaterSnapshot(h, hm);
   JsonObject ht = d["heater"].to<JsonObject>();
-  ht["on"] = heaterOn; ht["enabled"] = HEATER_ENABLED != 0;
+  ht["on"] = h.on; ht["enabled"] = HEATER_ENABLED != 0;
   ht["on_below_c"] = HEATER_ON_BELOW_C; ht["off_above_c"] = HEATER_OFF_ABOVE_C; ht["hard_max_c"] = HEATER_HARD_MAX_C;
-  if (gHeaterTempMs != 0) ht["temp_c"] = rnd(gHeaterTempC, 2);
-  if (heaterMan.mode) { ht["manual"] = heaterMan.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(heaterMan); }
+  if (h.tempSeen) ht["temp_c"] = rnd(h.tempC, 2);
+  if (hm.mode) { ht["manual"] = hm.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(hm, now); }
   if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
   const float capT = capTempC;
   if (!isnan(capT)) d["cap_temp_c"] = rnd(capT, 2);
@@ -1149,14 +1074,17 @@ static bool sameStr(const char* a, const char* b) {      // no early exit on the
   return d == 0;
 }
 static Session* findSession() {
-  String c = web.header("Cookie");
-  int i = c.indexOf("ice_sess=");
-  if (i < 0) return nullptr;
-  String t = c.substring(i + 9, i + 9 + 32);
-  if (t.length() != 32) return nullptr;
-  uint32_t now = millis();
+  const String header = web.header("Cookie");
+  const char* c = header.c_str();
+  const char* t = nullptr;                                // our cookie: at the start or after "; ", not "x_ice_sess="
+  for (const char* q = strstr(c, "ice_sess="); q && !t; q = strstr(q + 1, "ice_sess="))
+    if (q == c || q[-1] == ' ' || q[-1] == ';') t = q + 9;
+  if (!t || strnlen(t, 32) != 32) return nullptr;
+  char tok[33];
+  memcpy(tok, t, 32); tok[32] = 0;
+  const uint32_t now = millis();
   for (auto& s : sessions)
-    if (s.tok[0] && now - s.ms < SESSION_MS && sameStr(s.tok, t.c_str())) return &s;
+    if (s.tok[0] && now - s.ms < SESSION_MS && sameStr(s.tok, tok)) return &s;
   return nullptr;
 }
 static bool loggedIn() { return SKIP_LOGIN || findSession(); }   // SKIP_LOGIN: testing only, see secrets.h
@@ -1287,56 +1215,42 @@ static JsonObject rawEntry(JsonArray a, const char* id, const char* name, const 
   return o["values"].to<JsonObject>();
 }
 // GET /api/raw: the latest single sample of every sensor, not averaged ("Raw readings" tab).
-static void rawJson(String& out) {
-  xSemaphoreTake(rollMux, portMAX_DELAY);
+static void rawJson(JsonDocument& d) {
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
   const RawNow r = rawNow;
-  xSemaphoreGive(rollMux);
+  xSemaphoreGive(sensorMux);
   const uint32_t now = millis();
-  JsonDocument d;
   d["uptime_ms"] = now; d["samples"] = r.samples; d["sample_rate_hz"] = SAMPLE_RATE_HZ;
   JsonArray a = d["sensors"].to<JsonArray>();
   char part[48];
 
-  snprintf(part, sizeof part, "LM75A, Wire 0x%02X", LM75_MAIN_ADDRESS);
-  JsonObject v = rawEntry(a, "temp_main", "Main PCB temperature", part, r.tOk[0], lm75ErrorName(r.tErr[0]), r.tMs[0], now);
-  if (r.tMs[0]) v["temp_c"] = rnd(r.tC[0], 3); else v["temp_c"] = nullptr;
-  snprintf(part, sizeof part, "LM75A, Wire1 0x%02X", LM75_SENSOR_ADDRESS);
-  v = rawEntry(a, "temp_cap", "Capacitive temperature", part, r.tOk[1], lm75ErrorName(r.tErr[1]), r.tMs[1], now);
-  if (r.tMs[1]) v["temp_c"] = rnd(r.tC[1], 3); else v["temp_c"] = nullptr;
+  for (int i = 0; i < 2; i++) {
+    snprintf(part, sizeof part, "LM75A, %s 0x%02X", i ? "Wire1" : "Wire", i ? LM75_SENSOR_ADDRESS : LM75_MAIN_ADDRESS);
+    JsonObject v = rawEntry(a, i ? "temp_cap" : "temp_main", i ? "Capacitive temperature" : "Main PCB temperature", part,
+                            r.tOk[i], LM75_NO_ANSWER, r.tMs[i], now);
+    setNum(v, "temp_c", r.tMs[i] ? r.tC[i] : NAN, 3);
+  }
   const float chipT = chipTempC;
-  v = rawEntry(a, "temp_chip", "SoC temperature", "ESP32-S3 internal sensor", !isnan(chipT), "no reading", chipTempMs, now);
-  if (chipTempMs) v["temp_c"] = rnd(chipT, 2); else v["temp_c"] = nullptr;
+  JsonObject v = rawEntry(a, "temp_chip", "SoC temperature", "ESP32-S3 internal sensor", !isnan(chipT), "no reading", chipTempMs, now);
+  setNum(v, "temp_c", chipTempMs ? chipT : NAN, 2);
 
   snprintf(part, sizeof part, "FDC2214 CH0, Wire1 0x%02X", FDC2214_I2C_ADDRESS);
-  v = rawEntry(a, "cap", "Capacitance", part, r.capOk, fdcErrorName(r.capErr), r.capMs, now);
-  float freqHz = NAN, tankPf = NAN, sensorPf = NAN;
-  if (r.capMs) {
-    const uint16_t finSelect = (FDC2214_CLOCK_DIVIDERS_CH0 >> 12) & 0x03;
-    const uint8_t inputDivider = finSelect == 1 ? 1 : (finSelect == 2 ? 2 : 0);
-    const uint16_t referenceDivider = FDC2214_CLOCK_DIVIDERS_CH0 & 0x03FF;
-    FDC2214::Error e;
-    if (inputDivider != 0 && referenceDivider != 0) {
-      if (!FDC2214::codeToFrequency(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider, freqHz, e)) freqHz = NAN;
-      if (!FDC2214::codeToCapacitancePf(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider,
-                                        FDC_TANK_L_UH, 0.0f, tankPf, e)) tankPf = NAN;
-      if (!FDC2214::codeToCapacitancePf(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, referenceDivider, inputDivider,
-                                        FDC_TANK_L_UH, FDC_TANK_C_PF, sensorPf, e)) sensorPf = NAN;
-    }
-    v["code"] = r.capCode;
-  } else v["code"] = nullptr;
+  v = rawEntry(a, "cap", "Capacitance", part, r.capOk, FDC2214::errorName((FDC2214::Error)r.capErr), r.capMs, now);
+  const float freqHz = r.capMs ? FDC2214::codeToFrequency(r.capCode, FDC2214_REFERENCE_CLOCK_HZ, FDC2214_CLOCK_DIVIDERS_CH0) : NAN;
+  if (r.capMs) v["code"] = r.capCode; else v["code"] = nullptr;
   setNum(v, "freq_hz", freqHz, 1);
-  setNum(v, "tank_pf", tankPf, 3);
-  setNum(v, "sensor_pf", sensorPf, 3);
+  setNum(v, "tank_pf", FDC2214::frequencyToCapacitancePf(freqHz, FDC_TANK_L_UH, 0.0f), 3);
+  setNum(v, "sensor_pf", FDC2214::frequencyToCapacitancePf(freqHz, FDC_TANK_L_UH, FDC_TANK_C_PF), 3);
   char st[8];
   snprintf(st, sizeof st, "0x%04X", r.capStatus);
   v["status"] = st;
+  if (r.capMs && r.capAmp) v["amplitude_warning"] = true;   // DATA_CH0.CH0_ERR_AW on the last good sample
 
   const resistive_model::Model model = resistanceModel();
   for (int i = 0; i < 2; i++) {
-    snprintf(part, sizeof part, "MCP3426 CH%d, Wire 0x%02X", (i == 0 ? MCP3426_CHANNEL_FRONT : MCP3426_CHANNEL_BACK) + 1,
-             mcp3426.address());
+    snprintf(part, sizeof part, "MCP3426 CH%d, Wire 0x%02X", RES_CHANNEL[i] + 1, MCP3426_I2C_ADDRESS);
     v = rawEntry(a, i ? "res_back" : "res_front", i ? "Resistance back" : "Resistance front", part, r.resOk[i],
-                 mcpErrorName(r.resErr[i]), r.resMs[i], now);
+                 MCP3426::errorName((MCP3426::Error)r.resErr[i]), r.resMs[i], now);
     double ohm = NAN;
     if (r.resMs[i]) {
       v["adc_code"] = r.resCode[i];
@@ -1350,28 +1264,29 @@ static void rawJson(String& out) {
     } else { v["adc_code"] = nullptr; v["volts"] = nullptr; }
     setNum(v, "ohm", ohm, 1);
   }
-  serializeJson(d, out);
 }
-static void sendState(int code = 200) { String s; stateJson(s); web.send(code, "application/json", s); }
+static void sendJson(const JsonDocument& d, int code = 200) { String s; serializeJson(d, s); web.send(code, "application/json", s); }
+static void sendState() { String s; stateJson(s); web.send(200, "application/json", s); }
 static bool bodyJson(JsonDocument& d) {
-  if (web.arg("plain").length() > 1024) { web.send(400, "text/plain", "body too large"); return false; }
-  if (web.arg("plain").length() && deserializeJson(d, web.arg("plain"))) { web.send(400, "text/plain", "invalid JSON"); return false; }
+  const String body = web.arg("plain");
+  if (body.length() > 1024) { web.send(400, "text/plain", "body too large"); return false; }
+  if (body.length() && deserializeJson(d, body)) { web.send(400, "text/plain", "invalid JSON"); return false; }
   return true;
 }
+// GET /api/history.csv[?since=<uptime_s>]: the chart history, or only the rows after `since` (the page polls that).
 static void historyCsv() {
+  const bool all = !web.hasArg("since");
+  const uint32_t sinceDs = all ? 0 : (uint32_t)lround(strtod(web.arg("since").c_str(), nullptr) * 10);   // tenths of s
   web.setContentLength(CONTENT_LENGTH_UNKNOWN);
   web.send(200, "text/csv", "");
-  web.sendContent("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts,chip_temp_c,cap_temp_c\n");
+  web.sendContent(HISTORY_CSV_HEADER);
   String chunk;
-  char line[160];
+  char line[200];
   for (int i = 0; i < histN; i++) {
     const Hist& h = hist[(histHead + i) % HISTORY_LEN];
-    auto f = [](char* b, size_t n, float v, const char* fmt) { if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v); };
-    char c1[16], c2[16], c3[16], c4[16], c5[16];
-    f(c1, sizeof c1, h.cap, "%.3f"); f(c2, sizeof c2, h.resl, "%.4f"); f(c3, sizeof c3, h.temp, "%.3f");
-    f(c4, sizeof c4, h.chipTemp, "%.1f"); f(c5, sizeof c5, h.capTemp, "%.2f");
-    snprintf(line, sizeof line, "%.1f,%u,%s,%.3f,%u,%s,%s,%s,%.1f,%s,%s\n", h.ms / 1000.0, h.state,
-             icedetect::stateName((State)h.state), h.thick, h.defrost, c1, c2, c3, h.counts, c4, c5);
+    if (!all && h.ms / 100 <= sinceDs) continue;
+    const int k = uptimeField(line, sizeof line, h.ms);
+    csvRow(h, line + k, sizeof line - k);
     chunk += line;
     if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; }
   }
@@ -1404,7 +1319,7 @@ static void setupWeb() {
   web.on("/api/state", HTTP_GET, []() { if (authed()) sendState(); });
   web.on("/api/raw", HTTP_GET, []() {
     if (!authed()) return;
-    String s; rawJson(s); web.send(200, "application/json", s);
+    JsonDocument d; rawJson(d); sendJson(d);
   });
   web.on("/api/history.csv", HTTP_GET, []() { if (authed()) historyCsv(); });
   web.on("/api/baseline", HTTP_POST, []() {
@@ -1416,15 +1331,18 @@ static void setupWeb() {
     if (!authed()) return;
     JsonDocument d;
     if (!bodyJson(d)) return;
-    String err;
     if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
-    if (applyParams(d.as<JsonObjectConst>(), err)) sendState(); else web.send(400, "text/plain", err);
+    P p = det.params();
+    String err;
+    if (!parseParams(d.as<JsonObjectConst>(), p, err)) { web.send(400, "text/plain", err); return; }
+    det.setParams(p);
+    saveConfig();
+    sendState();
   });
   web.on("/api/params/defaults", HTTP_POST, []() {
     if (!authed()) return;
     det.setParams(P());
-    cfg.version++;
-    saveSettings();
+    saveConfig();
     sendState();
   });
   web.on("/api/relay", HTTP_POST, []() {
@@ -1447,7 +1365,7 @@ static void setupWeb() {
     if (!authed()) return;
     Console.println("[web] restart requested from the web page");
     web.send(200, "application/json", "{\"restarting\":true}");
-    rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1;
+    scheduleReboot();
   });
   web.on("/api/log", HTTP_POST, []() {
     if (!authed()) return;
@@ -1468,8 +1386,7 @@ static void setupWeb() {
       return;
     }
     cfg.logEnabled = c.enabled; cfg.logIntervalS = c.intervalS; cfg.logRetentionH = c.retentionH;
-    cfg.version++;
-    saveSettings();
+    saveConfig();
     dataLog.setConfig(c);
     sendState();
   });
@@ -1506,7 +1423,7 @@ static void setupWeb() {
     d["start"] = start; d["boot_start"] = conBootStart; d["from"] = at; d["next"] = at + (uint32_t)n;
     d["more"] = at + n < total; d["text"] = (const char*)b;
     consoleJson(d, web.arg("files") == "1");
-    String s; serializeJson(d, s); web.send(200, "application/json", s);
+    sendJson(d);
   });
   web.on("/api/console", HTTP_POST, []() {      // {"save": bool}
     if (!authed()) return;
@@ -1521,7 +1438,7 @@ static void setupWeb() {
     }
     conSave = on; prefs.putUInt("con_save", on ? 1 : 0);
     JsonDocument r; consoleJson(r, true);
-    String s; serializeJson(r, s); web.send(200, "application/json", s);
+    sendJson(r);
   });
   web.on("/api/console/file", HTTP_GET, []() {  // ?boot=N: one saved boot as a text file
     if (!authed()) return;
@@ -1548,7 +1465,7 @@ static void setupWeb() {
     portENTER_CRITICAL(&conMux); const uint32_t total = conRing.total; portEXIT_CRITICAL(&conMux);
     conMarkSaved(total); conFileFull = false;
     JsonDocument r; consoleJson(r, true);
-    String s; serializeJson(r, s); web.send(200, "application/json", s);
+    sendJson(r);
   });
   // Join another WiFi (factory network) and/or rename the device on the network (<hostname>.local).
   // {"ssid": "", ...} forgets the network. "pass" may be left out to keep the stored one for the same SSID.
@@ -1615,9 +1532,7 @@ static void setupWeb() {
       o["ssid"] = name; o["rssi_dbm"] = WiFi.RSSI(i); o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
     }
     WiFi.scanDelete();
-    String out;
-    serializeJson(d, out);
-    web.send(200, "application/json", out);
+    sendJson(d);
   });
   // The access point has no internet, so without a WiFi network the device never gets NTP time. The
   // page sends the browser's clock; NTP, when available, always wins.
@@ -1644,7 +1559,8 @@ static void setupWeb() {
   if (SKIP_LOGIN) Console.println("[web] WARNING: SKIP_LOGIN=1, no login required (testing build only)");
 }
 
-// ============================================================================ MQTT commands
+// ============================================================================ MQTT commands and connection
+#if MQTT_ENABLED
 static void sendAck(const char* cmdId, const char* result, const char* errCode = nullptr, const char* msg = nullptr, bool withCfg = false) {
   JsonDocument doc;
   beginMessage(doc, "command_ack");
@@ -1656,9 +1572,11 @@ static void sendAck(const char* cmdId, const char* result, const char* errCode =
   if (withCfg) a["applied_config_version"] = cfg.version;
   enqueue("command_ack", doc);
 }
-static void handleCommand(const String& raw) {
+// Runs inside mqtt.loop(), i.e. in the main loop. Replies are only queued (flushQueue() publishes them later),
+// so nothing is published from inside the client's callback.
+static void handleCommand(const char* raw, size_t len) {
   JsonDocument d;
-  if (deserializeJson(d, raw)) return;
+  if (deserializeJson(d, raw, len)) return;
   const char* cmdId = d["command"]["command_id"] | "";
   const char* type = d["command"]["command_type"] | "";
   const char* target = d["device_id"] | "";
@@ -1672,9 +1590,12 @@ static void handleCommand(const String& raw) {
     JsonVariantConst wi = c["reporting"]["telemetry_interval_s"];
     float win = wi.isNull() ? 0 : wi.as<float>();
     if (!wi.isNull() && (!wi.is<float>() || win < MIN_WINDOW_S || win > MAX_WINDOW_S)) { sendAck(cmdId, "rejected", "E_BAD_CONFIG", "telemetry_interval_s out of range"); return; }
+    P p = det.params();
     JsonVariantConst pv = c["algorithm"]["parameters"];
-    if (!pv.isNull() && !applyParams(pv.as<JsonObjectConst>(), err)) { sendAck(cmdId, "rejected", "E_BAD_CONFIG", err.c_str()); return; }
-    if (!wi.isNull()) { cfg.windowMs = (uint32_t)(win * 1000); gWindowMs = cfg.windowMs; cfg.version++; saveSettings(); }
+    if (!pv.isNull() && !parseParams(pv.as<JsonObjectConst>(), p, err)) { sendAck(cmdId, "rejected", "E_BAD_CONFIG", err.c_str()); return; }
+    det.setParams(p);
+    if (!wi.isNull()) { cfg.windowMs = (uint32_t)(win * 1000); gWindowMs = cfg.windowMs; }
+    saveConfig();                                  // one new config_version for the whole command
     sendAck(cmdId, "completed", nullptr, nullptr, true);
   } else if (!strcmp(type, "capture_baseline")) {
     if (captureBaseline(err)) sendAck(cmdId, "completed"); else sendAck(cmdId, "rejected", "E_NOT_READY", err.c_str());
@@ -1687,15 +1608,12 @@ static void handleCommand(const String& raw) {
     sendStatus(); sendAck(cmdId, "completed");
   } else if (!strcmp(type, "reboot")) {
     sendAck(cmdId, "accepted");
-    rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1;
+    scheduleReboot();
   } else {
     sendAck(cmdId, "unsupported", "E_UNSUPPORTED");
   }
 }
-#if MQTT_ENABLED
-static void onMqttMessage(char*, byte* payload, unsigned int len) {
-  if (cmdInbox.length() == 0) cmdInbox.concat((const char*)payload, len);
-}
+static void onMqttMessage(char*, byte* payload, unsigned int len) { handleCommand((const char*)payload, len); }
 static void connectMqtt() {
   String online = topicFor("online");
   const char* user = strlen(MQTT_USER) ? MQTT_USER : nullptr;
@@ -1716,9 +1634,34 @@ static void connectMqtt() {
   }
   nextStatusMs = millis();
 }
+static void mqttBegin() {
+  #ifdef MQTT_USE_TLS
+  netClient.setCACert(MQTT_CA_CERT);
+  #endif
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(onMqttMessage);
+  mqtt.setBufferSize(MQTT_BUFFER_BYTES);
+  mqtt.setKeepAlive(30);
+  mqtt.setSocketTimeout(5);
+  nextStatusMs = millis() + STATUS_INTERVAL_S * 1000UL;
+}
+// Every loop pass: (re)connect while the station is up, receive commands, periodic status, send the queue.
+static void mqttService(uint32_t now) {
+  static uint32_t lastTry = (uint32_t)-5000;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (mqtt.connected()) mqtt.loop();
+    else if (now - lastTry > 5000) { lastTry = now; connectMqtt(); }
+  }
+  if ((int32_t)(now - nextStatusMs) >= 0) { sendStatus(); nextStatusMs = now + STATUS_INTERVAL_S * 1000UL; }
+  flushQueue();
+}
+#else
+static void mqttBegin() {}
+static void mqttService(uint32_t) {}
 #endif
+
+// ============================================================================ WiFi station
 static void serviceNetwork(uint32_t now) {
-  static uint32_t lastMqttTry = (uint32_t)-5000;
   static bool staUp = false;
   static uint8_t apClients = 0;
   updateUniqueName();                               // follows the station IP
@@ -1741,23 +1684,17 @@ static void serviceNetwork(uint32_t now) {
     } else if (staSsid[0]) Console.printf("WiFi: lost \"%s\", reconnecting\n", staSsid);
     else Console.println("WiFi: left the network");
   }
+  // Reconnects are ours only (WiFi.setAutoReconnect(false)): every attempt scans all channels and briefly
+  // disturbs the access point, so they are spaced out, and never started while a page-triggered scan runs.
   if (staSsid[0] && !up) {
     const uint32_t every = staTries < STA_FAST_TRIES ? STA_RETRY_FAST_MS : STA_RETRY_SLOW_MS;
-    if (now - staLastTry > every && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {   // never abort a scan
+    if (now - staLastTry > every && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
       staLastTry = now;
       if (staTries < 255) staTries++;
       Console.printf("WiFi: not connected to \"%s\" (%s), retrying\n", staSsid, staStatusText());
       WiFi.disconnect(); WiFi.begin(staSsid, staPass);
     }
-    return;
   }
-#if MQTT_ENABLED
-  if (WiFi.status() != WL_CONNECTED) return;
-  if (!mqtt.connected()) { if (now - lastMqttTry > 5000) { lastMqttTry = now; connectMqtt(); } return; }
-  mqtt.loop();
-#else
-  (void)lastMqttTry;
-#endif
 }
 
 // ============================================================================ arduino entry points
@@ -1772,10 +1709,11 @@ void setup() {
   }
   pinMode(PIN_HEATER, OUTPUT);
   digitalWrite(PIN_HEATER, !HEATER_ACTIVE_LEVEL);
+  sensorMux = xSemaphoreCreateMutex();
 
   prefs.begin("ice", false);
   loadSettings();
-  conSave = prefs.isKey("con_save") && prefs.getUInt("con_save", 0);
+  conSave = prefs.getUInt("con_save", 0) == 1;
   bootCount = prefs.getUInt("boot", 0) + 1;
   prefs.putUInt("boot", bootCount);
   snprintf(deviceId, sizeof deviceId, "esp32-%012llx", (unsigned long long)ESP.getEfuseMac());
@@ -1787,13 +1725,16 @@ void setup() {
   dropOversizedFs(LOG_PARTITION_LABEL);
   if (!LittleFS.begin(true)) Console.println("WARNING: web filesystem mount failed, no web page");
   logFsMounted = LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL);
+  logReady = logFsMounted && dataLog.begin(logConfig());
   if (!logFsMounted)
     Console.println("WARNING: log filesystem mount failed (partition \"" LOG_PARTITION_LABEL "\" missing?), no data log");
-  logReady = dataLog.begin(logConfig());
-  Console.printf("Data log %s: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
-                logReady ? "ready" : "FAILED", (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(),
-                cfg.logEnabled ? "on" : "off", (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
-                (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
+  else if (!logReady)
+    Console.println("WARNING: data log directory not usable, no data log");
+  else
+    Console.printf("Data log ready: %lu records, %lu bytes, %s every %lu s, keep %lu h; flash %lu/%lu bytes used\n",
+                   (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(), cfg.logEnabled ? "on" : "off",
+                   (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
+                   (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
 
   loadNet();
   WiFi.persistent(false);              // credentials live in our NVS keys only, not in the WiFi driver's
@@ -1801,54 +1742,42 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   snprintf(apSsid, sizeof apSsid, "%s%s", AP_SSID_PREFIX, deviceId + strlen(deviceId) - 4);
   WiFi.softAP(apSsid, AP_PASS);
-  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { staLastReason = info.wifi_sta_disconnected.reason; },
-               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    const uint8_t reason = info.wifi_sta_disconnected.reason;
+    if (reason != 8) staLastReason = reason;   // 8 = ASSOC_LEAVE: our own WiFi.disconnect(), not a failure
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (!dnsServer.start(53, "*", IPAddress(192, 168, 4, 1)))
     Console.println("WARNING: DNS responder failed to start");
   sntp_set_time_sync_notification_cb([](struct timeval*) { clockSource = ClockSource::Ntp; });
   configTime(0, 0, "pool.ntp.org", "time.google.com");   // syncs whenever a network with internet is joined
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);        // serviceNetwork() retries with its own spacing
   if (staSsid[0]) WiFi.begin(staSsid, staPass);
   staLastTry = millis();
   startMdns();
   printNetSummary();
-#if MQTT_ENABLED
-  #ifdef MQTT_USE_TLS
-  netClient.setCACert(MQTT_CA_CERT);
-  #endif
-  mqtt.setServer(MQTT_HOST, MQTT_PORT);
-  mqtt.setCallback(onMqttMessage);
-  mqtt.setBufferSize(MQTT_BUFFER_BYTES);
-  mqtt.setKeepAlive(30);
-  mqtt.setSocketTimeout(5);
-#endif
+  mqttBegin();
   setupWeb();
 
-  rollMux = xSemaphoreCreateMutex();
   winQueue = xQueueCreate(WIN_QUEUE_LEN, sizeof(RawWindow));
   resetWindow();
 #ifdef ICE_HOST_TEST
   initSensors();
 #else
-  xTaskCreatePinnedToCore(sensorTask, "sensor", 4096, nullptr, 3, nullptr, 1);
+  xTaskCreatePinnedToCore(sensorTask, "sensor", SENSOR_TASK_STACK_BYTES, nullptr, 3, nullptr, 1);
 #endif
-  nextStatusMs = millis() + STATUS_INTERVAL_S * 1000UL;
 }
 
 void loop() {
-  uint32_t now = millis();
-  heaterTick(now);
+  const uint32_t now = millis();
   if (manualEnded(relayMan, now)) { relayApply(); Console.println("[out] manual relay test ended: relay automatic"); }
   readChipTemp(now);
   consoleService(now);
   dnsServer.processNextRequest();
   web.handleClient();
   serviceNetwork(now);
-  if (cmdInbox.length()) { String raw = cmdInbox; cmdInbox = ""; handleCommand(raw); }
   RawWindow w;
   while (xQueueReceive(winQueue, &w, 0) == pdTRUE) processWindow(w);
-  if ((int32_t)(now - nextStatusMs) >= 0) { sendStatus(); nextStatusMs = now + STATUS_INTERVAL_S * 1000UL; }
-  flushQueue();
+  mqttService(now);
   if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   delay(2);
 }

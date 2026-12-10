@@ -1,10 +1,6 @@
 data/
 .pio/
 secrets.h
-hostcheck/.deps/
-hostcheck/.harness
-hostcheck/out.tsv
-hostcheck/err.log
 
 # PlatformIO regenerates these with each machine's absolute paths
 .vscode/c_cpp_properties.json

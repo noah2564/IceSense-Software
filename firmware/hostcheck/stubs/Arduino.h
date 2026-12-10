@@ -22,9 +22,7 @@ typedef uint8_t byte;
 #define LOW 0
 #define OUTPUT 1
 #define INPUT 0
-#define ADC_11db 3
 #define WL_CONNECTED 3
-template <class T, class L, class H> T constrain(T x, L lo, H hi) { return x < lo ? (T)lo : (x > hi ? (T)hi : x); }
 
 class String {
  public:
@@ -61,19 +59,16 @@ struct SerialStub {
   void begin(int) {}
   void println(const char* t) { fprintf(stderr, "[serial] %s\n", t); }
   void printf(const char* f, ...) { va_list a; va_start(a, f); fprintf(stderr, "[serial] "); vfprintf(stderr, f, a); va_end(a); }
+  size_t write(const uint8_t* b, size_t n) { return fwrite(b, 1, n, stderr); }
 };
 extern SerialStub Serial;
 
-// ---- fake clock & sensors, driven by the harness
+// ---- fake clock, driven by the harness (sensors: Wire.h)
 extern uint32_t g_millis;
-extern double g_ntc_mv, g_res_mv, g_touch;
 inline uint32_t millis() { return g_millis; }
 inline void delay(uint32_t ms) { g_millis += ms; }
 inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
-inline void analogSetAttenuation(int) {}
-inline uint32_t analogReadMilliVolts(int pin) { return (uint32_t)(pin == 7 || pin == 35 ? g_ntc_mv : g_res_mv); }
-inline uint32_t touchRead(int) { return (uint32_t)g_touch; }
 inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
 
 struct EspStub {

@@ -10,8 +10,11 @@ lab tools can be developed without hardware.
 
 HTTP API (identical on the firmware):
     GET  /api/state             current values, state, parameters
-    GET  /api/history.csv       ring buffer of recent windows
-    GET  /api/raw               latest single sample of every sensor ("Raw readings" tab)
+    GET  /api/history.csv       ring buffer of recent windows (?since=<uptime_s>: only newer rows), columns
+                                uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,
+                                cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c (missing value = empty field)
+    GET  /api/raw               latest single sample of every sensor ("Raw readings" tab; firmware may add
+                                "amplitude_warning": true to the cap values, the simulator never does)
     POST /api/baseline          capture the clean-sensor baseline
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
@@ -74,8 +77,11 @@ HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
-CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request",
-               "cap_delta_pct", "res_log10", "temp_c", "cap_counts", "chip_temp_c", "cap_temp_c"]
+# /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
+CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
+               "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"]
+CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": "{:.3f}", "cap_counts": "{:.1f}",
+               "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}"}
 
 
 class VirtualDevice:
@@ -192,7 +198,7 @@ class VirtualDevice:
             relay_on = self._relay_on(out.defrost_request)
             w = {"uptime_s": round(self.t, 3), "seq": self.seq, "state": int(out.state),
                  "state_name": out.state.label, "thickness_mm": round(out.thickness_mm, 3),
-                 "defrost_request": out.defrost_request, "relay_on": relay_on,
+                 "defrost_request": out.defrost_request, "relay_on": relay_on, "heater_on": self._heater_on(),
                  "cap_delta_pct": None if math.isnan(cap_pct) else round(cap_pct, 3),
                  "res_log10": round(v["log10_ohm"], 4), "temp_c": round(v["temp_c"], 3),
                  "cap_counts": round(counts, 1)}
@@ -220,7 +226,7 @@ class VirtualDevice:
             return {
                 "device_id": self.device_id, "simulated": True, "fw": "sim",
                 "algorithm": {"name": ALGORITHM_NAME, "version": ALGORITHM_VERSION},
-                "uptime_s": int(self.t), "boot_count": self.boot_count, "seq": self.seq,
+                "uptime_s": int(self.t), "boot_count": self.boot_count,
                 "internal_temp_c": SIM_CHIP_TEMP_C,
                 **({"cap_temp_c": w["temp_c"]} if w["temp_c"] is not None else {}),
                 "state": w["state"], "state_name": w["state_name"],
@@ -421,15 +427,25 @@ class VirtualDevice:
                 self.clock_source = "manual"
         return self.state_json()
 
-    def history_csv(self) -> str:
+    @staticmethod
+    def _csv_field(col: str, v) -> str:
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            return ""
+        if isinstance(v, bool):
+            return "1" if v else "0"
+        return CSV_FORMATS[col].format(v) if col in CSV_FORMATS else str(v)
+
+    def history_csv(self, since: float | None = None) -> str:
+        """Firmware historyCsv(): all rows, or with since only rows with uptime_s > since (compared in tenths)."""
         with self.lock:
             rows = list(self.history)
+        since_ds = round(since * 10) if since is not None else None
         lines = [",".join(CSV_COLUMNS)]
         for w in rows:
+            if since_ds is not None and round(w["uptime_s"] * 10) <= since_ds:
+                continue
             w = {**w, "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"]}
-            lines.append(",".join(
-                "" if w[c] is None else ("1" if w[c] is True else "0" if w[c] is False else str(w[c]))
-                for c in CSV_COLUMNS))
+            lines.append(",".join(self._csv_field(c, w.get(c)) for c in CSV_COLUMNS))
         return "\n".join(lines) + "\n"
 
     def capture_baseline(self) -> dict:
@@ -478,9 +494,9 @@ class VirtualDevice:
 
     def set_manual(self, body: dict) -> dict:
         output, mode = body.get("output"), body.get("mode")
-        if mode not in ("auto", "on", "off"):
+        if not isinstance(mode, str) or mode not in ("auto", "on", "off"):
             raise ValueError("'mode' must be auto, on or off")
-        if output not in self.manual:
+        if not isinstance(output, str) or output not in self.manual:
             raise ValueError("'output' must be relay or heater")
         with self.lock:
             self.manual[output] = None if mode == "auto" else (mode, self.t + MANUAL_OUTPUT_S)
@@ -558,8 +574,17 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._send(200, page, "text/html; charset=utf-8")
             elif self.path == "/api/state":
                 self._json(dev.state_json())
-            elif self.path == "/api/history.csv":
-                self._send(200, dev.history_csv().encode(), "text/csv")
+            elif urlsplit(self.path).path == "/api/history.csv":
+                q = parse_qs(urlsplit(self.path).query)
+                since = None
+                if "since" in q:
+                    try:
+                        since = float(q["since"][0])
+                    except ValueError:
+                        since = 0.0          # firmware strtod(): unparseable -> 0
+                    if not math.isfinite(since):
+                        since = 0.0
+                self._send(200, dev.history_csv(since).encode(), "text/csv")
             elif self.path == "/api/raw":
                 self._json(dev.raw_json())
             elif self.path == "/api/log.csv":

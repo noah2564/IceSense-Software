@@ -19,13 +19,14 @@
   FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
 - I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75A 0x48 on Wire, MCP3426 0x68 on Wire, FDC2214 0x2B and
   LM75A 0x48 on Wire1. No boot scan, address search or ID probe (removed in refactor/fixed-i2c-addresses); the
-  drivers' own begin() still report a missing/wrong device.
+  boot lines still report a missing/wrong device.
 - FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
   (datasheet Table 7-37); waiting for DRDY timed out every read on the board (fix/fdc-drdy). ERROR_CONFIG 0x3820
   enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console
   "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
-- Boot init lines name each sensor ("Main PCB temperature sensor (LM75A, Wire 0x48) ok" or the first-read error).
+- Boot init lines name each sensor, incl. MCP3426 and FDC2214 ("Main PCB temperature sensor (LM75A, Wire 0x48) ok" or
+  "... failed: <reason>", `initLine()` in main.cpp).
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel
@@ -68,7 +69,7 @@
 - A temperature sensor fault no longer makes the state unknown; only a missing capacitance does.
 
 ## Temperature names on the page (feat/cap-board-temp)
-- `temp_c` (detector temperature, `TEMP_SOURCE_DETECTOR`, main-board LM75 on Wire by default) is labelled
+- `temp_c` (detector temperature, always the main-board LM75A on Wire; `TEMP_SOURCE_DETECTOR` was removed) is labelled
   "Main PCB temperature" on the page; protocol keys (`temp_c`, MQTT channel `temp-coil`) were left unchanged.
 - `cap_temp_c` = sensor-board LM75A on Wire1, "Capacitive temperature": raw latest read (`capTempC`, NAN on failure,
   key omitted), in `/api/state`, MQTT status `system` (schema too), last column of history CSV and data log (rows
@@ -120,7 +121,7 @@
 
 ## Raw readings (feat/raw-readings-tab)
 - Diagnostics polls `GET /api/raw` every 0.5 s only while it is open: `rawNow` in main.cpp holds every sensor's latest
-  single sample (written in `sensorTick()` under `rollMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
+  single sample (written in `sensorTick()` under `sensorMux`; `*Ms` = time of the last GOOD read, `*Ok`/`*Err` = latest attempt).
 - The chart function in index.html is `drawCharts`, not `history`: a global `history` hides `window.history`.
 - Raw tab colours the FDC STATUS (`fdcStatus()` in index.html): green = CH0_UNREADCONV and no error bit, red = ERR_WD,
   orange = ERR_AHW/ALW, grey = no result.
@@ -130,6 +131,31 @@
 - Charts show a fixed window (select: 5 / 15 / 30 min, default 5, saved in localStorage `icsWin`) ending at the newest
   row; the CSV still has the full HISTORY_LEN (30 min). X ticks are browser clock time (HH:MM, newest row = now),
   every 1 / 3 / 5 min; lines are clipped to the plot area.
+
+## Review cleanup (refactor/review-cleanup, 2026-12-10)
+- Heater runs in the sensor task: `heaterApply()` after every sample, under `sensorMux` (with `heat`, `heaterMan`);
+  web/loop read it via `heaterSnapshot()`. A long web download in loop() can no longer freeze the heater output.
+  `SENSOR_TASK_STACK_BYTES` 6144, `WIN_QUEUE_LEN` 32 (windows wait while loop() is blocked).
+- `saveConfig()` bumps `cfg.version` itself: never `cfg.version++` at a call site. `scheduleReboot()` for restarts.
+  `parseParams()` only validates/merges; callers apply + save once (MQTT `set_config` = one config_version).
+- MQTT code is entirely under `#if MQTT_ENABLED` (no-op `sendEvent/sendTelemetry/sendStatus`, `mqttBegin/mqttService`).
+  Commands run straight from the PubSubClient callback (replies are only queued). Schema 1.1.0 (`SCHEMA_VERSION`,
+  `MQTT_TOPIC_PREFIX` in config_advanced.h are used now). `include/secrets.h` has MQTT off, so check MQTT builds with
+  the host check (builds both) or a temp copy with `MQTT_ENABLED 1`.
+- One CSV row writer (`csvRow()`, columns `CSV_ROW_HEADER`) for history and data log: history now has `heater_on` and the
+  log's column order. `GET /api/history.csv?since=<uptime_s>` (compared in tenths) returns newer rows only; the page keeps
+  a 900-row cache and refetches in full on a `boot_count` change or uptime going backwards.
+- `/api/raw` cap values: `amplitude_warning: true` when the last good sample had CH0_ERR_AW.
+- WiFi: `WiFi.setAutoReconnect(false)`, `serviceNetwork()` is the only retry (its spacing protects the AP); disconnect
+  reason 8 (ASSOC_LEAVE = our own `WiFi.disconnect()`) is not stored as the failure reason.
+- Session cookie: `ice_sess=` must be at the start or after `;`/space.
+- Drivers: LM75A `readTemperatureC(float&)` -> bool; MCP3426 ctor takes address/bits/gain/Vref, `reset()`, sleeps the
+  conversion time (3/12/50 ms) before polling; FDC2214 `Config` = 7 registers, `begin(cfg, err)`,
+  `codeToFrequency(code, fref, CLOCK_DIVIDERS)`, `frequencyToCapacitancePf()`, `STATUS_*`/`DATA_*` bit constants.
+  `FDC2214_CONFIG_CH0` is built from `FDC2214_USE_EXTERNAL_CLKIN` (`#ifndef`, so `-D` works).
+- `resistive_model.h` inverts the divider in closed form (no bisection); `tests/test_resistive_model.py` compares.
+- Data log: after a partial write the next append first ends the broken line with `\n`.
+- Host check: the output test forces the heater OFF (thermostat has it on below 5 C from ~10 s); Wire stub LM75 is 9-bit.
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).

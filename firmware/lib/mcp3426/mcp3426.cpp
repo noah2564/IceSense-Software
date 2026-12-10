@@ -1,93 +1,69 @@
 #include "mcp3426.h"
 
 #include <Arduino.h>
-#include <math.h>
 
-bool MCP3426::begin(uint16_t timeoutMs, Error& error) {
-  return reset(timeoutMs, error);
+const char* MCP3426::errorName(Error e) {
+  static const char* const n[] = {"ok", "I2C error (no answer)", "no conversion ready (timeout)", "invalid config"};
+  return (size_t)e < sizeof n / sizeof *n ? n[(size_t)e] : "error";
 }
 
-bool MCP3426::reset(uint16_t timeoutMs, Error& error) {
-  wire_.setTimeOut(timeoutMs);
+bool MCP3426::reset(Error& error) {
   wire_.beginTransmission(0x00);
   wire_.write((uint8_t)0x06);
-  if (wire_.endTransmission() != 0) {
-    error = Error::I2c;
-    return false;
-  }
-  error = Error::None;
-  return true;
+  error = wire_.endTransmission() == 0 ? Error::None : Error::I2c;
+  return error == Error::None;
 }
 
-bool MCP3426::readVoltage(uint8_t channel, uint8_t resolutionBits, uint8_t gain, bool continuous,
-                          uint16_t timeoutMs, float referenceV, int32_t& code, float& volts,
-                          bool& saturated, Error& error) {
-  if (channel > 1 || (resolutionBits != 12 && resolutionBits != 14 && resolutionBits != 16) ||
-      (gain != 1 && gain != 2 && gain != 4 && gain != 8)) {
+bool MCP3426::readVoltage(uint8_t channel, int32_t& code, float& volts, bool& saturated, Error& error) {
+  const int rate = bits_ == 12 ? 0 : bits_ == 14 ? 1 : bits_ == 16 ? 2 : -1;
+  const int pga = gain_ == 1 ? 0 : gain_ == 2 ? 1 : gain_ == 4 ? 2 : gain_ == 8 ? 3 : -1;
+  if (channel > 1 || rate < 0 || pga < 0) {
     error = Error::InvalidConfig;
     return false;
   }
-
-  const uint8_t rate = resolutionBits == 12 ? 0 : (resolutionBits == 14 ? 1 : 2);
-  const uint8_t config = (uint8_t)(0x80 | (channel << 5) | (continuous ? 0x10 : 0) | (rate << 2) |
-                                   (gain == 1 ? 0 : (gain == 2 ? 1 : (gain == 4 ? 2 : 3))));
   wire_.beginTransmission(address_);
-  wire_.write(config);
+  wire_.write((uint8_t)(0x80 | (channel << 5) | (rate << 2) | pga));   // start a one-shot conversion
   if (wire_.endTransmission() != 0) {
     error = Error::I2c;
     return false;
   }
 
+  // Datasheet data rates (min-typ-max SPS): 12 bit 176-240-328, 14 bit 44-60-82, 16 bit 11-15-20. Sleep for the
+  // fastest possible conversion before the first poll, give up after the slowest one plus a margin.
+  static const uint16_t kFirstPollMs[] = {3, 12, 50}, kTimeoutMs[] = {8, 25, 95};
   const uint32_t started = millis();
-  uint8_t high = 0, low = 0, status = 0;
+  delay(kFirstPollMs[rate]);
+  uint8_t high = 0, low = 0;
   for (;;) {
-    if (wire_.requestFrom(address_, (uint8_t)3) == 3) {
-      high = (uint8_t)wire_.read();
-      low = (uint8_t)wire_.read();
-      status = (uint8_t)wire_.read();
-      if ((status & 0x80) == 0) break;
-    } else {
+    if (wire_.requestFrom(address_, (uint8_t)3) != 3) {
       error = Error::I2c;
       return false;
     }
-    if ((uint32_t)(millis() - started) >= timeoutMs) {
+    high = (uint8_t)wire_.read();
+    low = (uint8_t)wire_.read();
+    if ((wire_.read() & 0x80) == 0) break;   // RDY bit cleared: the result is new
+    if ((uint32_t)(millis() - started) >= kTimeoutMs[rate]) {
       error = Error::Timeout;
       return false;
     }
     delay(1);
   }
 
-  if (!decodeCode(((uint16_t)high << 8) | low, resolutionBits, code, error)) return false;
-  const int32_t positiveLimit = (1L << (resolutionBits - 1)) - 1;
-  const int32_t negativeLimit = -(1L << (resolutionBits - 1));
-  saturated = code == positiveLimit || code == negativeLimit;
-  if (!codeToVolts(code, resolutionBits, gain, referenceV, volts, error)) return false;
-  error = saturated ? Error::Saturated : Error::None;
+  code = decodeCode(((uint16_t)high << 8) | low, bits_);
+  const int32_t full = 1L << (bits_ - 1);
+  saturated = code == full - 1 || code == -full;
+  volts = codeToVolts(code, bits_, gain_, referenceV_);
+  error = Error::None;
   return true;
 }
 
-bool MCP3426::decodeCode(uint16_t raw, uint8_t resolutionBits, int32_t& code, Error& error) {
-  if (resolutionBits != 12 && resolutionBits != 14 && resolutionBits != 16) {
-    error = Error::InvalidConfig;
-    return false;
-  }
+int32_t MCP3426::decodeCode(uint16_t raw, uint8_t resolutionBits) {
   const uint32_t mask = (1UL << resolutionBits) - 1;
   uint32_t value = raw & mask;
   if (value & (1UL << (resolutionBits - 1))) value |= ~mask;
-  code = (int32_t)value;
-  error = Error::None;
-  return true;
+  return (int32_t)value;
 }
 
-bool MCP3426::codeToVolts(int32_t code, uint8_t resolutionBits, uint8_t gain, float referenceV,
-                          float& volts, Error& error) {
-  if ((resolutionBits != 12 && resolutionBits != 14 && resolutionBits != 16) ||
-      (gain != 1 && gain != 2 && gain != 4 && gain != 8) || !(referenceV > 0.0f)) {
-    error = Error::InvalidConfig;
-    return false;
-  }
-  const float fullScaleCode = (float)(1UL << (resolutionBits - 1));
-  volts = ((float)code * referenceV) / (fullScaleCode * gain);
-  error = Error::None;
-  return true;
+float MCP3426::codeToVolts(int32_t code, uint8_t resolutionBits, uint8_t gain, float referenceV) {
+  return ((float)code * referenceV) / ((float)(1UL << (resolutionBits - 1)) * gain);
 }

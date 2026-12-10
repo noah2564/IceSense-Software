@@ -43,8 +43,8 @@ always carry `boot` and `uptime_s`. `pio run -t uploadfs` only rewrites the web 
 can erase it.
 
 ### Serial console on the web page
-Card "Serial console" (Diagnostics tab) shows everything the device prints on its serial port since it started (boot line, I2C scan,
-sensor detection, `[E][Wire...]` core errors, WiFi), so a missing sensor is visible without a USB cable. The device
+Card "Serial console" (Diagnostics tab) shows everything the device prints on its serial port since it started (boot line,
+one "ok"/"failed" line per sensor, `[E][Wire...]` core errors, WiFi), so a missing sensor is visible without a USB cable. The device
 keeps the last 32 kB in RAM; that RAM survives a crash or software restart (not a power cycle), so the page still
 shows the last lines before it, under a `---- restart (panic) ----` line. Not shown: the ROM boot text and the
 crash backtrace itself (the chip prints those straight to the UART). Opt-in "Save to flash" writes each boot's output
@@ -71,8 +71,8 @@ Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
 are listed there; rarely changed internals are in `config_advanced.h`). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
 GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
-Bus A (`Wire`) connects the main-board LM75A at `0x48` and, via J2, the MCP3426 resistive ADC (expected `0x68`,
-scanned at boot). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
+Bus A (`Wire`) connects the main-board LM75A at `0x48` and, via J2, the MCP3426 resistive ADC at `0x68`
+(addresses fixed in `config.h`, no scan). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
 `0x48`. Both buses run at 400 kHz with external I2C pull-ups. FDC2214 SD is active HIGH, so GPIO4 is driven
 LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a sample is ready when CH0_UNREADCONV is set) and INTB is disabled.
 
@@ -96,7 +96,7 @@ but resistance and `res_log10` remain unavailable on-device until the resistive 
 
 Open hardware items: check that Q1 turns fully on with a 3.3 V gate
 (BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); identify the resistive
-excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 40 MHz single-channel
+excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
 reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 
 ## Research phase

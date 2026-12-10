@@ -64,6 +64,7 @@ check(state_at(12).get("cap_temp_c") is not None, "capacitive (sensor-board LM75
 raw = {x["id"]: x for x in json.loads(find(12, "GET", "/api/raw")[5])["sensors"]}
 check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"] and all(x["ok"] for x in raw.values()),
       "/api/raw lists all six sensors, all read fine")
+check("amplitude_warning" not in raw["cap"]["values"], "no FDC amplitude warning flagged without one")
 check(raw["temp_main"]["values"]["temp_c"] is not None and raw["cap"]["values"]["code"] > 0
       and raw["cap"]["values"]["freq_hz"] > 0 and raw["cap"]["values"]["status"] == "0x0008"
       and raw["res_front"]["values"]["ohm"] > 0 and raw["res_back"]["values"]["adc_code"] is not None,
@@ -97,8 +98,15 @@ check(s450["defrost_request"] and relay(s450) == (True, True), "relay closes on 
 check(s450["state_name"] == "ice" and s450["thickness_calibrated"] is False, "state 'ice', thickness flagged uncalibrated")
 s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
+hist_cols = "uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c"
 csv = find(630, "GET", "/api/history.csv")[5]
-check(csv.startswith("uptime_s,state,state_name,thickness_mm,defrost_request,cap_delta_pct,res_log10,temp_c,cap_counts"), "history CSV has the agreed columns")
+check(csv.startswith(hist_cols), "history CSV has the agreed columns (same order as the data log)")
+def hist_uptimes(text): return [float(l.split(",")[0]) for l in text.split(" ")[1:] if l]
+full = hist_uptimes(csv)
+since = find(630, "GET", "/api/history.csv?since=600")[5]
+newer = hist_uptimes(since)
+check(since.startswith(hist_cols) and newer and all(u > 600 for u in newer) and newer == [u for u in full if u > 600],
+      f"/api/history.csv?since=600 returns only the newer rows ({len(newer)} of {len(full)})")
 # ---- on-device data log and wall clock
 def posts(path, t): return [r for r in rows if r[1] == "POST" and r[2] == path and int(r[0]) == t]
 cfg = posts("/api/log", 2)
@@ -134,11 +142,14 @@ check(cleared and json.loads(cleared[0][5])["log"]["records"] == 0 and
 man = posts("/api/manual", 35)
 check([r[4] for r in man] == ["200", "409", "400", "400"],
       "manual output: heater accepted, relay refused without a relay pin (409), bad mode / output rejected")
+before = [r["heater_on"] for r in recs if 20 <= float(r["uptime_s"]) < 35]
+check(before and all(h == "1" for h in before), "thermostat has the heater on below 5 C (log, before the test)")
 h36 = state_at(36)["heater"]
-check(h36["on"] and h36["manual"] == "on" and 0 < h36["manual_left_s"] <= 600 and h36["hard_max_c"] == 35,
-      "forced heater is on, with the time left until automatic")
-check(all(r["heater_on"] == "1" for r in recs if 37 <= float(r["uptime_s"]) <= 630), "data log records the forced heater")
-check("manual" not in state_at(637)["heater"], "forced heater back to automatic after 10 min")
+check(not h36["on"] and h36["manual"] == "off" and 0 < h36["manual_left_s"] <= 600 and h36["hard_max_c"] == 35,
+      "heater forced off over the thermostat, with the time left until automatic")
+check(all(r["heater_on"] == "0" for r in recs if 37 <= float(r["uptime_s"]) <= 630), "data log records the forced-off heater")
+h637 = state_at(637)["heater"]
+check("manual" not in h637 and h637["on"], "heater back to the thermostat (on) after 10 min")
 rs = posts("/api/restart", 639)
 check(rs and rs[0][4] == "200" and json.loads(rs[0][5])["restarting"] is True, "restart request accepted")
 # ---- WiFi station + mDNS name

@@ -69,8 +69,8 @@
 // =====================================================================================================
 // Temperature and heater
 // =====================================================================================================
-#define TEMP_SOURCE_DETECTOR      0     // 0 = main board LM75A (Wire), 1 = sensor board LM75A (Wire1)
-#define TEMP_SOURCE_HEATER        0
+// Detection reports the main-board LM75A as temp_c ("Main PCB temperature"); the sensor-board LM75A is cap_temp_c.
+#define TEMP_SOURCE_HEATER        0     // heater thermostat input: 0 = main board LM75A (Wire), 1 = sensor board (Wire1)
 #define TEMP_READ_INTERVAL_MS     300   // LM75A converts in up to 300 ms
 
 // TODO: placeholders, choose your own
@@ -104,7 +104,6 @@
 #define MCP3426_CHANNEL_BACK      1     // Assumed CH2 = IN2+ back node minus IN2- reference
 #define MCP3426_RESOLUTION_BITS   14    // 14-bit / 60 SPS leaves time for two-channel scans
 #define MCP3426_GAIN              1     // PGA x1; raise only after measuring the real front end
-#define MCP3426_CONTINUOUS        0     // One-shot conversion
 
 #define RES_R_FIXED_OHM           1.0e6
 #define RES_R_REF_TOP_OHM         40.0e3
@@ -117,8 +116,9 @@
 // =====================================================================================================
 // Capacitive channel: FDC2214 channel 0 (register values, datasheet SNOSCZ5)
 // =====================================================================================================
-#define FDC2214_DEBUG              0     // 1 = log code, inferred frequency and tank capacitance
+#ifndef FDC2214_USE_EXTERNAL_CLKIN
 #define FDC2214_USE_EXTERNAL_CLKIN 0     // 0 = internal oscillator (CONFIG.REF_CLK_SRC=0); 1 only with a clock on CLKIN
+#endif
 #define FDC2214_REFERENCE_CLOCK_HZ 43400000UL // internal oscillator, typ 43.4 MHz (35-55 MHz, datasheet 6.5)
 
 #define FDC2214_RCOUNT_CH0         0x60AC // (24748*16+4)/43.4 MHz = 9.1 ms per conversion (~110 SPS). Must be >= 0x0100
@@ -136,9 +136,9 @@
 // (STATUS.ERR_WD). With 0x0000 the chip reports no errors at all. DRDY_2INT stays 0, so STATUS.DRDY never
 // sets: the driver polls STATUS.CH0_UNREADCONV instead. INTB stays off (CONFIG.INTB_DIS).
 #define FDC2214_ERROR_CONFIG       0x3820
-#define FDC2214_TANK_SETTINGS_VALID 1    // 0 = the values above are not measured yet: the FDC2214 is not started
 
-// Tank: capacitance = 1 / ((2 pi f)^2 L) minus the fixed C. First estimates; 0 disables the pF conversion.
+// Tank, only for the pF values on the Raw readings tab: tank pF = 1 / ((2 pi f)^2 L), sensor pF = tank pF minus
+// the fixed C. First estimates; L = 0 hides both values.
 #define FDC_TANK_L_UH              18.5
 #define FDC_TANK_C_PF              39.0
 

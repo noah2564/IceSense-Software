@@ -189,7 +189,7 @@ int main() {
       http("POST", "/api/console", R"({"save":false})");
     }
     if (at(35, 34)) {                                                               // output test on the Diagnostics tab
-      http("POST", "/api/manual", R"({"output":"heater","mode":"on"})");
+      http("POST", "/api/manual", R"({"output":"heater","mode":"off"})");          // thermostat has it on (< 5 C)
       http("POST", "/api/manual", R"({"output":"relay","mode":"on"})");            // PIN_RELAY -1: no relay -> 409
       http("POST", "/api/manual", R"({"output":"heater","mode":"maybe"})");
       http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
@@ -217,7 +217,7 @@ int main() {
     if (at(60, 16))  http("GET", "/api/state");                                     // clear period, relay disabled
     if (at(450, 15)) http("GET", "/api/state");                                    // ice, relay enabled
     if (at(300, 12)) http("GET", "/api/state");                                    // ice period
-    if (at(630, 13)) { http("GET", "/api/state"); http("GET", "/api/history.csv"); }
+    if (at(630, 13)) { http("GET", "/api/state"); http("GET", "/api/history.csv"); http("GET", "/api/history.csv?since=600"); }
     if (at(631, 14)) {
 #if MQTT_ENABLED
       char buf[300];

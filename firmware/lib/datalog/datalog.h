@@ -60,7 +60,8 @@ class DataLog {
   struct Seg { uint32_t index; uint32_t lines; uint32_t bytes; bool closed; bool closedName; };
   void segPath(char* out, size_t n, const Seg& s) const;
   uint32_t targetSegLines() const;
-  bool openNewSegment();
+  void openNewSegment();
+  bool renameClosed(Seg& s);
   void rollOver();
   void trim();
   bool dropOldest();
@@ -77,4 +78,5 @@ class DataLog {
   uint64_t bytes_ = 0;
   uint32_t lastPeriodicMs_ = 0;
   bool havePeriodic_ = false;
+  bool needNewline_ = false;              // open segment ends in a fragment of a short write
 };

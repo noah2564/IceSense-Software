@@ -1,43 +1,18 @@
 #include "lm75a.h"
 
-#include <math.h>
-
-bool LM75A::begin(uint16_t timeoutMs, Error& error) {
-  wire_.setTimeOut(timeoutMs);
-  float temperatureC;
-  return readTemperatureC(temperatureC, error);
-}
-
-bool LM75A::readTemperatureC(float& temperatureC, Error& error) {
+bool LM75A::readTemperatureC(float& temperatureC) {
   wire_.beginTransmission(address_);
   wire_.write((uint8_t)0x00);
-  if (wire_.endTransmission(false) != 0) {
-    error = Error::I2c;
-    return false;
-  }
-  if (wire_.requestFrom(address_, (uint8_t)2) != 2) {
-    error = Error::I2c;
-    return false;
-  }
+  if (wire_.endTransmission(false) != 0 || wire_.requestFrom(address_, (uint8_t)2) != 2) return false;
   const uint16_t raw = ((uint16_t)wire_.read() << 8) | (uint8_t)wire_.read();
-  return codeToC(raw, temperatureC, error);
+  temperatureC = codeToC(raw);
+  return true;
 }
 
-bool LM75A::codeToC(uint16_t rawRegister, float& temperatureC, Error& error) {
-  /*int16_t code = (int16_t)(rawRegister >> 5);
-  if (code & 0x0400) code |= (int16_t)0xF800;
-  temperatureC = code * 0.125f;*/
-
-  // LM75A: 9-bit two's complement, 0.5 degC per step; lower bits are undefined, so ignore them.
-  // Also reads LM75B correctly, just at 0.5 degC resolution.
+// 9-bit two's complement, 0.5 degC per step; the lower bits are undefined on the LM75A, so they are ignored.
+// Also reads an LM75B correctly, just at 0.5 degC resolution.
+float LM75A::codeToC(uint16_t rawRegister) {
   int16_t code = (int16_t)(rawRegister >> 7);
   if (code & 0x0100) code |= (int16_t)0xFE00;
-  temperatureC = code * 0.5f;
-  
-  if (!isfinite(temperatureC)) {
-    error = Error::InvalidData;
-    return false;
-  }
-  error = Error::None;
-  return true;
+  return code * 0.5f;
 }

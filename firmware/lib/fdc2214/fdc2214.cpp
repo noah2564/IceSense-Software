@@ -17,30 +17,35 @@ constexpr uint8_t REG_RESET_DEV = 0x1C;
 constexpr uint8_t REG_DRIVE_CURRENT_CH0 = 0x1E;
 constexpr uint8_t REG_MANUFACTURER_ID = 0x7E;
 constexpr uint8_t REG_DEVICE_ID = 0x7F;
-// STATUS (0x18), datasheet SNOSCZ5 Table 7-36. DRDY (bit 6) is deliberately not used: the chip only sets it
-// when ERROR_CONFIG.DRDY_2INT is 1 (Table 7-37). CH0_UNREADCONV is set by every finished conversion and
-// cleared by reading DATA_CH0, so it is the "new sample" flag. ERR_WD needs ERROR_CONFIG.WD_ERR2INT.
-constexpr uint16_t STATUS_ERR_WD = 1u << 11;
-constexpr uint16_t STATUS_CH0_UNREAD_CONVERSION = 1u << 3;
-// DATA_CH0 (0x00) flags, Table 7-12: reported only with ERROR_CONFIG.WD_ERR2OUT / AH_WARN2OUT / AL_WARN2OUT.
-constexpr uint16_t DATA_ERR_WD = 1u << 13;
-constexpr uint16_t DATA_ERR_AW = 1u << 12;
 constexpr uint16_t DATA_MSB_MASK = 0x0FFF;
 constexpr uint32_t CODE_MASK = 0x0FFFFFFF;  // 0x0000000 = under range, 0xFFFFFFF = over range (Table 7-4)
+constexpr uint32_t WAKE_DELAY_MS = 2;       // after SD goes LOW and after RESET_DEV (datasheet: >= 2 ms)
 constexpr double PI_VALUE = 3.14159265358979323846;
+
+// CLOCK_DIVIDERS: FIN_SEL (bits 13:12) 01 = divide by 1, 10 = divide by 2; FREF_DIVIDER (bits 9:0) >= 1.
+uint8_t inputDivider(uint16_t clockDividers) {
+  const uint16_t finSel = (clockDividers >> 12) & 0x03;
+  return finSel == 1 ? 1 : finSel == 2 ? 2 : 0;
+}
+uint16_t referenceDivider(uint16_t clockDividers) { return clockDividers & 0x03FF; }
+}  // namespace
+
+const char* FDC2214::errorName(Error e) {
+  static const char* const n[] = {"ok", "I2C error", "no conversion ready (timeout)", "wrong manufacturer ID",
+                                  "wrong device ID", "sensor not oscillating / error flag", "invalid config",
+                                  "result out of range"};
+  return (size_t)e < sizeof n / sizeof *n ? n[(size_t)e] : "error";
 }
 
-bool FDC2214::begin(const Config& config, uint16_t i2cTimeoutMs, uint16_t powerupDelayMs,
-                    uint16_t resetDelayMs, Error& error) {
-  wire_.setTimeOut(i2cTimeoutMs);
+bool FDC2214::begin(const Config& config, Error& error) {
   pinMode(shutdownPin_, OUTPUT);
   digitalWrite(shutdownPin_, HIGH);
   delay(1);
   digitalWrite(shutdownPin_, LOW);
-  delay(powerupDelayMs < 2 ? 2 : (powerupDelayMs > 5 ? 5 : powerupDelayMs));
+  delay(WAKE_DELAY_MS);
 
   if (!writeRegister(REG_RESET_DEV, 0x8000, error)) return false;
-  delay(resetDelayMs < 2 ? 2 : (resetDelayMs > 5 ? 5 : resetDelayMs));
+  delay(WAKE_DELAY_MS);
 
   uint16_t id = 0;
   if (!readRegister(REG_MANUFACTURER_ID, id, error)) return false;
@@ -54,14 +59,7 @@ bool FDC2214::begin(const Config& config, uint16_t i2cTimeoutMs, uint16_t poweru
     return false;
   }
 
-  if (!config.tankSettingsValid) {
-    // RESET_DEV restores the datasheet default sleep mode; CONFIG is intentionally not written.
-    error = Error::NotConfigured;
-    return false;
-  }
-  const uint16_t finSelect = (config.clockDividers >> 12) & 0x03;
-  const uint16_t frefDivider = config.clockDividers & 0x03FF;
-  if (config.rcount < 0x0100 || (finSelect != 0x01 && finSelect != 0x02) || frefDivider < 1) {
+  if (config.rcount < 0x0100 || !inputDivider(config.clockDividers) || !referenceDivider(config.clockDividers)) {
     error = Error::InvalidConfig;
     return false;
   }
@@ -90,7 +88,7 @@ bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
       error = Error::DeviceStatus;
       return false;
     }
-    if (status & STATUS_CH0_UNREAD_CONVERSION) break;
+    if (status & STATUS_CH0_UNREADCONV) break;
     if ((uint32_t)(millis() - started) >= timeoutMs) {
       error = Error::Timeout;
       return false;
@@ -117,36 +115,18 @@ bool FDC2214::readCode(uint32_t timeoutMs, uint32_t& code, Error& error) {
   return true;
 }
 
-bool FDC2214::codeToFrequency(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
-                              uint8_t inputDivider, float& frequencyHz, Error& error) {
-  if (code > CODE_MASK || !(referenceClockHz > 0.0f) || referenceDivider == 0 || inputDivider == 0) {
-    error = Error::InvalidConfig;
-    return false;
-  }
-  frequencyHz = (float)(((double)code * referenceClockHz * inputDivider) /
-                        (268435456.0 * referenceDivider));
-  error = Error::None;
-  return true;
+float FDC2214::codeToFrequency(uint32_t code, float referenceClockHz, uint16_t clockDividers) {
+  const uint8_t in = inputDivider(clockDividers);
+  const uint16_t ref = referenceDivider(clockDividers);
+  if (code > CODE_MASK || !(referenceClockHz > 0.0f) || !in || !ref) return NAN;
+  return (float)(((double)code * referenceClockHz * in) / (268435456.0 * ref));
 }
 
-bool FDC2214::codeToCapacitancePf(uint32_t code, float referenceClockHz, uint16_t referenceDivider,
-                                  uint8_t inputDivider, float inductanceUh, float tankCapacitancePf,
-                                  float& capacitancePf, Error& error) {
-  if (!(inductanceUh > 0.0f) || tankCapacitancePf < 0.0f) {
-    error = Error::InvalidConfig;
-    return false;
-  }
-  float frequencyHz;
-  if (!codeToFrequency(code, referenceClockHz, referenceDivider, inputDivider, frequencyHz, error)) return false;
-  if (!(frequencyHz > 0.0f)) { error = Error::InvalidConfig; return false; }
-  const double inductanceH = inductanceUh * 1.0e-6;
-  capacitancePf = (float)(1.0e12 / (4.0 * PI_VALUE * PI_VALUE * inductanceH * frequencyHz * frequencyHz) - tankCapacitancePf);
-  if (!isfinite(capacitancePf) || capacitancePf < 0.0f) {
-    error = Error::InvalidConfig;
-    return false;
-  }
-  error = Error::None;
-  return true;
+float FDC2214::frequencyToCapacitancePf(float frequencyHz, float inductanceUh, float fixedCapacitancePf) {
+  if (!(frequencyHz > 0.0f) || !(inductanceUh > 0.0f)) return NAN;
+  const double c = 1.0e12 / (4.0 * PI_VALUE * PI_VALUE * inductanceUh * 1.0e-6 * frequencyHz * frequencyHz) -
+                   fixedCapacitancePf;
+  return isfinite(c) && c >= 0 ? (float)c : NAN;
 }
 
 bool FDC2214::writeRegister(uint8_t reg, uint16_t value, Error& error) {
@@ -154,12 +134,8 @@ bool FDC2214::writeRegister(uint8_t reg, uint16_t value, Error& error) {
   wire_.write(reg);
   wire_.write((uint8_t)(value >> 8));
   wire_.write((uint8_t)value);
-  if (wire_.endTransmission() != 0) {
-    error = Error::I2c;
-    return false;
-  }
-  error = Error::None;
-  return true;
+  error = wire_.endTransmission() == 0 ? Error::None : Error::I2c;
+  return error == Error::None;
 }
 
 bool FDC2214::readRegister(uint8_t reg, uint16_t& value, Error& error) {

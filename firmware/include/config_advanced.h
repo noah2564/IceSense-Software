@@ -3,8 +3,8 @@
 // Rarely changed; the hardware and the tuning values are in config.h, which includes this file.
 
 // ---- Protocol (changing these breaks existing MQTT consumers)
-#define SCHEMA_VERSION            "1.0.0"
-#define MQTT_TOPIC_PREFIX         "ice/v1"
+#define SCHEMA_VERSION            "1.1.0"   // schema/ice-sensing.schema.jsonc $id
+#define MQTT_TOPIC_PREFIX         "ice/v1"  // topics: <prefix>/<device_id>/<message_type>
 #define STATUS_INTERVAL_S         60      // MQTT status message period
 #define OUTQ_MAX                  20      // messages kept in RAM while offline (oldest dropped first)
 #define MQTT_BUFFER_BYTES         4096
@@ -12,34 +12,22 @@
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10
-#define WIN_QUEUE_LEN             8       // finished windows waiting for the main loop
+#define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~1 min at 2 s; a long
+                                          // log download blocks the loop, the sensor task keeps measuring)
+#define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heater, console printf buffers
 #define CHIP_TEMP_INTERVAL_MS     1000UL  // ESP32 on-die temperature sensor read interval (internal_temp_c)
 
 // ---- MCP3426 chip constants (datasheet)
-#define MCP3426_CONVERSION_TIMEOUT_MS 25  // 14-bit conversion is about 16.7 ms
 #define MCP3426_REFERENCE_V       2.048   // internal reference, volts
 #define MCP3426_ZIN_DIFF_OHM_X1   2.25e6  // differential input impedance at PGA x1; the model divides by gain
 #define MCP3426_ZIN_CM_OHM        25.0e6  // common-mode impedance from each ADC input to ground
 
-// ---- FDC2214 timing and CONFIG register (0x1A) bit fields
-#define FDC2214_POWERUP_DELAY_MS  2       // TI requires >= 2 ms after SD goes LOW
-#define FDC2214_RESET_DELAY_MS    2       // reset settling wait
+// ---- FDC2214 timing and CONFIG register (0x1A, Table 7-35)
 #define FDC2214_CONVERSION_TIMEOUT_MS 20  // bounds sensor task latency so two 14-bit ADC reads fit under 100 ms
-#define FDC2214_CONFIG_ACTIVE_CHAN_CH0       (0u << 14)
-#define FDC2214_CONFIG_SLEEP_MODE_EN         (0u << 13)
-#define FDC2214_CONFIG_RESERVED_BIT12        (1u << 12)
-#define FDC2214_CONFIG_SENSOR_ACTIVATE_SEL   (0u << 11)
-#define FDC2214_CONFIG_RESERVED_BIT10        (1u << 10)
-#define FDC2214_CONFIG_REF_CLK_SRC           ((unsigned)(FDC2214_USE_EXTERNAL_CLKIN) << 9)
-#define FDC2214_CONFIG_RESERVED_BIT8         (0u << 8)
-#define FDC2214_CONFIG_INTB_DIS              (1u << 7)
-#define FDC2214_CONFIG_HIGH_CURRENT_DRV      (0u << 6)
-#define FDC2214_CONFIG_RESERVED_LOW          0x0001u
-#define FDC2214_CONFIG_CH0  (FDC2214_CONFIG_ACTIVE_CHAN_CH0 | FDC2214_CONFIG_SLEEP_MODE_EN | \
-                             FDC2214_CONFIG_RESERVED_BIT12 | FDC2214_CONFIG_SENSOR_ACTIVATE_SEL | \
-                             FDC2214_CONFIG_RESERVED_BIT10 | FDC2214_CONFIG_REF_CLK_SRC | \
-                             FDC2214_CONFIG_RESERVED_BIT8 | FDC2214_CONFIG_INTB_DIS | \
-                             FDC2214_CONFIG_HIGH_CURRENT_DRV | FDC2214_CONFIG_RESERVED_LOW)
+// ACTIVE_CHAN = CH0, SLEEP_MODE_EN = 0, reserved bit 12 = 1, SENSOR_ACTIVATE_SEL = 0 (full current), reserved
+// bit 10 = 1, REF_CLK_SRC (bit 9) = FDC2214_USE_EXTERNAL_CLKIN, INTB_DIS (bit 7) = 1, HIGH_CURRENT_DRV = 0,
+// reserved bits 5:0 = 000001.
+#define FDC2214_CONFIG_CH0  (0x1481u | ((unsigned)(FDC2214_USE_EXTERNAL_CLKIN) << 9))
 
 // ---- Serial console on the web page (/api/console)
 #define CONSOLE_RING_BYTES        32768   // RAM copy of the serial output (power of two); survives software resets
@@ -77,6 +65,9 @@
 #define LOG_DEFAULT_ENABLED       1
 #define LOG_DEFAULT_INTERVAL_S    60      // 2..3600 s
 #define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full
-#define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free for the web pages and LittleFS itself
-#define LOG_CSV_HEADER "boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request," \
-                       "heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c\n"
+#define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free on the log partition for LittleFS itself (and console files)
+// Columns of one window, shared by the data log and the chart history (/api/history.csv).
+#define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
+                       "res_log10,temp_c,chip_temp_c,cap_temp_c\n"
+#define LOG_CSV_HEADER     "boot,uptime_s,time_utc,trigger," CSV_ROW_HEADER
+#define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_HEADER

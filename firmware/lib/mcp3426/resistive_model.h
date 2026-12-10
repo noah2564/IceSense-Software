@@ -68,18 +68,23 @@ inline bool resistanceFromVoltageDiff(double measuredVoltageDiffV, double gain, 
     return true;
   }
 
-  const double logMinimum = std::log10(model.minimumOhm);
-  const double logMaximum = std::log10(model.maximumOhm);
-  double low = logMinimum;
-  double high = logMaximum;
-  for (int iteration = 0; iteration < 64; iteration++) {
-    const double midpoint = (low + high) * 0.5;
-    double predictedVoltage = 0;
-    if (!voltageDiffForResistance(std::pow(10.0, midpoint), gain, model, predictedVoltage)) return false;
-    if (predictedVoltage < measuredVoltageDiffV) low = midpoint;
-    else high = midpoint;
-  }
-  estimate.resistanceOhm = std::pow(10.0, (low + high) * 0.5);
+  // Closed form: V - offset = (K - Ir*Gs) / (D0 + Nd*Gs)  =>  Gs = (K - y*D0) / (y*Nd + Ir).
+  const double differentialConductance = gain / model.differentialInputOhmAtGain1;
+  const double commonModeConductance = 1.0 / model.commonModeInputOhm;
+  const double pFixed = 1.0 / model.fixedOhm + differentialConductance + commonModeConductance;
+  const double nDiagonal = 1.0 / model.referenceTopOhm + 1.0 / model.referenceBottomOhm +
+                           differentialConductance + commonModeConductance;
+  const double sensorCurrent = model.supplyV / model.fixedOhm;
+  const double referenceCurrent = model.supplyV / model.referenceTopOhm;
+  const double numeratorAtZero = sensorCurrent * (nDiagonal - differentialConductance) +
+                                 referenceCurrent * (differentialConductance - pFixed);
+  const double determinantAtZero = pFixed * nDiagonal - differentialConductance * differentialConductance;
+  const double y = measuredVoltageDiffV - model.voltageOffsetV;
+  const double denominator = y * nDiagonal + referenceCurrent;
+  if (!(denominator > 0) || !std::isfinite(denominator)) return false;
+  const double sensorConductance = (numeratorAtZero - y * determinantAtZero) / denominator;
+  if (!(sensorConductance > 0) || !std::isfinite(sensorConductance)) return false;
+  estimate.resistanceOhm = 1.0 / sensorConductance;
   return std::isfinite(estimate.resistanceOhm);
 }
 

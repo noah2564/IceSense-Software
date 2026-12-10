@@ -94,9 +94,18 @@ def test_history_csv_columns_and_rows(dev, api):
     run_windows(dev, 10)
     code, body = call(api + "/api/history.csv")
     lines = body.decode().strip().split("\n")
-    assert lines[0].startswith("uptime_s,state,state_name,thickness_mm,defrost_request")
-    assert len(lines) == 11 and all(len(l.split(",")) == 11 for l in lines)
-    assert lines[0].endswith(",chip_temp_c,cap_temp_c")
+    assert lines[0] == ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,"
+                        "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c")   # firmware historyCsv()
+    assert len(lines) == 11 and all(len(l.split(",")) == 12 for l in lines)
+    assert lines[1].split(",")[0] == "0.0" and lines[2].split(",")[5] == "0"   # one decimal; heater off
+
+
+def test_history_csv_since_returns_only_newer_rows(dev, api):
+    run_windows(dev, 10)                                    # uptime 0, 2, ..., 18 s
+    rows = lambda q: call(api + "/api/history.csv" + q)[1].decode().strip().split("\n")[1:]
+    assert [r.split(",")[0] for r in rows("?since=12.0")] == ["14.0", "16.0", "18.0"]
+    assert len(rows("?since=11.96")) == 3 and len(rows("?since=18")) == 0   # compared in tenths
+    assert len(rows("?since=abc")) == 9 and len(rows("")) == 10             # unparseable = 0
 
 
 def test_page_is_served(api):
@@ -124,6 +133,8 @@ def test_relay_endpoint_rejects_non_boolean(api):
 def test_manual_output_test_forces_outputs_then_returns_to_auto(dev, api):
     assert call(api + "/api/manual", {"output": "relay", "mode": "maybe"})[0] == 400
     assert call(api + "/api/manual", {"output": "fan", "mode": "on"})[0] == 400
+    for bad in ({"output": 1, "mode": "on"}, {"output": ["relay"], "mode": "on"}, {"output": "relay", "mode": 1}):
+        assert call(api + "/api/manual", bad)[0] == 400, bad
     code, body = call(api + "/api/manual", {"output": "relay", "mode": "on"})
     s = json.loads(body)
     assert code == 200 and s["relay"]["on"] and s["relay"]["manual"] == "on" and s["relay"]["manual_left_s"] == 600

@@ -3,7 +3,7 @@
 ```
  ESP32-S3-DevKitC-1-N8R8 (works alone)             laptop, research phase only
  sensor task (core 1): Wire LM75A + MCP3426,       lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
-   Wire1 FDC2214 -> window (2 s) -> queue           lab/replay.py   re-run algorithm/icedetect.py on recorded data,
+   Wire1 FDC2214, heater -> window (2 s) -> queue   lab/replay.py   re-run algorithm/icedetect.py on recorded data,
  main loop: icedetect -> state, thickness,                          fit mm_per_pct from reference measurements
    defrost request -> relay (default off)                  |
    web page + API (LittleFS gz, basic auth)       tune in Python, regenerate algorithm/testvectors.csv,
@@ -74,7 +74,8 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 
 ## HTTP API
-`GET /` page, `GET /api/state`, `GET /api/history.csv`, `POST /api/baseline`, `POST /api/params` (partial JSON), `POST /api/params/defaults`,
+`GET /` page, `GET /api/state`, `GET /api/history.csv[?since=<uptime_s>]` (chart history, same columns as the data log
+after its `trigger`; `since` returns only newer rows, the page polls that), `POST /api/baseline`, `POST /api/params` (partial JSON), `POST /api/params/defaults`,
 `POST /api/relay {"enabled":bool}`, `GET /api/log.csv` (on-device data log), `POST /api/log` (`enabled`, `interval_s`,
 `retention_h`, partial), `POST /api/log/clear`, `POST /api/time {"epoch_ms"}` (sets the clock from the browser
 unless NTP has synced; MQTT then reports `ts_source: "manual"`), `POST /api/wifi` (`ssid`, `pass`, `hostname`,
@@ -87,8 +88,8 @@ byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `t
 (`{"restarting":true}`, restarts 1.5 s later; sessions are lost). `/api/state` includes `relay` (`enabled`, `on`, `fitted`,
 and `manual`, `manual_left_s` while forced), `heater` (`on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`,
 `hard_max_c`, `temp_c`, `manual`, `manual_left_s`), `internal_temp_c` (ESP32 on-die
-sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the last column
-(`chip_temp_c`) of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board
+sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the column
+`chip_temp_c` of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board
 LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in
 MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
@@ -96,7 +97,7 @@ MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `cl
 `sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res_front`, `res_back`, each with `name`, `part` (chip, bus,
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
 reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
-register as hex); MCP3426 `adc_code`, `volts`, `ohm` (divider model), `saturated`, `open`, `short`.
+register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; MCP3426 `adc_code`, `volts`, `ohm` (divider model), `saturated`, `open`, `short`.
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 
 ## MQTT commands (optional)

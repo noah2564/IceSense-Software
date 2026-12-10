@@ -81,6 +81,26 @@ int main() {
   CHECK(tight.writeErrors() == 1);
   small.failWrites = false;
 
+  // short write (flash full mid-line): trim() frees an older segment, the next record in the same
+  // session must still be a line of its own, and the counters must match the flash content
+  fs::FS sw;
+  DataLog shortLog(sw, "/log", 1000, [&] { return sw.totalBytes() - sw.usedBytes(); });
+  CHECK(shortLog.begin({true, 2, 1}));
+  for (int i = 0; i < 500; i++) shortLog.append(line(i).c_str());   // 3 segments
+  CHECK(shortLog.segments() == 3);
+  sw.capacity = sw.usedBytes() + 3;                             // only "rec" of the next line fits
+  CHECK(!shortLog.append(line(500).c_str()));
+  CHECK(shortLog.writeErrors() == 1);
+  CHECK(shortLog.segments() < 3);                               // trim() dropped an older one
+  CHECK(shortLog.append(line(501).c_str()));
+  std::string got = dump(shortLog);
+  CHECK(got.find("rec\n" + line(501)) != std::string::npos);
+  CHECK(got.size() >= line(501).size() && got.compare(got.size() - line(501).size(), std::string::npos, line(501)) == 0);
+  CHECK(countLines(got) == shortLog.records() && got.size() == shortLog.bytes());
+  DataLog shortAgain(sw, "/log", 1000, [&] { return sw.totalBytes() - sw.usedBytes(); });
+  CHECK(shortAgain.begin({true, 2, 1}));
+  CHECK(shortAgain.records() == shortLog.records() && shortAgain.bytes() == shortLog.bytes() && dump(shortAgain) == got);
+
   // periodic timing
   DataLog t(fsys, "/t", 0, freeBytes);
   CHECK(t.begin({true, 10, 1}));

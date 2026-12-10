@@ -34,6 +34,7 @@ bool DataLog::begin(const Config& cfg) {
   segs_.clear();
   records_ = 0;
   bytes_ = 0;
+  needNewline_ = false;                  // the scan below repairs a missing trailing '\n'
   if (!fs_.exists(dir_) && !fs_.mkdir(dir_)) return false;
   File d = fs_.open(dir_);
   if (!d || !d.isDirectory()) return false;
@@ -70,11 +71,7 @@ bool DataLog::begin(const Config& cfg) {
       if (a) a.close();
     }
     if (i + 1 < segs_.size()) {          // an older open segment: close it now
-      Seg closedSeg = s;
-      closedSeg.closedName = true;
-      char q[48];
-      segPath(q, sizeof q, closedSeg);
-      if (fs_.rename(p, q)) s.closedName = true;
+      renameClosed(s);
       s.closed = true;
     }
   }
@@ -111,26 +108,47 @@ bool DataLog::periodicDue(uint32_t nowMs) const {
   return cfg_.enabled && (!havePeriodic_ || (uint32_t)(nowMs - lastPeriodicMs_) >= cfg_.intervalS * 1000UL);
 }
 
-bool DataLog::openNewSegment() {
+void DataLog::openNewSegment() {
   segs_.push_back(Seg{nextIndex_++, 0, 0, false, false});
   openTarget_ = targetSegLines();
-  return true;
 }
 
-void DataLog::rollOver() {
-  Seg& s = segs_.back();
+// Renames an open-named segment to its closed name (line count in the name); false if that failed.
+bool DataLog::renameClosed(Seg& s) {
   char from[48], to[48];
   segPath(from, sizeof from, s);
   Seg closedSeg = s;
   closedSeg.closedName = true;
   segPath(to, sizeof to, closedSeg);
-  if (fs_.rename(from, to)) s.closedName = true; else writeErrors_++;   // begin() repairs it later
+  if (!fs_.rename(from, to)) return false;
+  s.closedName = true;
+  return true;
+}
+
+void DataLog::rollOver() {
+  Seg& s = segs_.back();
+  if (!renameClosed(s)) writeErrors_++;   // begin() repairs it later
   s.closed = true;
 }
 
 bool DataLog::append(const char* line) {
   const size_t len = strlen(line);
   if (!len) return false;
+  // A short write (flash full) leaves a fragment without '\n' at the end of the open segment. The
+  // next append terminates it first (before a roll-over could close the segment), so a later record
+  // never joins it. Like begin()'s power-loss repair, the terminated fragment then counts as one
+  // line; until then it is in bytes_ but not in records_, matching the '\n' count of stream().
+  if (needNewline_ && !segs_.empty() && !segs_.back().closed) {
+    Seg& s = segs_.back();
+    char p[48];
+    segPath(p, sizeof p, s);
+    File f = fs_.open(p, "a");
+    const bool ok = f && f.write((const uint8_t*)"\n", 1) == 1;
+    if (f) f.close();
+    if (!ok) { writeErrors_++; return false; }
+    s.lines++; s.bytes++; records_++; bytes_++;
+    needNewline_ = false;
+  }
   if (segs_.empty() || segs_.back().closed) openNewSegment();
   else if (segs_.back().lines >= openTarget_) { rollOver(); openNewSegment(); }
   Seg& s = segs_.back();
@@ -142,7 +160,12 @@ bool DataLog::append(const char* line) {
   f.close();
   s.bytes += (uint32_t)n;
   bytes_ += n;
-  if (n != len) { writeErrors_++; trim(); return false; }
+  if (n != len) {
+    if (n) needNewline_ = true;
+    writeErrors_++;
+    trim();
+    return false;
+  }
   s.lines++;
   records_++;
   trim();
@@ -175,6 +198,7 @@ void DataLog::clear() {
   records_ = 0;
   bytes_ = 0;
   havePeriodic_ = false;
+  needNewline_ = false;
 }
 
 void DataLog::stream(const SinkFn& sink) {

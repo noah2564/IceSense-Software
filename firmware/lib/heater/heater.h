@@ -35,7 +35,6 @@ class HeaterThermostat {
     }
     return on_;
   }
-  bool isOn() const { return on_; }
  private:
   void setOn(bool on, uint32_t nowMs) {
     if (on != on_) { on_ = on; changedMs_ = nowMs; everSwitched_ = true; }

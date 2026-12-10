@@ -43,11 +43,8 @@ class TwoWire {
   uint8_t requestFrom(uint8_t address, uint8_t count) {
     rxPos_ = rxCount_ = 0;
     if (!present(address) || address != address_) return 0;
-    
-    if (secondBus_ && address == 0x48) fillLm75(count);   // sensor-board LM75A on the second bus
+    if (address == 0x48) fillLm75(count);                 // main LM75A on Wire, sensor-board LM75A on Wire1
     else if (secondBus_) fillFdc(count);
-
-    else if (address == 0x48) fillLm75(count);
     else if (address == 0x68) fillMcp(count);
     return rxCount_;
   }
@@ -55,17 +52,16 @@ class TwoWire {
   int read() { return rxPos_ < rxCount_ ? rx_[rxPos_++] : -1; }
 
  private:
-    bool present(uint8_t address) const {
+  bool present(uint8_t address) const {
     if (secondBus_) return address == 0x2B || address == 0x48;
     return address == 0x48 || address == 0x68;
   }
-  
   void push(uint8_t value) { if (rxCount_ < sizeof(rx_)) rx_[rxCount_++] = value; }
   void pushWord(uint16_t value) { push((uint8_t)(value >> 8)); push((uint8_t)value); }
   void fillLm75(uint8_t count) {
     if (register_ != 0 || count != 2) return;
-    int16_t code = (int16_t)std::lround(g_temperature_c * 8.0);
-    pushWord((uint16_t)code << 5);
+    const int16_t code = (int16_t)std::lround(g_temperature_c * 2.0);   // 9 bits, 0.5 C steps (the driver's decode)
+    pushWord((uint16_t)((uint16_t)code << 7));
   }
   void fillMcp(uint8_t count) {
     if (count != 3) return;
