@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ICE-SENSE</title>
+<script>/* saved theme before the first paint: no flash */try{const t=localStorage.icsTheme;if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch(e){}</script>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667085;--line:#e3e6ea;--ok:#1a7f4b;--warn:#b25e09;--bad:#c0262d;--ice:#1c6fd1;--acc:#1c6fd1}
-@media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--ok:#4cc38a;--warn:#f0a04b;--bad:#ff6b6b;--ice:#5aa2ff;--acc:#5aa2ff}}
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667085;--line:#e3e6ea;--ok:#1a7f4b;--warn:#b25e09;--bad:#c0262d;--ice:#1c6fd1;--acc:#1c6fd1;color-scheme:light}
+:root[data-theme=dark]{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--ok:#4cc38a;--warn:#f0a04b;--bad:#ff6b6b;--ice:#5aa2ff;--acc:#5aa2ff;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--ok:#4cc38a;--warn:#f0a04b;--bad:#ff6b6b;--ice:#5aa2ff;--acc:#5aa2ff;color-scheme:dark}}
 [hidden]{display:none!important}a{color:inherit;text-decoration:none}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
 main{max-width:900px;margin:0 auto;padding:16px}
 h1{font-size:18px;margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}h2{font-size:15px;margin:0}
@@ -199,6 +201,7 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
 <section class="card">
   <h2>Device</h2>
   <div class="kv" id="devInfo" style="margin-top:8px"></div>
+  <div class="out"><b>Appearance</b><span class="seg" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></span><span class="mut">Auto follows this phone or computer. Saved in this browser only.</span></div>
   <div class="btns"><button id="bRestart">Restart device</button><form method="post" action="/logout" style="display:contents"><button>Log out</button></form></div>
   <div class="msg" id="dMsg"></div>
 </section>
@@ -295,7 +298,7 @@ function renderOut(s){
   $("oRelay").textContent=!r.fitted?"No relay output on this board (PIN_RELAY in config.h).":
     (r.on?"ON":"open")+(r.manual?` · manual, automatic again in ${mins(r.manual_left_s)}`:r.enabled?" · automatic: closes while a defrost is requested":" · automatic switching disabled (Overview, Commissioning)");
 }
-document.querySelectorAll(".seg button").forEach(x=>x.onclick=async()=>{
+document.querySelectorAll(".seg[data-out] button").forEach(x=>x.onclick=async()=>{
   const out=x.parentNode.dataset.out,mode=x.dataset.mode;
   if(out==="relay"&&mode==="on"&&!confirm("Close the relay now? A connected defrost controller will start a defrost."))return;
   try{const s=await api("/api/manual",{output:out,mode}),n=out==="relay"?"Relay":"Heater";render(s);
@@ -613,6 +616,16 @@ setInterval(pollRaw,500);
 
 $("win").value=localStorage.icsWin||"300";$("win").onchange=()=>{localStorage.icsWin=$("win").value;drawCharts();};
 const h0=location.hash.slice(1);
+// ---- appearance: auto (system setting) / light / dark, kept in localStorage icsTheme; the head script applies it early
+function setTheme(t){
+  const d=document.documentElement;
+  if(t==="light"||t==="dark"){d.dataset.theme=t;localStorage.icsTheme=t;}else{t="auto";delete d.dataset.theme;localStorage.removeItem("icsTheme");}
+  document.querySelectorAll("#theme button").forEach(b=>b.className=b.dataset.t===t?"on":"");
+  drawCharts();   // canvases read the colours when drawn
+}
+document.querySelectorAll("#theme button").forEach(b=>b.onclick=()=>setTheme(b.dataset.t));
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",()=>drawCharts());
+setTheme(localStorage.icsTheme);
 poll();showTab(h0==="raw"?"diag":TABS.includes(h0)?h0:"overview");pollCon();
 setInterval(poll,1000);setInterval(pollCon,1000);setInterval(()=>drawCharts(true),5000);
 addEventListener("resize",()=>drawCharts());

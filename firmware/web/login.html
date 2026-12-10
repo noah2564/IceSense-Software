@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ICE-SENSE · Sign in</title>
+<script>/* saved theme before the first paint: no flash */try{const t=localStorage.icsTheme;if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch(e){}</script>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667085;--line:#e3e6ea;--bad:#c0262d;--acc:#1c6fd1;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--bad:#ff6b6b;--acc:#5aa2ff}}
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667085;--line:#e3e6ea;--bad:#c0262d;--acc:#1c6fd1;color-scheme:light}
+:root[data-theme=dark]{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--bad:#ff6b6b;--acc:#5aa2ff;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mut:#98a2b3;--line:#2d333b;--bad:#ff6b6b;--acc:#5aa2ff;color-scheme:dark}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
 form{width:100%;max-width:340px;display:grid;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:28px 24px;box-shadow:0 8px 24px rgb(0 0 0/.08)}

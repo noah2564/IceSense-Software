@@ -105,6 +105,10 @@
 - Header = 2 lines on a phone (user): title + device ID (cut with "…" if long) with the live dot on the right, then the
   status line. Log out is in Settings > Device next to Restart, not in the header.
 - Each card has its own `.msg` line (`say(id, text, bad)`). Console polls every 1 s while Diagnostics is open, else 5 s.
+- Theme (feat/theme-toggle): Settings > Device "Appearance" Auto/Light/Dark, localStorage `icsTheme` (absent = auto =
+  prefers-color-scheme). `<html data-theme>` set by a head script before first paint (index + login page); dark colours
+  are in CSS twice (`[data-theme=dark]` and the media query with `:not([data-theme=light])`): keep both in step.
+  Charts read CSS vars when drawn, so a theme change calls drawCharts(). Output-test buttons are `.seg[data-out]`.
 - `[hidden]{display:none!important}` is needed: `.banner` and others set `display`, which beats the hidden attribute.
 - Not done (user's earlier choice): chip temp stays on the temperature chart even though ~41 C squashes the PCB lines.
 - The simulator reads index.html once at start: restart it after page edits. chrome-devtools MCP needs Chrome remote
