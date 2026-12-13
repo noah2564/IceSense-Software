@@ -9,3 +9,6 @@ data/
 # macOS Finder files and clangd index cache (per machine)
 .DS_Store
 .cache/
+
+# Claude Code worktrees (per machine)
+.claude/worktrees/

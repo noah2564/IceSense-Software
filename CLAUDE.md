@@ -209,6 +209,9 @@
 - `pytest tests` (needs requirements-dev.txt). `algorithm/testvectors.csv` inputs are rounded to 9 decimals so the
   file is identical on every platform; regenerate with `python -m algorithm.gen_testvectors` after algorithm changes.
 - No system pytest on this Mac: use a venv (`python3 -m venv`, `pip install -r requirements-dev.txt`).
+- Branches (cleanup 2026-12-13): only `main` (on origin) and the local long-lived `feat/data-server` (PHP server;
+  never merge it into main, rebase it on main after each ship, rerere is enabled). Worktrees go in
+  `.claude/worktrees/` (git-ignored); remove the worktree and its branch once merged.
 - Connected board (2026-12-07): ESP32-S3 rev v0.2, embedded 8 MB PSRAM, 8 MB quad flash = N8R8, on the UART port
   `/dev/cu.usbserial-*`.
 - Reference docs: TI TIDA-01465 (TIDUD79) and SNOA973 describe the same capacitive frost method (FDC2214, mesh
