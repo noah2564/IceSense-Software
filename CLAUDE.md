@@ -161,6 +161,19 @@
 - Data log: after a partial write the next append first ends the broken line with `\n`.
 - Host check: the output test forces the heater OFF (thermostat has it on below 5 C from ~10 s); Wire stub LM75 is 9-bit.
 
+## Watchdog / self-restart (feat/watchdog)
+- Task watchdog (IDF 4.4 API `esp_task_wdt_init(s, panic)`, re-init allowed) armed by `wdtArm()` at the end of
+  setup() (after the slow LittleFS steps) with `WDT_TIMEOUT_S` 60 s: loop() checks in each pass (`wdtLoopAlive()`), the
+  sensor task each sample. 60 s, not 30: an MQTT TLS connect can block loop() ~35 s (DNS 14 s + TCP 8 + TLS 8 + CONNACK 5).
+  Any new long blocking work in loop() (downloads, file walks) must call `wdtLoopAlive()` per chunk.
+- `wdtTrace` in `.noinit` keeps loop()'s step (`loopStep()`), both tasks' last check-in and the software-restart note;
+  `restartReport()` turns it into `lastRestart` (`/api/state.last_restart.note`, console, MQTT boot event). Hung task =
+  the one whose check-in is > half the timeout older than the other's. `scheduleReboot(why)` always takes a reason.
+- Low heap: `heapCheck()` restarts after `WDT_LOW_HEAP_MS` below `WDT_MIN_FREE_HEAP` (20 kB; check against the
+  real free heap on the board, ~180 kB in the host stub).
+- Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
+  harness `did[]` (one flag per `at()` event) is 64 long, grow it when adding events past index 63.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

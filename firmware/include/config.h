@@ -89,6 +89,16 @@
 // HEATER_HARD_MAX_C and without a valid temperature reading.
 #define MANUAL_OUTPUT_MS          600000UL
 
+// Self-restart. loop() and the sensor task must each check in with the ESP-IDF task watchdog at least every
+// WDT_TIMEOUT_S, else the chip resets (a hang without a crash; crashes restart by themselves). Keep it above the
+// longest legitimate block of loop(): an MQTT connect over TLS can take ~35 s (DNS 14 s + TCP 8 s + handshake
+// 8 s + CONNACK 5 s); downloads check in per chunk. The heater runs in the sensor task, so a hung sensor task
+// leaves the heater pin as it was for at most this long (the reset switches it off).
+// Free heap that stays below WDT_MIN_FREE_HEAP for WDT_LOW_HEAP_MS (a leak) also restarts the device.
+#define WDT_TIMEOUT_S             60
+#define WDT_MIN_FREE_HEAP         20000UL
+#define WDT_LOW_HEAP_MS           60000UL
+
 // =====================================================================================================
 // Sampling and detection window
 // =====================================================================================================

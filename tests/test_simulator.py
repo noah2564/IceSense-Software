@@ -73,6 +73,7 @@ def test_state_endpoint(dev, api):
     assert s["params"]["ice_pct"] == 20.0
     assert isinstance(s["internal_temp_c"], float)
     assert isinstance(s["cap_temp_c"], float)
+    assert s["last_restart"] == {"reason": "power_on"}       # firmware adds "note" after a watchdog/software restart
 
 
 def test_raw_endpoint(dev, api):

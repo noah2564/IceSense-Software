@@ -76,6 +76,9 @@ int main() {
     fprintf(stderr, "DNS responder did not start with the captive-portal address\n");
     return 1;
   }
+  if (g_wdt.timeoutS != WDT_TIMEOUT_S || !g_wdt.panic || g_wdt.added != 1) {
+    fprintf(stderr, "task watchdog not armed with WDT_TIMEOUT_S and reset, or loop() not watched\n"); return 1;
+  }
   http("GET", "/generate_204", "", false);
   http("GET", "/hotspot-detect.html", "", false);
   http("GET", "/connecttest.txt", "", false);
@@ -86,7 +89,7 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[40] = {};
+  uint32_t nextSensor = 0; bool did[64] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
@@ -195,6 +198,44 @@ int main() {
       http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
     }
     if (at(36, 35)) http("GET", "/api/state");
+    if (at(45, 38)) {                                                               // boot report after a reset
+      auto replay = [](esp_reset_reason_t r, uint32_t loopMs, uint32_t sensorMs, LoopStep step, const char* note) {
+        wdtTrace.magic = WDT_TRACE_MAGIC; wdtTrace.loopMs = loopMs; wdtTrace.sensorMs = sensorMs;
+        wdtTrace.loopStep = step; snprintf(wdtTrace.note, sizeof wdtTrace.note, "%s", note);
+        g_reset_reason = r;
+        restartReport();
+        return std::string(lastRestart);
+      };
+      const uint32_t T = WDT_TIMEOUT_S * 1000;
+      const std::string swNote = replay(ESP_RST_SW, 0, 0, STEP_PASS, "restart from the web page");
+      const std::string sensorHung = replay(ESP_RST_TASK_WDT, 5000 + T, 5000, STEP_DNS, "");
+      const std::string bothHung = replay(ESP_RST_TASK_WDT, 5000, 5100, STEP_MQTT, "");
+      const std::string panicNote = replay(ESP_RST_PANIC, 0, 0, STEP_PASS, "stale note");
+      const std::string loopHung = replay(ESP_RST_TASK_WDT, 5000, 5000 + T - 100, STEP_WEB, "stale note");
+      if (swNote != "restart from the web page" || sensorHung != "sensor task hung" ||
+          bothHung != "loop() (in: MQTT) and sensor task hung" || !panicNote.empty() || loopHung != "loop() hung in: web request" ||
+          wdtTrace.magic != WDT_TRACE_MAGIC || wdtTrace.note[0]) {
+        fprintf(stderr, "restart report wrong: '%s' '%s' '%s' '%s' '%s'\n", swNote.c_str(), sensorHung.c_str(),
+                bothHung.c_str(), panicNote.c_str(), loopHung.c_str());
+        return 1;
+      }
+      http("GET", "/api/state");                                                    // shows the watchdog reset
+      if (consoleText().find("[wdt] previous run ended: task_watchdog, loop() hung in: web request") == std::string::npos)
+        { fprintf(stderr, "watchdog reset not reported on the console\n"); return 1; }
+      g_reset_reason = ESP_RST_POWERON; restartReport();
+    }
+    if (at(500, 39)) ESP.freeHeap = WDT_MIN_FREE_HEAP - 5000;                      // short dip: no restart
+    if (at(520, 40)) {
+      if (rebootAt || consoleText().find("[wdt] free heap low") == std::string::npos)
+        { fprintf(stderr, "short low-heap dip: no warning, or a restart\n"); return 1; }
+      ESP.freeHeap = 180000;
+    }
+    if (at(540, 41)) ESP.freeHeap = WDT_MIN_FREE_HEAP - 5000;                      // stays low: restart
+    if (at(601, 42)) {
+      if (!rebootAt || strcmp(wdtTrace.note, "free heap low") || consoleText().find("restarting") == std::string::npos)
+        { fprintf(stderr, "lasting low heap did not schedule a restart\n"); return 1; }
+      rebootAt = 0; ESP.freeHeap = 180000;                                          // carry on with the run
+    }
     if (at(637, 36)) {                                                              // forced heater ran out after 10 min
       http("GET", "/api/state");
       if (consoleText().find("manual heater test ended") == std::string::npos) { fprintf(stderr, "manual heater test did not end\n"); return 1; }
@@ -233,6 +274,12 @@ int main() {
     g_millis += 10;
     loop();
   }
+  if (g_wdt.resets < 30000 || g_wdt.maxGap > 100) {
+    fprintf(stderr, "loop() did not check in with the watchdog every pass (%u check-ins, longest gap %u ms)\n",
+            g_wdt.resets, g_wdt.maxGap);
+    return 1;
+  }
+  if (strcmp(wdtTrace.note, "restart from the web page")) { fprintf(stderr, "restart cause not kept for the next boot\n"); return 1; }
   if (!dnsServer.processCalls) {
     fprintf(stderr, "DNS responder was not serviced by the main loop\n");
     return 1;

@@ -150,6 +150,9 @@ check(not h36["on"] and h36["manual"] == "off" and 0 < h36["manual_left_s"] <= 6
 check(all(r["heater_on"] == "0" for r in recs if 37 <= float(r["uptime_s"]) <= 630), "data log records the forced-off heater")
 h637 = state_at(637)["heater"]
 check("manual" not in h637 and h637["on"], "heater back to the thermostat (on) after 10 min")
+check(state_at(12)["last_restart"] == {"reason": "power_on"}, "/api/state reports the power-on start")
+check(state_at(45)["last_restart"] == {"reason": "task_watchdog", "note": "loop() hung in: web request"},
+      "/api/state reports a task-watchdog reset and where loop() hung")
 rs = posts("/api/restart", 639)
 check(rs and rs[0][4] == "200" and json.loads(rs[0][5])["restarting"] is True, "restart request accepted")
 # ---- WiFi station + mDNS name

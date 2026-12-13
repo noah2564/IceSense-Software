@@ -73,6 +73,16 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 
+## Self-restart (watchdogs)
+- Crash (panic) and code stuck with interrupts off (interrupt watchdog): the chip restarts by itself.
+- Hang without a crash: the ESP-IDF task watchdog watches `loop()` and the sensor task (`WDT_TIMEOUT_S`, 60 s, reset on
+  timeout). Long downloads check in per chunk; MQTT-over-TLS connect timeouts are capped (TCP 8 s, handshake 8 s) so a
+  connect stays under the timeout. The heater runs in the sensor task: a hang there leaves the pin as it was until the reset.
+- Free heap below `WDT_MIN_FREE_HEAP` for `WDT_LOW_HEAP_MS` (a leak): planned restart ("free heap low").
+- The next boot reports how the run ended: console line `[wdt] previous run ended: ...`, `/api/state.last_restart`,
+  Settings > Device "Last restart", MQTT boot event `details.restart_note`. The IDF's own `task_wdt:` line naming the hung
+  task also lands in the console ring.
+
 ## HTTP API
 `GET /` page, `GET /api/state`, `GET /api/history.csv[?since=<uptime_s>]` (chart history, same columns as the data log
 after its `trigger`; `since` returns only newer rows, the page polls that), `POST /api/baseline`, `POST /api/params` (partial JSON), `POST /api/params/defaults`,
@@ -87,7 +97,8 @@ byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `t
 `MANUAL_OUTPUT_MS`; 409 for the relay when `PIN_RELAY` < 0, 400 for anything else wrong), `POST /api/restart`
 (`{"restarting":true}`, restarts 1.5 s later; sessions are lost). `/api/state` includes `relay` (`enabled`, `on`, `fitted`,
 and `manual`, `manual_left_s` while forced), `heater` (`on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`,
-`hard_max_c`, `temp_c`, `manual`, `manual_left_s`), `internal_temp_c` (ESP32 on-die
+`hard_max_c`, `temp_c`, `manual`, `manual_left_s`), `last_restart` (`reason` = ESP-IDF reset reason as in MQTT status,
+`note` when known: where a task-watchdog reset hung, or why a software restart was asked for), `internal_temp_c` (ESP32 on-die
 sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the column
 `chip_temp_c` of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board
 LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in

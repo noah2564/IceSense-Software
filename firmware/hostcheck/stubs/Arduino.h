@@ -74,7 +74,8 @@ inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
 struct EspStub {
   String getChipModel() { return String("ESP32-S3"); }
   const char* getSdkVersion() { return "v5.1.4-host-stub"; }
-  uint32_t getFreeHeap() { return 180000; }
+  uint32_t freeHeap = 180000;                   // the harness lowers it to test the low-heap restart
+  uint32_t getFreeHeap() { return freeHeap; }
   uint32_t getMinFreeHeap() { return 150000; }
   uint32_t getCpuFreqMHz() { return 240; }
   uint64_t getEfuseMac() { return 0xa4cf12345678ULL; }

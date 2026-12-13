@@ -24,6 +24,7 @@
 #include <esp_sntp.h>
 #include <mdns.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
@@ -271,7 +272,17 @@ static uint8_t staTries = 0;
 static volatile uint8_t staLastReason = 0;   // last disconnect reason from the WiFi driver, 0 = none
 static uint32_t bootCount = 0;
 static uint32_t rebootAt = 0;   // millis() of a requested restart, 0 = none
-static void scheduleReboot() { rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1; }   // reply gets out first
+// What loop() was doing, when each task last checked in with the watchdog and why a software restart was asked
+// for. In .noinit RAM: it survives the reset, so the next boot can say how the previous run ended.
+enum LoopStep : uint8_t { STEP_PASS, STEP_CHIP_TEMP, STEP_CONSOLE, STEP_DNS, STEP_WEB, STEP_NETWORK, STEP_WINDOWS,
+                          STEP_MQTT, STEP_COUNT };
+struct WdtTrace { uint32_t magic, loopMs, sensorMs; uint8_t loopStep; char note[39]; };
+static __NOINIT_ATTR WdtTrace wdtTrace;
+static constexpr uint32_t WDT_TRACE_MAGIC = 0x57445431;   // "WDT1"; anything else = power-on garbage
+static void scheduleReboot(const char* why) {             // in 1.5 s, so the reply gets out first
+  snprintf(wdtTrace.note, sizeof wdtTrace.note, "%s", why);
+  rebootAt = millis() + 1500; if (!rebootAt) rebootAt = 1;
+}
 // ESP32-S3 on-die temperature sensor: the chip itself (runs above ambient), not the coil or the room.
 static float chipTempC = NAN;
 static uint32_t chipTempMs = 0;   // millis() of the last valid chipTempC, 0 = none yet
@@ -334,6 +345,65 @@ static void consoleBegin() {
   conBootStart = conRing.total;
   esp_rom_install_channel_putc(2, conPutc);
   conPrevVprintf = esp_log_set_vprintf(conVprintf);
+}
+
+// ============================================================================ watchdog / self-restart
+// A crash restarts the chip by itself (panic) and the interrupt watchdog catches code stuck with interrupts off.
+// A hang without a crash (endless loop, a lock or socket that never returns) is caught by the ESP-IDF task
+// watchdog: loop() and the sensor task each check in at least every WDT_TIMEOUT_S, else the IDF prints the
+// hung task ("task_wdt: ... - loopTask (CPU 1)", lands in the console ring) and resets the chip.
+static const char* const LOOP_STEP_NAME[STEP_COUNT] = {"between passes", "chip temperature", "console", "DNS",
+                                                       "web request", "WiFi", "sensor windows", "MQTT"};
+static char lastRestart[96] = "";   // how the previous run ended, if known ("" = nothing to add to the reason)
+
+static void loopStep(LoopStep s) { wdtTrace.loopStep = s; }
+// loop()'s check-in; long downloads call it per chunk too.
+static void wdtLoopAlive() { wdtTrace.loopMs = millis(); esp_task_wdt_reset(); }
+
+// Early in setup(): say how the previous run ended, then start a fresh trace.
+static void restartReport() {
+  const esp_reset_reason_t r = esp_reset_reason();
+  const bool valid = wdtTrace.magic == WDT_TRACE_MAGIC;
+  lastRestart[0] = 0;
+  if (r == ESP_RST_TASK_WDT && valid) {
+    // The task that hung stopped checking in; the other one went on until the reset, ~WDT_TIMEOUT_S later.
+    const int32_t d = (int32_t)(wdtTrace.sensorMs - wdtTrace.loopMs), half = WDT_TIMEOUT_S * 500;
+    const char* step = LOOP_STEP_NAME[wdtTrace.loopStep < STEP_COUNT ? wdtTrace.loopStep : STEP_PASS];
+    if (d > half) snprintf(lastRestart, sizeof lastRestart, "loop() hung in: %s", step);
+    else if (d < -half) snprintf(lastRestart, sizeof lastRestart, "sensor task hung");
+    else snprintf(lastRestart, sizeof lastRestart, "loop() (in: %s) and sensor task hung", step);
+  } else if (r == ESP_RST_SW && valid && wdtTrace.note[0]) {
+    wdtTrace.note[sizeof wdtTrace.note - 1] = 0;
+    snprintf(lastRestart, sizeof lastRestart, "%s", wdtTrace.note);
+  }
+  if (lastRestart[0]) Console.printf("[wdt] previous run ended: %s, %s\n", resetReasonStr(), lastRestart);
+  memset(&wdtTrace, 0, sizeof wdtTrace);
+  wdtTrace.magic = WDT_TRACE_MAGIC;
+}
+// End of setup(), right before the sensor task starts: longer timeout, reset instead of only a warning (this also
+// applies to the IDF's own core-0 idle task check), and watch loop() (= this task).
+static void wdtArm() {
+  wdtTrace.loopMs = wdtTrace.sensorMs = millis();
+  if (esp_task_wdt_init(WDT_TIMEOUT_S, true) != ESP_OK || esp_task_wdt_add(nullptr) != ESP_OK)
+    Console.println("WARNING: task watchdog not armed, a hang will not restart the device");
+}
+// Free heap below WDT_MIN_FREE_HEAP for WDT_LOW_HEAP_MS (a leak or fragmentation): restart before allocations
+// start failing in odd places. A short dip (a big download, a WiFi scan) is fine.
+static void heapCheck(uint32_t now) {
+  static uint32_t lowSince = 0, warnedAt = 0;   // 0 = heap fine / never warned
+  const uint32_t freeB = ESP.getFreeHeap();
+  if (freeB >= WDT_MIN_FREE_HEAP) { lowSince = 0; return; }
+  if (!lowSince) {
+    lowSince = now ? now : 1;
+    if (!warnedAt || now - warnedAt >= WDT_LOW_HEAP_MS) {
+      warnedAt = now ? now : 1;
+      Console.printf("[wdt] free heap low: %lu bytes\n", (unsigned long)freeB);
+    }
+  } else if (now - lowSince >= WDT_LOW_HEAP_MS && !rebootAt) {
+    Console.printf("[wdt] free heap below %lu bytes for %lu s, restarting\n", (unsigned long)WDT_MIN_FREE_HEAP,
+                   (unsigned long)(WDT_LOW_HEAP_MS / 1000));
+    scheduleReboot("free heap low");
+  }
 }
 static void setNum(JsonObject o, const char* k, double v, int dec) {
   if (isnan(v)) o[k] = nullptr; else o[k] = rnd(v, dec);
@@ -631,9 +701,16 @@ static void sensorTick() {
 #ifndef ICE_HOST_TEST
 static void sensorTask(void*) {
   const TickType_t period = pdMS_TO_TICKS(1000 / SAMPLE_RATE_HZ);
+  if (esp_task_wdt_add(nullptr) != ESP_OK)      // the heater runs here: a hung sensor task must restart the device
+    Console.println("WARNING: sensor task not watched by the task watchdog");
   initSensors();
   TickType_t wake = xTaskGetTickCount();
-  for (;;) { sensorTick(); vTaskDelayUntil(&wake, period); }
+  for (;;) {
+    wdtTrace.sensorMs = millis();
+    esp_task_wdt_reset();
+    sensorTick();
+    vTaskDelayUntil(&wake, period);
+  }
 }
 #endif
 
@@ -1008,6 +1085,8 @@ static void stateJson(String& out) {
   d["algorithm"]["name"] = ICEDETECT_NAME; d["algorithm"]["version"] = ICEDETECT_VERSION;
   const uint32_t now = millis();
   d["uptime_s"] = now / 1000; d["boot_count"] = bootCount;
+  d["last_restart"]["reason"] = resetReasonStr();
+  if (lastRestart[0]) d["last_restart"]["note"] = (const char*)lastRestart;
   d["state"] = (int)last.state; d["state_name"] = icedetect::stateName(last.state);
   d["thickness_mm"] = rnd(last.thick, 3); d["thickness_calibrated"] = false; d["defrost_request"] = last.defrost;
   JsonObject r = d["raw"].to<JsonObject>();
@@ -1288,7 +1367,7 @@ static void historyCsv() {
     const int k = uptimeField(line, sizeof line, h.ms);
     csvRow(h, line + k, sizeof line - k);
     chunk += line;
-    if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; }
+    if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; wdtLoopAlive(); }
   }
   if (chunk.length()) web.sendContent(chunk);
   web.sendContent("");
@@ -1365,7 +1444,7 @@ static void setupWeb() {
     if (!authed()) return;
     Console.println("[web] restart requested from the web page");
     web.send(200, "application/json", "{\"restarting\":true}");
-    scheduleReboot();
+    scheduleReboot("restart from the web page");
   });
   web.on("/api/log", HTTP_POST, []() {
     if (!authed()) return;
@@ -1403,7 +1482,7 @@ static void setupWeb() {
     web.setContentLength(CONTENT_LENGTH_UNKNOWN);
     web.send(200, "text/csv", "");
     web.sendContent(LOG_CSV_HEADER);
-    dataLog.stream([](const char* b, size_t n) { web.sendContent(b, n); });
+    dataLog.stream([](const char* b, size_t n) { web.sendContent(b, n); wdtLoopAlive(); });   // MBs: minutes
     web.sendContent("");
   });
   // Serial console mirror. GET ?from=<position> returns up to CONSOLE_CHUNK bytes from there ("from" in the reply
@@ -1452,7 +1531,7 @@ static void setupWeb() {
     web.setContentLength(CONTENT_LENGTH_UNKNOWN);
     web.send(200, "text/plain", "");
     char b[512]; size_t n;
-    while ((n = f.read((uint8_t*)b, sizeof b)) > 0) web.sendContent(b, n);
+    while ((n = f.read((uint8_t*)b, sizeof b)) > 0) { web.sendContent(b, n); wdtLoopAlive(); }
     f.close();
     web.sendContent("");
   });
@@ -1608,7 +1687,7 @@ static void handleCommand(const char* raw, size_t len) {
     sendStatus(); sendAck(cmdId, "completed");
   } else if (!strcmp(type, "reboot")) {
     sendAck(cmdId, "accepted");
-    scheduleReboot();
+    scheduleReboot("MQTT reboot command");
   } else {
     sendAck(cmdId, "unsupported", "E_UNSUPPORTED");
   }
@@ -1629,6 +1708,7 @@ static void connectMqtt() {
     JsonObject e = doc["event"].to<JsonObject>();
     e["event_type"] = "boot"; e["severity"] = "info"; e["state"] = "instant"; e["message"] = "device booted";
     e["details"]["reset_reason"] = resetReasonStr();
+    if (lastRestart[0]) e["details"]["restart_note"] = (const char*)lastRestart;
     enqueue("event", doc);
     bootEventSent = true;
   }
@@ -1637,6 +1717,8 @@ static void connectMqtt() {
 static void mqttBegin() {
   #ifdef MQTT_USE_TLS
   netClient.setCACert(MQTT_CA_CERT);
+  netClient.setTimeout(8);              // s, TCP connect (default 30)  } a connect blocks loop(): keep it well
+  netClient.setHandshakeTimeout(8);     // s, TLS handshake (default 120) } under WDT_TIMEOUT_S
   #endif
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
@@ -1720,6 +1802,7 @@ void setup() {
   readChipTemp(millis());
   Console.printf("\n%s fw %s boot #%lu, chip %.1f C\n", deviceId, FW_VERSION, (unsigned long)bootCount, chipTempC);
   if (!strcmp(UI_PASS, "change-me-now")) Console.println("WARNING: default UI password, change it in secrets.h");
+  restartReport();
 
   dropOversizedFs("spiffs");
   dropOversizedFs(LOG_PARTITION_LABEL);
@@ -1760,6 +1843,7 @@ void setup() {
 
   winQueue = xQueueCreate(WIN_QUEUE_LEN, sizeof(RawWindow));
   resetWindow();
+  wdtArm();                            // after the slow boot steps (a first LittleFS format takes a while)
 #ifdef ICE_HOST_TEST
   initSensors();
 #else
@@ -1768,16 +1852,20 @@ void setup() {
 }
 
 void loop() {
+  wdtLoopAlive();
   const uint32_t now = millis();
   if (manualEnded(relayMan, now)) { relayApply(); Console.println("[out] manual relay test ended: relay automatic"); }
-  readChipTemp(now);
-  consoleService(now);
-  dnsServer.processNextRequest();
-  web.handleClient();
-  serviceNetwork(now);
+  heapCheck(now);
+  loopStep(STEP_CHIP_TEMP); readChipTemp(now);
+  loopStep(STEP_CONSOLE);   consoleService(now);
+  loopStep(STEP_DNS);       dnsServer.processNextRequest();
+  loopStep(STEP_WEB);       web.handleClient();
+  loopStep(STEP_NETWORK);   serviceNetwork(now);
+  loopStep(STEP_WINDOWS);
   RawWindow w;
   while (xQueueReceive(winQueue, &w, 0) == pdTRUE) processWindow(w);
-  mqttService(now);
+  loopStep(STEP_MQTT);      mqttService(now);
+  loopStep(STEP_PASS);
   if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   delay(2);
 }

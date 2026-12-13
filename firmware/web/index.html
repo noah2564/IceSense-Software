@@ -397,9 +397,11 @@ $("bDef").onclick=async()=>{
 };
 
 // ---- device
+// "task_watchdog" + "loop() hung in: web request" -> "task watchdog: loop() hung in: web request"
+function restartText(r){if(!r)return null;const t=r.reason.replace(/_/g," ");return r.note?t+": "+r.note:t;}
 function renderDev(s){
   const rows=[["Device ID",s.device_id],["Firmware",s.fw],["Algorithm",s.algorithm.name+" "+s.algorithm.version],
-    ["Boot count",s.boot_count],["Uptime",hms(s.uptime_s)],["Clock (UTC)",clockText(s.clock)||"not set"],
+    ["Boot count",s.boot_count],["Last restart",restartText(s.last_restart)],["Uptime",hms(s.uptime_s)],["Clock (UTC)",clockText(s.clock)||"not set"],
     ["SoC temperature",s.internal_temp_c!=null?fmt(s.internal_temp_c,1)+" °C":"–"]];
   $("devInfo").replaceChildren(...rows.flatMap(([k,v])=>[el("span",null,k),el("b",null,v==null?"–":String(v))]));
 }

@@ -227,6 +227,7 @@ class VirtualDevice:
                 "device_id": self.device_id, "simulated": True, "fw": "sim",
                 "algorithm": {"name": ALGORITHM_NAME, "version": ALGORITHM_VERSION},
                 "uptime_s": int(self.t), "boot_count": self.boot_count,
+                "last_restart": {"reason": "power_on"},
                 "internal_temp_c": SIM_CHIP_TEMP_C,
                 **({"cap_temp_c": w["temp_c"]} if w["temp_c"] is not None else {}),
                 "state": w["state"], "state_name": w["state_name"],
