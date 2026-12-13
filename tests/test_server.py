@@ -244,6 +244,7 @@ def test_ingest_stores_and_dedupes(srv):
     rows = [row(10000 + 2000 * i, time_utc=iso(t0 - 2000 * (9 - i))) for i in range(10)]
     st, h, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", rows), bearer(tok))
     assert st == 200 and j["stored"] == 10 and j["duplicates"] == 0, j
+    assert j["rejected_reasons"] == {}                    # an object, also when empty (never [])
     assert "Set-Cookie" not in h
     # same batch again, this time with only the fallback header
     st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", rows), {"X-Api-Token": tok})
@@ -311,14 +312,58 @@ def test_ingest_auth_failures_and_rate_limit(srv):
     srv.manage("revoke-token", str(tid))
     st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Spare"]))
     assert st == 401
-    assert srv.fails("api") == 3
-    for _ in range(2):
-        srv.anon.json("POST", "api/ingest.php", good, bearer("AT-still-wrong"))
-    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 1"]))
+    # a kiosk token never works on the API (kiosks are off here, but the table can hold them)
+    kiosk = re.search(r"\bKT-[A-Za-z0-9_-]+", srv.manage("create-token", "Screen", "kiosk")).group(0)
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(kiosk))
+    assert st == 401
+    assert srv.fails("api") == 4
+    srv.anon.json("POST", "api/ingest.php", good, bearer("AT-still-wrong"))
+    # the address is blocked now: wrong tokens and the web login get 429 ...
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer("AT-still-wrong"))
     assert st == 429
+    other = Http(srv.base)
+    st, _, j = other.json("POST", "api/auth.php", form={
+        "action": "user_login", "username": ADMIN[0], "password": ADMIN[1], "csrf": other.csrf("index.php")})
+    assert not j["ok"] and "Too many" in j["error"]
+    # ... but a valid token still gets in: boards behind one NAT must not suffer for a neighbour
+    st, _, j = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 1"]))
+    assert st == 200 and j["stored"] == 1
     srv.clear_fails()
-    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 1"]))
-    assert st == 200
+
+
+def test_parallel_uploads_all_succeed(srv):
+    """Real hosts run requests in parallel: writers must wait for each other, not fail."""
+    script = srv.root / "race.php"
+    script.write_text("""<?php
+require $argv[1] . '/config.php';
+require $argv[1] . '/lib/readings.php';
+$w = (int)$argv[2]; $ok = 0;
+for ($i = 0; $i < 15; $i++) {
+    $rows = [];
+    for ($k = 0; $k < 100; $k++) $rows[] = ['uptime_ms' => 9000000 + ($w * 100 + $i) * 300000 + $k * 2000, 'state' => 1];
+    $b = ['schema' => 1, 'device_id' => 'esp32-race' . ($i % 3), 'boot' => 1,
+          'uptime_ms' => end($rows)['uptime_ms'] + 500, 'rows' => $rows];
+    try { ingest_batch($b, 1, 'live', '127.0.0.1'); $ok++; } catch (Throwable $e) { echo $e->getMessage(), "\n"; }
+}
+echo "ok=$ok\n";
+""")
+    procs = [subprocess.Popen([PHP, str(script), str(srv.app), str(w)], stdout=subprocess.PIPE, text=True)
+             for w in range(10)]
+    outs = [p.communicate(timeout=120)[0] for p in procs]
+    assert all(o.strip().endswith("ok=15") for o in outs), outs
+    assert srv.rdb("SELECT COUNT(*) FROM readings WHERE device_id LIKE 'esp32-race%'") == [(15000,)]
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file permissions")
+def test_database_error_is_503_json(srv):
+    db = srv.data / "icesense.sqlite"
+    db.chmod(0o444)
+    try:
+        st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [row(81000)]),
+                                 bearer(srv.tokens["Board 1"]))
+    finally:
+        db.chmod(0o644)
+    assert st == 503 and not j["ok"] and "try again" in j["error"]
 
 
 def test_send_sample_tool_live(srv):

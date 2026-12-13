@@ -378,7 +378,9 @@ json_out(['ok' => true]);
 not allowed: 401 (no token, unknown, revoked, expired, or a kiosk token) with a
 `WWW-Authenticate: Bearer` header, 403 when API tokens are switched off or
 `FORCE_HTTPS` is on and the request came over plain http (a redirect would turn
-a device's POST into a GET), 429 when that IP is rate-limited.
+a device's POST into a GET), 429 when the token is not valid and that IP is
+rate-limited. A valid token is always accepted, even from a rate-limited IP, so
+devices behind one NAT are not locked out by a neighbour's mistakes.
 `api/ping.php` is the smallest working example and doubles as a connection
 test:
 
@@ -411,7 +413,9 @@ that strips the header.
 ### Logging and limits
 
 Failed API calls are logged as `login_fail` with type `api` (filter **API** in
-the auth log) and count towards the same per-IP limit as failed logins.
+the auth log) and count towards the same per-IP limit as failed logins (a
+device that keeps retrying with a revoked token can therefore lock the web login
+of its IP for a while: retry at most every few minutes).
 Successful calls are **not** logged — a device reporting every 30 seconds
 would bury everything else — but the token list shows when and from which IP
 each token was last used (updated at most once a minute). Rotate, revoke and

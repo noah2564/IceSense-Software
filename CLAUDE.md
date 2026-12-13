@@ -201,13 +201,10 @@
 - Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
   harness `did[]` (one flag per `at()` event) is 64 long, grow it when adding events past index 63.
 
-## Data server (feat/data-server, 2026-12-13)
-- **Long-lived branch, never shipped to main** (user's choice): `server/`, `schema/upload.schema.json`,
-  `schema/relay-format.md`, `tests/test_server.py` exist only on `feat/data-server`. Never `/shp` it. After each ship
-  to main: `git switch feat/data-server && git rebase main` (rerere on; `git push --force-with-lease` if it is on a
-  remote; switch to `git merge main` once others use it). Firmware work for it: branch `feat/data-server-fw` from
-  `feat/data-server`, `git merge --ff-only` back, code in `lib/serverlink/` behind `SERVER_UPLOAD_ENABLED`, few hook
-  lines in main.cpp, FW_VERSION untouched (report `FW_VERSION "+srv"`). Prompt for that thread: `server/FIRMWARE_PROMPT.md`.
+## Data server (server/, on main since 2026-12-13)
+- Merged into main by the user (cd38369); no longer a separate branch. `server/` (PHP app), `schema/upload.schema.json`,
+  `schema/relay-format.md`, `tests/test_server.py`. The board side is NOT written yet: `server/FIRMWARE_PROMPT.md` is
+  the prompt for it (normal feature branch from main, code in `lib/serverlink/` behind `SERVER_UPLOAD_ENABLED`).
 - `server/` = copy of the `~/Desktop/Development/templates/loginpage` template (upgraded there on `feat/api-tokens`:
   API tokens `AT-` in `kiosk_tokens.kind='api'`, `require_api_token()`, `AUTH_NO_SESSION`, `SETUP_KEY`). Template
   docs = `server/AUTH_README.md`. Fix generic auth bugs in the template too.
@@ -220,6 +217,13 @@
 - Time: row `time_utc` if >= 2024 and <= now+1 day, else ref - (batch.uptime_ms - row.uptime_ms) for rows of the
   batch's boot (ref = arrival for live, batch `time_utc` for relay), else rejected `no_time`.
 - Device claim: first token that writes owns the device_id (403 for others; Devices page "Release token").
+- Ingest transaction is `BEGIN IMMEDIATE` (review 2026-12-13): a deferred BEGIN that reads `devices` first failed at
+  once with "database is locked" under parallel uploads (SQLite skips busy_timeout when a reader upgrades); 16
+  parallel writers lost 397/480 batches. Test: `test_parallel_uploads_all_succeed` (php CLI processes, because
+  Herd's `php -S` ignores PHP_CLI_SERVER_WORKERS, so HTTP tests are always serial). DB errors -> JSON 503.
+- `require_api_token()` accepts a valid token before the per-IP block (boards behind one NAT); only failures get 429.
+  Same change in the template (`feat/api-tokens`). `rejected_reasons` is always a JSON object (`(object)`).
+- Size: ~203 B per reading = ~8.7 MB per board per day at 2 s windows (measured).
 - Relay: line = HMAC-SHA256(key = sha256(token) raw, msg = exact JSON bytes) + " " + JSON. Server verifies with the
   stored token hash. Bad signatures = ONE `login_fail` (type relay) per request (rate limit 5/15 min per IP also
   locks the web login), so senders must stop on 401; per-line `status` in the reply. import.js stops on it.
@@ -244,9 +248,8 @@
 - `pytest tests` (needs requirements-dev.txt). `algorithm/testvectors.csv` inputs are rounded to 9 decimals so the
   file is identical on every platform; regenerate with `python -m algorithm.gen_testvectors` after algorithm changes.
 - No system pytest on this Mac: use a venv (`python3 -m venv`, `pip install -r requirements-dev.txt`).
-- Branches (cleanup 2026-12-13): only `main` (on origin) and the local long-lived `feat/data-server` (PHP server;
-  never merge it into main, rebase it on main after each ship, rerere is enabled). Worktrees go in
-  `.claude/worktrees/` (git-ignored); remove the worktree and its branch once merged.
+- Branches: only `main` (on origin) plus short-lived task branches. Worktrees go in `.claude/worktrees/`
+  (git-ignored); remove the worktree and its branch once merged.
 - Connected board (2026-12-07): ESP32-S3 rev v0.2, embedded 8 MB PSRAM, 8 MB quad flash = N8R8, on the UART port
   `/dev/cu.usbserial-*`.
 - Reference docs: TI TIDA-01465 (TIDUD79) and SNOA973 describe the same capacitive frost method (FDC2214, mesh

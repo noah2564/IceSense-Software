@@ -1,7 +1,7 @@
 # Prompt for the firmware thread: upload to the IceSense data server + phone relay
 
-Everything below the line is the prompt. Start it from the IceSense repo root, with `feat/data-server` checked out
-(`cbg` is defined in your global CLAUDE.md):
+Everything below the line is the prompt. Start it from the IceSense repo root on `main` (`cbg` is defined in your
+global CLAUDE.md):
 
 ```sh
 cbg "$(sed '1,/^---$/d' server/FIRMWARE_PROMPT.md)"
@@ -13,23 +13,29 @@ Implement the board side of the IceSense **data server** in the ESP32 firmware: 
 window to the server over HTTPS, and (B) a **phone relay** for boards without internet, where the board's own page
 downloads signed batches from the board and posts them to the server once the phone is online.
 
-## Git (read first)
+## Git and project rules (read first)
 
-- Work on a new branch `feat/data-server-fw`, created from `feat/data-server` (not from `main`). When done and
-  tested, fast-forward it into `feat/data-server` (`git switch feat/data-server && git merge --ff-only
-  feat/data-server-fw`), then delete `feat/data-server-fw`. Never merge into `main`, never `/shp` either branch:
-  `feat/data-server` is a long-lived feature branch that the user rebases onto `main` after each release.
-- To keep those rebases painless, put the new code in **`firmware/lib/serverlink/`** and behind
-  **`#if SERVER_UPLOAD_ENABLED`** (in `config_advanced.h`, default 1 on this branch), the way MQTT sits behind
-  `MQTT_ENABLED`. In `main.cpp`, add only a few short hook calls, in their own blocks. In `web/index.html`, add the
-  two new cards as separate blocks. Don't touch `FW_VERSION` in `config.h` (main bumps it): report the version as
-  `FW_VERSION "+srv"` through a define in `serverlink`.
+- The server is already on `main`. Work on a normal feature branch from `main`, e.g. `feat/server-upload`
+  (the user's CLAUDE.md rules: commit as you go, never push or merge yourself; the user ships with `/shp`).
+- Put the new code in **`firmware/lib/serverlink/`** behind **`#if SERVER_UPLOAD_ENABLED`** (in
+  `config_advanced.h`), the way MQTT sits behind `MQTT_ENABLED`, so a build without it is unchanged. Keep the
+  `main.cpp` hooks few and short; bump `FW_VERSION` in `config.h` as usual when done.
 - Follow CLAUDE.md:
   - All prints go through `Console`, never `Serial`.
   - Keep `simulator/device.py` and `tests/test_simulator.py` in step with the firmware API.
   - When `main.cpp` needs a new Arduino API, extend the host-check stubs instead of `#ifdef`-ing `main.cpp`.
-  - Update CLAUDE.md and the README when done.
-- Commit on the branch as you go. Do not push unless asked.
+  - **Watchdog** (`WDT_TIMEOUT_S` 60 s): any long work in `loop()` or a web handler (the relay download streams
+    MBs) calls `wdtLoopAlive()` per chunk, like `/api/log.csv` does. A new task is not watched unless you add it;
+    do not block `loop()` on the network. `heapCheck()` restarts the board when free heap stays below
+    `WDT_MIN_FREE_HEAP` (20 kB) for a minute: measure the heap during a TLS handshake.
+  - `scheduleReboot(why)` always takes a reason.
+  - MQTT already has a TLS client (`WiFiClientSecure netClient` + `setCACert(MQTT_CA_CERT)`, under
+    `MQTT_ENABLED`): reuse its pattern, but give the upload its own client (both can be on at once).
+  - The status LED (`lib/statusled`) has a "net" health tick: decide with the user whether a failing upload
+    should show there (default: no).
+  - The one-page manuals `docs/manual/technician.html` and `lab.html` must be updated for user-visible changes
+    (new Settings cards, API) and stay ONE A4 page each (`docs/manual/build.sh`, check the page count).
+  - Update CLAUDE.md (the "Data server" block) and the README when done.
 
 ## The server contract (already implemented; don't change it from the firmware side)
 

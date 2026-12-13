@@ -82,7 +82,7 @@ page_start('Dashboard', 'dashboard', $auth,
             <button type="button" class="btn small" id="back" hidden title="Back to the previous range">↩ Back</button>
             <a class="btn small" id="export" href="#">Export CSV</a>
         </div>
-        <p class="readout" id="readout" aria-live="off"><span class="muted">Point at a chart to read the values · drag across it to zoom in</span></p>
+        <p class="readout" id="readout" aria-live="off"><span class="muted">Point at a chart to read the values · drag across it to zoom in, double-click to zoom out</span></p>
 
         <div class="charts" id="charts">
             <div class="chart-box">

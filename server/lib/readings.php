@@ -167,8 +167,8 @@ function json_uint(mixed $v): ?int
  * Stores one batch from a board. $source is 'live' (api/ingest.php, the board
  * itself) or 'relay' (api/relay.php, signed data carried by a phone).
  *
- * @return array{stored: int, duplicates: int, rejected: int, rejected_reasons: array<string,int>}
- * @throws IngestError
+ * @return array{stored: int, duplicates: int, rejected: int, rejected_reasons: object}  reason => count
+ * @throws IngestError  (a PDOException means the database is busy or broken: answer 503)
  */
 function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): array
 {
@@ -201,7 +201,11 @@ function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): 
     }
 
     $pdo = rdb();
-    $pdo->beginTransaction();
+    // IMMEDIATE takes the write lock up front, waiting up to busy_timeout. A plain
+    // (deferred) BEGIN reads devices first and then fails at once with "database is
+    // locked" when another upload writes at the same moment (SQLite skips the busy
+    // timeout when a reader upgrades to a writer).
+    $pdo->exec('BEGIN IMMEDIATE');
     try {
         device_claim($dev, $tokenId, $now);
 
@@ -234,15 +238,15 @@ function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): 
                                   last_rssi = ?, last_heap = ? WHERE device_id = ?')
                 ->execute([$now, $now, mb_substr($ip, 0, 64), $boot, $fw, $win, $rssi, $heap, $dev]);
         }
-        $pdo->commit();
+        $pdo->exec('COMMIT');
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        try { $pdo->exec('ROLLBACK'); } catch (Throwable) { /* no transaction left to undo */ }
         throw $e;
     }
 
     purge_old_readings();
     return ['stored' => $stored, 'duplicates' => $dup, 'rejected' => array_sum($rejected),
-            'rejected_reasons' => $rejected];
+            'rejected_reasons' => (object)$rejected];   // {} when empty, never []
 }
 
 /**

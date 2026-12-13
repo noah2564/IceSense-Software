@@ -663,9 +663,16 @@ function require_api_token(): array
     if (!AUTH_ENABLE_API_TOKENS) api_deny('API tokens are disabled.', 403);
     // A redirect would turn a device's POST into a GET; say what is wrong instead.
     if (FORCE_HTTPS && !is_https()) api_deny('This endpoint needs https://.', 403);
+
+    // A valid token always gets in, even from an address that is rate-limited:
+    // devices behind one NAT must not be locked out by a neighbour's wrong token
+    // or someone's mistyped password. Tokens are 160-bit random, so the limit is
+    // not what protects them; it only slows down repeated failures.
+    $token = api_token_from_request();
+    $row   = $token !== '' ? api_token_check($token, $why) : null;
+    if ($row) return ['type' => 'api', 'id' => (int)$row['id'], 'label' => $row['label']];
     if ($block = rate_limit_blocked()) api_deny($block, 429);
 
-    $token = api_token_from_request();
     if ($token === '') {
         log_event('login_fail', 'api', '', 'no token in request');
         api_deny('No API token received. Send "Authorization: Bearer <token>"'
@@ -673,12 +680,8 @@ function require_api_token(): array
             . '. If you did, the web server dropped it (see README: API tokens).', 401);
     }
 
-    $row = api_token_check($token, $why);
-    if (!$row) {
-        log_event('login_fail', 'api', '', (string)$why);
-        api_deny('Invalid, revoked or expired API token.', 401);
-    }
-    return ['type' => 'api', 'id' => (int)$row['id'], 'label' => $row['label']];
+    log_event('login_fail', 'api', '', (string)$why);
+    api_deny('Invalid, revoked or expired API token.', 401);
 }
 
 /** True while the signed-in user still has the seeded default password. */

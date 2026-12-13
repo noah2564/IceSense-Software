@@ -27,6 +27,7 @@
     const tempShow = TEMP_SERIES.map(() => true);
     let timer = null;
     let lastZoom = 0;
+    let loadSeq = 0;             // only the newest request may render (clicks can overtake each other)
 
     /* ---------------- helpers ---------------- */
 
@@ -92,15 +93,18 @@
         const width = $('charts').clientWidth || 800;
         const points = Math.min(MAX_POINTS, Math.max(200, Math.round(width * 1.2)));
         const q = new URLSearchParams({ device, from: Math.round(from), to: Math.round(to), points });
+        const seq = ++loadSeq;
         try {
             const res = await fetch('api/series.php?' + q, { headers: { Accept: 'application/json' } });
             if (res.status === 401) { location.href = 'index.php'; return; }
             const j = await res.json();
+            if (seq !== loadSeq) return;             // a newer request is on its way
             if (!j.ok) throw new Error(j.error || 'request failed');
             data = j;
             $('err').hidden = true;
             render();
         } catch (e) {
+            if (seq !== loadSeq) return;
             $('err').textContent = 'Could not load the data: ' + e.message;
             $('err').hidden = false;
         }
@@ -373,7 +377,7 @@
         const s = data && data.series;
         if (i == null || !s || s.t[i] == null || s.thickness[i] === null && s.cap[i] === null && s.temp[i] === null) {
             out.textContent = '';
-            out.append(el('span', 'Point at a chart to read the values · drag across it to zoom in', 'muted'));
+            out.append(el('span', 'Point at a chart to read the values · drag across it to zoom in, double-click to zoom out', 'muted'));
             return;
         }
         const ms = s.t[i] * 1000;
@@ -474,6 +478,14 @@
         rangeStack.push(range);
         range = { preset: 'custom', from, to };
         $('custom').hidden = true;
+        load();
+    });
+
+    // Double-click a chart: back to the range before the first zoom.
+    $('charts').addEventListener('dblclick', () => {
+        if (!rangeStack.length) return;
+        range = rangeStack[0];
+        rangeStack.length = 0;
         load();
     });
 

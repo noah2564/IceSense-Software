@@ -133,7 +133,7 @@ Open hardware items: check that Q1 turns fully on with a 3.3 V gate
 excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
 reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 
-## Data server (branch `feat/data-server`)
+## Data server
 `server/` is a PHP + SQLite web app for any PHP host: boards upload every detection window with a per-board API token;
 signed-in users see charts per device, export CSV and import relay files; admins manage devices, users and tokens.
 Boards without internet can send their data log through a phone (phone relay) or a saved file. Deploy guide, device API

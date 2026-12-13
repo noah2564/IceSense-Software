@@ -14,7 +14,8 @@
  *
  * 200 {"ok":true,"stored":n,"duplicates":n,"rejected":n,"rejected_reasons":{…},"server_time":"…Z"}
  * 400 malformed (drop the batch) · 401 token · 403 device claimed by another token
- * 413 too big (send fewer rows) · 429 rate-limited. Full contract: server/README.md.
+ * 413 too big (send fewer rows) · 429 rate-limited · 503 database busy (retry later).
+ * Full contract: server/README.md.
  */
 
 define('AUTH_NO_SESSION', true);
@@ -30,6 +31,10 @@ try {
     $res = ingest_batch($batch, $api['id'], 'live', client_ip());
 } catch (IngestError $e) {
     json_out(['ok' => false, 'error' => $e->getMessage()], $e->status);
+} catch (PDOException $e) {
+    // Busy beyond the 5 s timeout, disk full, unwritable folder: the board keeps the rows and retries.
+    error_log('IceSense ingest: ' . $e->getMessage());
+    json_out(['ok' => false, 'error' => 'Database busy or unavailable, try again later.'], 503);
 }
 
 json_out(['ok' => true] + $res + ['server_time' => iso_utc(now_ms())]);

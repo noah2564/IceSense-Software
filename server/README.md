@@ -10,14 +10,15 @@ A small PHP + SQLite web app that collects data from IceSense boards, charts it 
 It needs no build step, no Composer and no database server: upload the folder to any PHP host.
 The login system is the reusable `loginpage` template; its own documentation is in [AUTH_README.md](AUTH_README.md).
 
-> This folder lives only on the long-lived branch `feat/data-server` (see the repo's CLAUDE.md). The board side
-> (upload + relay) is specified in [FIRMWARE_PROMPT.md](FIRMWARE_PROMPT.md).
+> The board side (upload + relay) is not in the firmware yet; it is specified in
+> [FIRMWARE_PROMPT.md](FIRMWARE_PROMPT.md). Until then, `tools/send_sample.py` plays the board.
 
 ## Requirements
 
 - PHP **8.1 or newer** with `pdo_sqlite` (almost every host has it), Apache with `.htaccess` (`AllowOverride All`).
 - HTTPS. The board's token travels in a header, and pages refuse plain http unless `FORCE_HTTPS` is turned off.
-- About 6 MB of disk per board per day (2 s windows). The Devices page shows the database size.
+- About 9 MB of disk per board per day (2 s windows, ~200 bytes per reading; ~3 GB a year). The Devices page
+  shows the database size; `DATA_RETENTION_DAYS` limits it.
 
 ## Deploy on shared hosting (cPanel, Plesk, any FTP host)
 
@@ -97,7 +98,8 @@ Body: one batch, described field by field in [`schema/upload.schema.json`](../sc
 | 401 (`WWW-Authenticate: Bearer`) | Missing, wrong, revoked or expired token. "No token in request" means the host stripped the headers | Stop and show it, retry every 5 min |
 | 403 | Device belongs to another token (an admin can *Release* it) | Same as 401 |
 | 413 | More than 500 rows or 512 KB | Halve the batch |
-| 429 | Too many failed logins from this address | Back off |
+| 429 | Wrong token and too many failed logins from this address (a valid token is never blocked) | Back off |
+| 503 | Database busy or unavailable | Keep the rows, back off and retry |
 
 Rules the server applies:
 - **Duplicates**: rows are keyed on `(device_id, boot, uptime_ms floored to 100 ms)`, so resending is harmless.

@@ -59,6 +59,12 @@ foreach (preg_split('/\r?\n/', $body) as $n => $line) {
         $lines[] = ['line' => $n + 1, 'ok' => false, 'status' => $e->status, 'error' => $e->getMessage()];
         $worst = max($worst, $e->status);
         continue;
+    } catch (PDOException $e) {
+        error_log('IceSense relay: ' . $e->getMessage());
+        $lines[] = ['line' => $n + 1, 'ok' => false, 'status' => 503,
+                    'error' => 'Database busy or unavailable, try again later.'];
+        $worst = max($worst, 503);
+        continue;
     }
     $okLines++;
     foreach ($totals as $k => $_) $totals[$k] += $res[$k];

@@ -57,7 +57,8 @@ Rows are keyed on `(device_id, boot, uptime_ms floored to 100 ms)`. Re-sending a
 - Per line, the signature is checked against the token that owns the device. A device the server has not
   seen yet is claimed by the active API token whose key matches.
 - Reply (200 if at least one line was accepted, else the worst line status: 401 signature, 403 device owned
-  by another token, 400 malformed, 413 too large, 429 rate-limited):
+  by another token, 400 malformed, 413 too large, 429 rate-limited, 503 database busy: send that line again
+  later):
 
 ```json
 {"ok": true, "stored": 1380, "duplicates": 60, "rejected": 0,
