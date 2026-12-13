@@ -5,6 +5,11 @@ secrets.h
 .pio/
 firmware/data/
 data/
+# server/data holds the live databases; only its .htaccess is part of the repo
+!server/data/
+server/data/*
+!server/data/.htaccess
+server/config.local.php
 
 # macOS Finder files and clangd index cache (per machine)
 .DS_Store

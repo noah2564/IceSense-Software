@@ -1,0 +1,456 @@
+/* ============================================================
+   Auth template styles.
+   Rebrand by changing the tokens in :root below.
+   ============================================================ */
+
+:root {
+    --bg: #f3f5f9;
+    --panel: #ffffff;
+    --panel-2: #eef1f6;
+    --text: #1c2433;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --danger: #dc2626;
+    --ok: #16a34a;
+    --warn: #b45309;
+    --radius: 10px;
+    --shadow: 0 10px 30px rgba(15, 23, 42, .08);
+    color-scheme: light;
+}
+
+/* Dark theme. The switcher (assets/theme.js) sets data-theme="light|dark"
+   on <html>; without it, the system preference decides. If you change the
+   dark palette, keep BOTH blocks below identical. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --bg: #0f172a;
+        --panel: #1e293b;
+        --panel-2: #16213a;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --line: #334155;
+        --accent: #6366f1;
+        --accent-hover: #818cf8;
+        --danger: #f87171;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --shadow: 0 10px 30px rgba(0, 0, 0, .4);
+        color-scheme: dark;
+    }
+}
+:root[data-theme="dark"] {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-2: #16213a;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --line: #334155;
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --danger: #f87171;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --shadow: 0 10px 30px rgba(0, 0, 0, .4);
+    color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    background: var(--bg);
+    color: var(--text);
+}
+
+.mono, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.muted  { color: var(--muted); }
+.small  { font-size: .85rem; }
+.center { text-align: center; }
+a { color: var(--accent); }
+
+/* ---------------- login / setup card ---------------- */
+
+body.centered {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+}
+
+.auth-card {
+    width: 100%;
+    max-width: 24rem;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 2rem;
+}
+.auth-card h1 { margin: 0; font-size: 1.4rem; }
+.auth-card > .muted { margin: .25rem 0 1.25rem; }
+
+.tabs {
+    display: flex;
+    gap: 4px;
+    background: var(--panel-2);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 4px;
+    margin-bottom: 1.25rem;
+}
+.tab {
+    flex: 1;
+    padding: .5rem;
+    border: 0;
+    border-radius: calc(var(--radius) - 4px);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+}
+.tab.active {
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+}
+
+.auth-form { display: grid; gap: .9rem; }
+.auth-form label { display: grid; gap: .3rem; font-size: .9rem; font-weight: 500; }
+
+input, select {
+    width: 100%;
+    padding: .55rem .7rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: calc(var(--radius) - 4px);
+}
+input:focus, select:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    border-color: var(--accent);
+}
+
+.btn {
+    display: inline-block;
+    padding: .55rem 1rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: calc(var(--radius) - 4px);
+    cursor: pointer;
+    text-decoration: none;
+}
+.btn:hover { filter: brightness(.96); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); filter: none; }
+.btn.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+.btn.small { padding: .25rem .6rem; font-size: .82rem; }
+.btn:disabled { opacity: .55; cursor: wait; }
+
+/* Theme switcher (hidden until theme.js fills in the icon) */
+.theme-toggle {
+    width: 2.2rem;
+    height: 2.2rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    line-height: 1;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    cursor: pointer;
+    padding: 0;
+}
+.theme-toggle:hover { background: var(--panel-2); }
+.theme-toggle:empty { display: none; }
+.theme-toggle.floating { position: fixed; top: 1rem; right: 1rem; }
+
+.msg {
+    margin: 1rem 0 0;
+    padding: .6rem .8rem;
+    border-radius: calc(var(--radius) - 4px);
+    font-size: .9rem;
+}
+.msg.error {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+    color: var(--danger);
+}
+.msg.warn {
+    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+    color: var(--warn);
+    margin: 0;
+}
+.msg.warn a { color: inherit; }
+.msg.ok {
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+    color: var(--ok);
+}
+
+/* checkbox rows ("stay signed in", "sign out other devices") */
+.check {
+    display: flex !important;
+    align-items: center;
+    gap: .5rem;
+    font-weight: 400 !important;
+    color: var(--muted);
+    cursor: pointer;
+}
+.check input { width: auto; margin: 0; accent-color: var(--accent); }
+
+/* ---------------- app chrome (dashboard / admin) ---------------- */
+
+.topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: .7rem 1.25rem;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+}
+.topbar .brand { font-weight: 600; }
+.topbar nav { display: flex; align-items: center; gap: 1rem; }
+.topbar nav a { text-decoration: none; }
+
+.container {
+    max-width: 68rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: grid;
+    gap: 1.5rem;
+}
+.container.narrow { max-width: 34rem; }
+
+.panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 1.25rem;
+}
+.panel h2 { margin: 0; font-size: 1.1rem; }
+.panel-head {
+    display: flex;
+    align-items: center;
+    gap: .8rem;
+    flex-wrap: wrap;
+    margin-bottom: .9rem;
+}
+.filters { display: flex; gap: .3rem; margin-left: auto; }
+.filter {
+    padding: .2rem .7rem;
+    border-radius: 99px;
+    font-size: .82rem;
+    text-decoration: none;
+    color: var(--muted);
+}
+.filter.active { background: var(--accent); color: #fff; }
+
+/* ---------------- tables ---------------- */
+
+.table-wrap { overflow-x: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+th, td {
+    text-align: left;
+    padding: .5rem .6rem;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+}
+th { color: var(--muted); font-weight: 600; font-size: .8rem; }
+td.actions, th.actions { text-align: right; }
+td.actions .btn { margin-left: .25rem; }
+table.log td { white-space: normal; }
+
+table.kv th { width: 11rem; }
+table.kv th, table.kv td { white-space: normal; }
+
+.badge {
+    display: inline-block;
+    padding: .1rem .55rem;
+    border-radius: 99px;
+    font-size: .78rem;
+    background: var(--panel-2);
+    color: var(--muted);
+}
+.badge.ok    { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.badge.off   { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.badge.role  { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.badge.kiosk { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+
+/* ---------------- group badges ----------------
+   One colour per group, picked in the admin panel (see group_colors()).
+   Each tint is mixed against the panel, so both themes stay readable. */
+
+.badge.group { font-weight: 600; }
+.badge.g-slate  { background: color-mix(in srgb, var(--muted) 16%, transparent);  color: var(--muted); }
+.badge.g-blue   { background: color-mix(in srgb, #3b82f6 18%, transparent);       color: #2563eb; }
+.badge.g-green  { background: color-mix(in srgb, var(--ok) 16%, transparent);     color: var(--ok); }
+.badge.g-amber  { background: color-mix(in srgb, #f59e0b 20%, transparent);       color: var(--warn); }
+.badge.g-red    { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.badge.g-violet { background: color-mix(in srgb, #8b5cf6 18%, transparent);       color: #7c3aed; }
+.badge.g-teal   { background: color-mix(in srgb, #14b8a6 20%, transparent);       color: #0d9488; }
+.badge.g-pink   { background: color-mix(in srgb, #ec4899 18%, transparent);       color: #db2777; }
+
+:root[data-theme="dark"] .badge.g-blue,
+:root[data-theme="dark"] .badge.g-violet,
+:root[data-theme="dark"] .badge.g-teal,
+:root[data-theme="dark"] .badge.g-pink { color: #e2e8f0; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .badge.g-blue,
+    :root:not([data-theme="light"]) .badge.g-violet,
+    :root:not([data-theme="light"]) .badge.g-teal,
+    :root:not([data-theme="light"]) .badge.g-pink { color: #e2e8f0; }
+}
+
+/* ---------------- groups in tables & dialogs ---------------- */
+
+td.groups-cell { white-space: normal; max-width: 22rem; }
+td.groups-cell .badge { margin: .1rem .15rem .1rem 0; }
+td.groups-cell .btn { vertical-align: middle; }
+
+details.members > summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+ul.member-list {
+    margin: .4rem 0 0;
+    padding-left: 1rem;
+    font-size: .85rem;
+    white-space: normal;
+}
+ul.member-list li { margin: .15rem 0; }
+
+/* Checkbox lists: the groups dialog and the "add user" row form. */
+.check-list {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    margin: .75rem 0;
+    max-height: 16rem;
+    overflow-y: auto;
+}
+.check-list.inline {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: .1rem .75rem;
+    margin: 0;
+    align-items: center;
+    max-height: none;
+}
+.check-list .check { display: flex; align-items: center; gap: .4rem; margin: 0; }
+
+/* ---------------- forms in panels ---------------- */
+
+.row-form {
+    display: flex;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+}
+.row-form input, .row-form select { width: auto; flex: 1 1 10rem; }
+.row-form button { flex: 0 0 auto; }
+
+.token-reveal {
+    border: 1px dashed var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
+    border-radius: calc(var(--radius) - 2px);
+    padding: .8rem 1rem;
+    margin-bottom: 1rem;
+    overflow-wrap: anywhere;
+}
+.token-reveal p { margin: .3rem 0; }
+.token-reveal code { font-size: 1rem; }
+
+/* ---------------- log search, pagination, dialog ---------------- */
+
+.log-search {
+    display: flex;
+    gap: .5rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: .9rem;
+}
+.log-search input[type="search"] { flex: 1 1 16rem; width: auto; }
+.log-search .btn { flex: 0 0 auto; }
+.log-search a.btn { display: inline-flex; align-items: center; }
+
+.pager {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-top: .9rem;
+}
+.pager-links { margin-left: auto; display: flex; gap: .4rem; }
+
+table td select.role-select {
+    width: auto;
+    padding: .15rem 1.4rem .15rem .4rem;
+    font-size: .82rem;
+}
+select.role-select:disabled { opacity: .6; cursor: not-allowed; }
+
+dialog {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    color: var(--text);
+    padding: 1.5rem;
+    width: min(24rem, calc(100vw - 2rem));
+    box-shadow: var(--shadow);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .5); }
+dialog h3 { margin: 0 0 .2rem; }
+dialog form { display: grid; gap: .9rem; }
+dialog label { display: grid; gap: .3rem; font-size: .9rem; font-weight: 500; }
+dialog menu {
+    display: flex;
+    justify-content: flex-end;
+    gap: .5rem;
+    margin: 0;
+    padding: 0;
+}
+dialog .msg { margin: 0; }
+
+pre {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: calc(var(--radius) - 4px);
+    padding: .8rem 1rem;
+    overflow-x: auto;
+    font-size: .85rem;
+}
+
+/* ---------------- email & two-step sign-in ---------------- */
+
+/* the code field on the login card: a few big, well-spaced digits */
+.code-input {
+    font-size: 1.4rem;
+    letter-spacing: .4em;
+    text-align: center;
+    padding-left: .4em;   /* letter-spacing pads the right of the last digit */
+}
+
+/* "Send a new code (30s)" while the cooldown runs */
+a.disabled {
+    opacity: .5;
+    pointer-events: none;
+}
+
+.panel h3 {
+    margin: 1.25rem 0 .5rem;
+    font-size: .95rem;
+}

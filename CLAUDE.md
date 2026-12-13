@@ -201,6 +201,41 @@
 - Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
   harness `did[]` (one flag per `at()` event) is 64 long, grow it when adding events past index 63.
 
+## Data server (feat/data-server, 2026-12-13)
+- **Long-lived branch, never shipped to main** (user's choice): `server/`, `schema/upload.schema.json`,
+  `schema/relay-format.md`, `tests/test_server.py` exist only on `feat/data-server`. Never `/shp` it. After each ship
+  to main: `git switch feat/data-server && git rebase main` (rerere on; `git push --force-with-lease` if it is on a
+  remote; switch to `git merge main` once others use it). Firmware work for it: branch `feat/data-server-fw` from
+  `feat/data-server`, `git merge --ff-only` back, code in `lib/serverlink/` behind `SERVER_UPLOAD_ENABLED`, few hook
+  lines in main.cpp, FW_VERSION untouched (report `FW_VERSION "+srv"`). Prompt for that thread: `server/FIRMWARE_PROMPT.md`.
+- `server/` = copy of the `~/Desktop/Development/templates/loginpage` template (upgraded there on `feat/api-tokens`:
+  API tokens `AT-` in `kiosk_tokens.kind='api'`, `require_api_token()`, `AUTH_NO_SESSION`, `SETUP_KEY`). Template
+  docs = `server/AUTH_README.md`. Fix generic auth bugs in the template too.
+- Deploy target: shared PHP hosting (Apache + .htaccess, FTP), HTTPS, PHP >= 8.1. `config.local.php` (git-ignored,
+  `SETUP_KEY`, optional `DATA_DIR`, `FORCE_HTTPS false` for local http) is required: without it every page is 503.
+  No seeded admin: first admin via setup.php + setup key. Roles viewer/admin only; kiosks off; mail/2FA off.
+- Two SQLite DBs in DATA_DIR: `auth.sqlite` (template) and `icesense.sqlite` (`devices`, `readings`
+  UNIQUE(device_id, boot, uptime_ms), `meta`). Row `uptime_ms` is floored to 100 ms on ingest (data log has
+  uptime_s with one decimal) so a live row and its relayed log row dedupe.
+- Time: row `time_utc` if >= 2024 and <= now+1 day, else ref - (batch.uptime_ms - row.uptime_ms) for rows of the
+  batch's boot (ref = arrival for live, batch `time_utc` for relay), else rejected `no_time`.
+- Device claim: first token that writes owns the device_id (403 for others; Devices page "Release token").
+- Relay: line = HMAC-SHA256(key = sha256(token) raw, msg = exact JSON bytes) + " " + JSON. Server verifies with the
+  stored token hash. Bad signatures = ONE `login_fail` (type relay) per request (rate limit 5/15 min per IP also
+  locks the web login), so senders must stop on 401; per-line `status` in the reply. import.js stops on it.
+- Dashboard: uPlot 1.6.32 vendored (`assets/vendor/`), strict CSP (no inline JS/CSS; CSSOM `el.style` is fine).
+  Colours in `assets/icesense.css` (dataviz palette, validated light on #fff and dark on #1e293b; dark values twice:
+  media query + `[data-theme=dark]`). Lanes for state/defrost/heater are drawn on the canvas (`drawLanes`); x ticks
+  one line, 24 h. `.container > * {min-width:0}` keeps phones from scrolling sideways.
+- `api/series.php` buckets (AVG, MAX for heater/defrost), null row + `gaps` at holes > max(3 buckets, 180 s);
+  states from `LAG()`, exact. Export = data-log columns + `device_id,time_source`.
+- Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 18 steps
+  in file order sharing one server. On this Mac: `PATH="$HOME/.config/herd-lite/bin:$PATH"` (PHP 8.4) or
+  `PHP=/Applications/XAMPP/xamppfiles/bin/php` (8.2): both pass. `server/tools/send_sample.py` fakes a board
+  (live, `--live`, `--no-clock`, `--relay-file`, `--relay-post`); it logs to stderr.
+- Screenshots without the chrome-devtools MCP: headless Chrome via CDP (Node 24 WebSocket) with `Network.setCookie`
+  for the session and `Emulation.setDeviceMetricsOverride` (390 px works there, unlike `--screenshot`).
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

@@ -1,0 +1,9 @@
+# The database is per-project runtime data — never commit it.
+data/*.sqlite
+data/*.sqlite-*
+
+# Dev-mode mail: MAIL_TRANSPORT = 'log' writes .eml files here.
+data/mail/
+
+# Per-server settings (SETUP_KEY, DATA_DIR): created on the host from config.local.example.php
+config.local.php

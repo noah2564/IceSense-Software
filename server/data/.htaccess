@@ -1,0 +1,2 @@
+# Never serve the SQLite database over HTTP (Apache 2.4+).
+Require all denied

@@ -1,0 +1,21 @@
+# IceSense data server — Apache / shared hosting.
+
+Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Hand the device's "Authorization: Bearer" header to PHP. Hosts that run
+    # PHP as CGI/FastCGI drop it otherwise (the board also sends X-Api-Token).
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Databases, libraries, tools and tests are never fetched directly.
+    RewriteRule ^(data|lib|tools)(/|$) - [F,L]
+</IfModule>
+
+# Docs, databases and scripts are not web pages.
+<FilesMatch "\.(md|sqlite|sqlite-wal|sqlite-shm|sqlite-journal|py|sh|log)$">
+    Require all denied
+</FilesMatch>

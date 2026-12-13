@@ -1,0 +1,504 @@
+/* IceSense dashboard: device tiles, time-synced charts (uPlot) and state changes.
+   Data comes from api/series.php. Colours are CSS custom properties (icesense.css),
+   read when the charts are built, so a theme change rebuilds them. */
+(() => {
+    'use strict';
+
+    const root = document.getElementById('dash');
+    if (!root || !document.getElementById('charts')) return;   // "no data yet" page
+
+    const $ = (id) => document.getElementById(id);
+    const devices = JSON.parse(root.dataset.devices);
+    const STATE_NAMES = JSON.parse(root.dataset.states);        // {"0":"unknown", ...}
+    const MAX_POINTS = +root.dataset.maxPoints || 1500;
+    const RANGES = { '1h': 3600e3, '6h': 6 * 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+    const TEMP_SERIES = [
+        { key: 'temp', label: 'Main PCB', color: '--series-1' },
+        { key: 'captemp', label: 'Capacitive', color: '--series-2' },
+        { key: 'chip', label: 'SoC', color: '--series-3' },
+    ];
+    const LANES = ['State', 'Defrost', 'Heater'];
+
+    let device = devices[0].id;
+    let range = { preset: '24h' };
+    const rangeStack = [];       // ranges to go back to after a zoom (not "history": that hides window.history)
+    let data = null;             // last api/series.php reply
+    let charts = null;           // {timeline, thick, cap, res, temp}
+    const tempShow = TEMP_SERIES.map(() => true);
+    let timer = null;
+    let lastZoom = 0;
+
+    /* ---------------- helpers ---------------- */
+
+    const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const stateColor = (s) => css('--st-' + (s == null ? 0 : s)) || css('--st-0');
+    const stateName = (s) => (s == null ? 'no data' : STATE_NAMES[s] || 'state ' + s);
+    const num = (v, d) => (v == null || !isFinite(v) ? null : (+v).toFixed(d));
+    const pad = (n) => String(n).padStart(2, '0');
+
+    function fmtTime(ms, withDate) {
+        const t = new Date(ms);
+        const hms = pad(t.getHours()) + ':' + pad(t.getMinutes()) + ':' + pad(t.getSeconds());
+        return withDate ? t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ' + hms : hms;
+    }
+    function fmtDur(ms) {
+        const s = Math.round(ms / 1000);
+        if (s < 90) return s + ' s';
+        const m = Math.round(s / 60);
+        if (m < 90) return m + ' min';
+        const h = s / 3600;
+        return h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' days';
+    }
+    const ago = (ms) => fmtDur(Math.max(0, Date.now() - ms)) + ' ago';
+    const toLocalInput = (ms) => {
+        const t = new Date(ms);
+        return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + 'T' + pad(t.getHours()) + ':' + pad(t.getMinutes());
+    };
+
+    /** Creates an element with text, never HTML. */
+    function el(tag, text, cls) {
+        const n = document.createElement(tag);
+        if (text != null) n.textContent = text;
+        if (cls) n.className = cls;
+        return n;
+    }
+
+    /* ---------------- range + URL ---------------- */
+
+    function readHash() {
+        const p = new URLSearchParams(location.hash.slice(1));
+        if (devices.some((d) => d.id === p.get('d'))) device = p.get('d');
+        if (RANGES[p.get('r')]) range = { preset: p.get('r') };
+        else if (+p.get('from') > 0 && +p.get('to') > +p.get('from')) range = { preset: 'custom', from: +p.get('from'), to: +p.get('to') };
+    }
+    function writeHash() {
+        const p = new URLSearchParams({ d: device });
+        if (range.preset === 'custom') { p.set('from', Math.round(range.from)); p.set('to', Math.round(range.to)); }
+        else p.set('r', range.preset);
+        window.history.replaceState(null, '', '#' + p.toString());
+    }
+    function currentWindow() {
+        if (range.preset === 'custom') return [range.from, range.to];
+        const to = Date.now();
+        return [to - RANGES[range.preset], to];
+    }
+
+    /* ---------------- loading ---------------- */
+
+    async function load() {
+        clearTimeout(timer);
+        writeHash();
+        const [from, to] = currentWindow();
+        const width = $('charts').clientWidth || 800;
+        const points = Math.min(MAX_POINTS, Math.max(200, Math.round(width * 1.2)));
+        const q = new URLSearchParams({ device, from: Math.round(from), to: Math.round(to), points });
+        try {
+            const res = await fetch('api/series.php?' + q, { headers: { Accept: 'application/json' } });
+            if (res.status === 401) { location.href = 'index.php'; return; }
+            const j = await res.json();
+            if (!j.ok) throw new Error(j.error || 'request failed');
+            data = j;
+            $('err').hidden = true;
+            render();
+        } catch (e) {
+            $('err').textContent = 'Could not load the data: ' + e.message;
+            $('err').hidden = false;
+        }
+        schedule();
+    }
+
+    /** Presets that end at "now" refresh every 30 s while the tab is visible. */
+    function schedule() {
+        clearTimeout(timer);
+        if (range.preset === 'custom') return;
+        timer = setTimeout(() => (document.hidden ? schedule() : load()), 30000);
+    }
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && range.preset !== 'custom' && data && Date.now() - data.now > 30000) load();
+    });
+
+    /* ---------------- render ---------------- */
+
+    function render() {
+        renderHead();
+        renderCharts();
+        renderChanges();
+        renderMeta();
+        renderControls();
+    }
+
+    function renderHead() {
+        const d = data.device, l = data.latest;
+        const title = $('device-title');
+        if (title) title.textContent = d.title;
+        $('conn').classList.toggle('online', d.online);
+        $('conn-text').textContent = d.online
+            ? 'online · last upload ' + ago(d.last_live)
+            : d.last_live ? 'offline · last upload ' + ago(d.last_live) : 'only relayed data so far';
+
+        const chip = $('t-state');
+        chip.textContent = l ? stateName(l.state) : '–';
+        chip.style.setProperty('--chip', stateColor(l ? l.state : null));
+        $('t-thick').textContent = l && num(l.thickness_mm, 2) !== null ? num(l.thickness_mm, 2) + ' mm' : '–';
+        $('t-defrost').textContent = !l || l.state === 0 || l.defrost_request == null ? '–' : l.defrost_request ? 'yes' : 'no';
+        $('t-temp').textContent = l && num(l.temp_c, 1) !== null ? num(l.temp_c, 1) + ' °C' : '–';
+        $('t-captemp').textContent = l && num(l.cap_temp_c, 1) !== null ? num(l.cap_temp_c, 1) + ' °C' : '–';
+        $('t-chip').textContent = l && num(l.chip_temp_c, 1) !== null ? num(l.chip_temp_c, 1) + ' °C' : '–';
+        $('t-heater').textContent = !l || l.heater_on == null ? '–' : l.heater_on ? 'on' : 'off';
+
+        const meta = [];
+        if (l) meta.push('Newest reading ' + fmtTime(l.ts, Date.now() - l.ts > 86400e3) + ' (' + ago(l.ts) + ')');
+        if (d.fw) meta.push('firmware ' + d.fw);
+        if (d.rssi != null) meta.push('Wi-Fi ' + d.rssi + ' dBm');
+        meta.push(d.id);
+        $('t-meta').textContent = meta.join(' · ');
+    }
+
+    function renderMeta() {
+        const s = data.series;
+        const real = s.t.length - s.gaps.length;
+        $('empty').hidden = s.rows > 0;
+        $('chart-meta').textContent = s.rows === 0 ? '' : s.rows.toLocaleString() + ' readings · '
+            + (s.rows <= real ? 'every reading shown' : 'each point averages ' + fmtDur(s.bucket_ms))
+            + (s.gaps.length ? ' · ' + s.gaps.length + ' gap' + (s.gaps.length > 1 ? 's' : '') + ' without data' : '');
+        const [from, to] = [data.from, data.to];
+        $('export').href = 'export.php?' + new URLSearchParams({ device, from, to });
+    }
+
+    function renderControls() {
+        document.querySelectorAll('#ranges button').forEach((b) =>
+            b.classList.toggle('active', b.dataset.range === range.preset));
+        $('back').hidden = rangeStack.length === 0;
+    }
+
+    /* ---------------- charts ---------------- */
+
+    function seriesData() {
+        const s = data.series;
+        return {
+            timeline: [s.t, s.t.map(() => null)],
+            thick: [s.t, s.thickness],
+            cap: [s.t, s.cap],
+            res: [s.t, s.res],
+            temp: [s.t, ...TEMP_SERIES.map((x) => s[x.key])],
+        };
+    }
+
+    function chartWidth() {
+        return Math.max(260, $('c-thick').clientWidth || $('charts').clientWidth);
+    }
+
+    function baseOpts(height, extra = {}) {
+        const ink = css('--muted'), grid = css('--line');
+        const font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+        return Object.assign({
+            width: chartWidth(),
+            height,
+            legend: { show: false },
+            cursor: {
+                sync: { key: 'icesense', setSeries: false },
+                drag: { x: true, y: false, setScale: false },
+                points: { size: 7 },
+            },
+            scales: { x: { time: true, range: () => [data.from / 1000, data.to / 1000] } },
+            axes: [
+                { stroke: ink, font, size: 30, values: xTicks, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1, size: 4 } },
+                { stroke: ink, font, size: 58, grid: { stroke: grid, width: 1 }, ticks: { show: false } },
+            ],
+            hooks: { setSelect: [onSelect] },
+        }, extra);
+    }
+
+    /** One-line x labels: 24 h clock; the date at midnight or when the ticks are whole days. */
+    function xTicks(u, splits, axisIdx, space, incr) {
+        return splits.map((sec) => {
+            const t = new Date(sec * 1000);
+            if (incr >= 86400 || (t.getHours() === 0 && t.getMinutes() === 0)) {
+                return t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+            }
+            return pad(t.getHours()) + ':' + pad(t.getMinutes());
+        });
+    }
+
+    const line = (label, colorVar, show = true) => ({
+        label, show, stroke: css(colorVar), width: 2, spanGaps: false, points: { show: false },
+    });
+
+    function buildCharts() {
+        if (charts) Object.values(charts).forEach((u) => u.destroy());
+        const d = seriesData();
+        const make = (id, opts, arr) => {
+            const box = $(id);
+            box.textContent = '';
+            return new uPlot(opts, arr, box);
+        };
+
+        charts = {};
+        charts.timeline = make('c-timeline', baseOpts(108, {
+            series: [{}, { label: 'lanes', stroke: 'transparent', points: { show: false } }],
+            scales: { x: { time: true, range: () => [data.from / 1000, data.to / 1000] }, y: { range: [0, 1] } },
+            axes: [
+                baseOpts(0).axes[0],
+                { size: 58, values: () => [], grid: { show: false }, ticks: { show: false } },
+            ],
+            hooks: { setSelect: [onSelect], draw: [drawLanes] },
+        }), d.timeline);
+
+        const thickOpts = baseOpts(170, { series: [{}, line('Ice thickness', '--series-1')] });
+        thickOpts.scales.y = { range: (u, min, max) => [0, Math.max(0.5, (max || 0) * 1.1)] };
+        thickOpts.hooks.setCursor = [onCursor];
+        charts.thick = make('c-thick', thickOpts, d.thick);
+
+        const capOpts = baseOpts(170, { series: [{}, line('Capacitance change', '--series-1')] });
+        capOpts.scales.y = { range: (u, min, max) => uPlot.rangeNum(Math.min(0, min ?? 0), Math.max(1, max ?? 1), 0.1, true) };
+        charts.cap = make('c-cap', capOpts, d.cap);
+
+        charts.res = make('c-res', baseOpts(170, { series: [{}, line('log10 resistance', '--series-1')] }), d.res);
+
+        charts.temp = make('c-temp', baseOpts(190, {
+            series: [{}, ...TEMP_SERIES.map((x, i) => line(x.label, x.color, tempShow[i]))],
+        }), d.temp);
+
+        buildLegends();
+    }
+
+    function renderCharts() {
+        if (!charts) { buildCharts(); return; }
+        const d = seriesData();
+        Object.entries(charts).forEach(([k, u]) => u.setData(d[k]));
+    }
+
+    /** The timeline: state colour band, defrost request and heater lanes, drawn on the canvas. */
+    function drawLanes(u) {
+        if (!data) return;
+        const ctx = u.ctx, dpr = devicePixelRatio || 1;
+        const { left, top, width, height } = u.bbox;
+        const gap = 4 * dpr, laneH = (height - 2 * gap) / 3;
+        const X = (ms) => u.valToPos(ms / 1000, 'x', true);
+        const laneY = (i) => top + i * (laneH + gap);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, width, height);
+        ctx.clip();
+
+        // Lane 0: states, from each change to the next (exact, not averaged).
+        const st = data.states, end = data.last_ts ?? data.to;
+        for (let i = 0; i < st.length; i++) {
+            const a = st[i][0], b = i + 1 < st.length ? st[i + 1][0] : end;
+            ctx.fillStyle = stateColor(st[i][1]);
+            ctx.fillRect(X(a), laneY(0), Math.max(dpr, X(b) - X(a)), laneH);
+        }
+        // Lanes 1-2: defrost request and heater, per bucket (MAX: a short pulse still shows).
+        const s = data.series, half = s.bucket_ms / 2;
+        [['defrost', '--lane-defrost', 1], ['heater', '--lane-heater', 2]].forEach(([key, color, lane]) => {
+            ctx.fillStyle = css(color);
+            let start = null, last = null;
+            const flush = () => {
+                if (start !== null) ctx.fillRect(X(start), laneY(lane), Math.max(dpr, X(last) - X(start)), laneH);
+                start = null;
+            };
+            s.t.forEach((t, i) => {
+                const ms = t * 1000;
+                if (s[key][i] === 1) {
+                    if (start === null) start = ms - half;
+                    last = ms + half;
+                } else flush();
+            });
+            flush();
+        });
+        // No data = no band.
+        s.gaps.forEach(([a, b]) => ctx.clearRect(X(a), top, X(b) - X(a), height));
+        ctx.restore();
+
+        ctx.fillStyle = css('--muted');
+        ctx.font = 12 * dpr + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        LANES.forEach((name, i) => ctx.fillText(name, left - 8 * dpr, laneY(i) + laneH / 2));
+    }
+
+    function buildLegends() {
+        const sl = $('state-legend');
+        sl.textContent = '';
+        Object.keys(STATE_NAMES).forEach((k) => {
+            const item = el('span');
+            const sw = el('span', null, 'sw');
+            sw.style.setProperty('--sw', stateColor(+k));
+            item.append(sw, STATE_NAMES[k]);
+            sl.append(item);
+        });
+        [['Defrost request', '--lane-defrost'], ['Heater on', '--lane-heater']].forEach(([label, v]) => {
+            const item = el('span');
+            const sw = el('span', null, 'sw');
+            sw.style.setProperty('--sw', css(v));
+            item.append(sw, label);
+            sl.append(item);
+        });
+
+        const tl = $('temp-legend');
+        tl.textContent = '';
+        TEMP_SERIES.forEach((x, i) => {
+            const b = el('button');
+            b.type = 'button';
+            b.setAttribute('aria-pressed', String(tempShow[i]));
+            b.title = 'Show or hide ' + x.label;
+            const sw = el('span', null, 'sw line');
+            sw.style.setProperty('--sw', css(x.color));
+            b.append(sw, x.label);
+            b.addEventListener('click', () => {
+                tempShow[i] = !tempShow[i];
+                b.setAttribute('aria-pressed', String(tempShow[i]));
+                charts.temp.setSeries(i + 1, { show: tempShow[i] });
+            });
+            tl.append(b);
+        });
+    }
+
+    /* ---------------- readout (one line for every series at the cursor) ---------------- */
+
+    function stateAt(ms) {
+        const st = data.states;
+        let lo = 0, hi = st.length - 1, found = null;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (st[mid][0] <= ms) { found = st[mid][1]; lo = mid + 1; } else hi = mid - 1;
+        }
+        return found;
+    }
+
+    function onCursor(u) {
+        const out = $('readout');
+        const i = u.cursor.idx;
+        const s = data && data.series;
+        if (i == null || !s || s.t[i] == null || s.thickness[i] === null && s.cap[i] === null && s.temp[i] === null) {
+            out.textContent = '';
+            out.append(el('span', 'Point at a chart to read the values · drag across it to zoom in', 'muted'));
+            return;
+        }
+        const ms = s.t[i] * 1000;
+        const parts = [];
+        const add = (value, label, colorVar) => {
+            const span = el('span');
+            if (colorVar) {
+                const sw = el('span', null, 'sw');
+                sw.style.background = css(colorVar);
+                span.append(sw);
+            }
+            span.append(el('strong', value), ' ' + label);
+            parts.push(span);
+        };
+        const st = stateAt(ms);
+        parts.push(el('strong', fmtTime(ms, data.to - data.from > 86400e3)));
+        add(stateName(st), 'state', '--st-' + (st ?? 0));
+        if (num(s.thickness[i], 2) !== null) add(num(s.thickness[i], 2) + ' mm', 'ice');
+        if (num(s.cap[i], 2) !== null) add(num(s.cap[i], 2) + ' %', 'ΔC');
+        if (num(s.res[i], 2) !== null) add(num(s.res[i], 2), 'log₁₀ R');
+        TEMP_SERIES.forEach((x) => { if (num(s[x.key][i], 1) !== null) add(num(s[x.key][i], 1) + ' °C', x.label, x.color); });
+        if (s.defrost[i] === 1) add('defrost', 'requested');
+        if (s.heater[i] != null) add(s.heater[i] ? 'on' : 'off', 'heater');
+        out.textContent = '';
+        out.append(...parts);
+    }
+
+    /* ---------------- zoom by dragging ---------------- */
+
+    function onSelect(u) {
+        const w = u.select.width;
+        if (w < 8) return;
+        const a = u.posToVal(u.select.left, 'x') * 1000;
+        const b = u.posToVal(u.select.left + w, 'x') * 1000;
+        Object.values(charts).forEach((c) => c.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false));
+        if (Date.now() - lastZoom < 300) return;   // synced charts report the same drag
+        lastZoom = Date.now();
+        const span = Math.max(60e3, b - a);
+        rangeStack.push(range);
+        range = { preset: 'custom', from: Math.round(a), to: Math.round(a + span) };
+        load();
+    }
+
+    /* ---------------- state change table ---------------- */
+
+    function renderChanges() {
+        const tb = $('changes');
+        tb.textContent = '';
+        const st = data.states;
+        const end = data.last_ts ?? data.to;
+        const withDate = data.to - data.from > 86400e3 || new Date(data.from).getDate() !== new Date().getDate();
+        const rows = st.map((c, i) => ({ ts: c[0], state: c[1], until: i + 1 < st.length ? st[i + 1][0] : null }));
+        const shown = rows.slice(-100).reverse();
+        if (!shown.length) {
+            const tr = el('tr');
+            const td = el('td', 'No readings in this range.', 'muted');
+            td.colSpan = 3;
+            tr.append(td);
+            tb.append(tr);
+        }
+        shown.forEach((r) => {
+            const tr = el('tr');
+            tr.append(el('td', fmtTime(r.ts, withDate)));
+            const td = el('td');
+            const chip = el('span', stateName(r.state), 'chip');
+            chip.style.setProperty('--chip', stateColor(r.state));
+            td.append(chip);
+            tr.append(td);
+            const ongoing = r.until === null && data.device.online && range.preset !== 'custom';
+            tr.append(el('td', r.until !== null ? fmtDur(r.until - r.ts) : ongoing ? fmtDur(end - r.ts) + ', ongoing' : fmtDur(end - r.ts) + '+'));
+            tb.append(tr);
+        });
+        $('changes-note').textContent = (data.states_truncated ? 'first ' + st.length + ' changes only · ' : '')
+            + (rows.length > 100 ? 'newest 100 of ' + rows.length + ' · ' : '') + 'full data: Export CSV';
+    }
+
+    /* ---------------- controls ---------------- */
+
+    document.querySelectorAll('#ranges button').forEach((b) => b.addEventListener('click', () => {
+        if (b.dataset.range === 'custom') {
+            const [from, to] = currentWindow();
+            $('c-from').value = toLocalInput(from);
+            $('c-to').value = toLocalInput(to);
+            $('custom').hidden = !$('custom').hidden;
+            return;
+        }
+        $('custom').hidden = true;
+        rangeStack.length = 0;
+        range = { preset: b.dataset.range };
+        load();
+    }));
+
+    $('custom').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const from = new Date($('c-from').value).getTime();
+        const to = new Date($('c-to').value).getTime();
+        if (!(to > from)) { alert('"To" must be after "From".'); return; }
+        rangeStack.push(range);
+        range = { preset: 'custom', from, to };
+        $('custom').hidden = true;
+        load();
+    });
+
+    $('back').addEventListener('click', () => {
+        if (!rangeStack.length) return;
+        range = rangeStack.pop();
+        load();
+    });
+
+    const sel = $('device');
+    if (sel) sel.addEventListener('change', () => { device = sel.value; rangeStack.length = 0; load(); });
+
+    // Size follows the page; colours follow the theme (rebuild: uPlot bakes colours in).
+    let resizeTimer = null;
+    new ResizeObserver(() => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            if (charts) Object.values(charts).forEach((u) => u.setSize({ width: chartWidth(), height: u.height }));
+        }, 100);
+    }).observe($('charts'));
+    const rebuild = () => { if (data) { buildCharts(); renderHead(); renderChanges(); } };
+    new MutationObserver(rebuild).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', rebuild);
+
+    readHash();
+    if (sel) sel.value = device;
+    load();
+})();

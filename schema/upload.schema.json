@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/icesense/upload/1/upload.schema.json",
+  "title": "IceSense data server upload batch",
+  "description": "Body of POST <server>/api/ingest.php (live upload from the board, headers 'Authorization: Bearer AT-...' and 'X-Api-Token: AT-...'), and the JSON part of each line of a phone-relay file ('<64 hex HMAC> <batch-json>', see relay-format.md). Rows are the board's 2 s detection windows (live) or data-log records (relay). Missing values are null or an omitted key; never NaN. The server keys rows on (device_id, boot, uptime_ms floored to 100 ms), so sending a row twice is harmless. Limits: 500 rows and 512 KB per request (413 beyond).",
+  "type": "object",
+  "required": ["schema", "device_id", "boot", "uptime_ms", "rows"],
+  "properties": {
+    "schema": { "const": 1, "description": "Version of this contract. The server answers 400 to any other value." },
+    "source": {
+      "enum": ["live", "relay"],
+      "description": "\"relay\" for batches carried by a phone or file (then time_utc is required). Omitted = live."
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Same id as the board's page and MQTT (esp32-<efuse mac>)."
+    },
+    "fw": { "type": "string", "maxLength": 32, "description": "FW_VERSION." },
+    "boot": { "type": "integer", "minimum": 0, "description": "Boot counter at the time of sending (NVS boot_count)." },
+    "uptime_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "millis() at the moment of sending (live) or exporting (relay). Rows of this boot without time_utc are placed at <reference> - (uptime_ms - row.uptime_ms); the reference is the server's receive time (live) or the batch's time_utc (relay)."
+    },
+    "time_utc": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?(Z|[+-]\\d\\d:?\\d\\d)$",
+      "description": "Board clock at sending/export, ISO 8601 UTC (utcIso: 2026-12-13T10:15:00Z). null while the clock is not set. Required for relay."
+    },
+    "clock": {
+      "enum": ["ntp", "manual", "server", "none"],
+      "description": "Board clock source (clockSourceName()): ntp, manual (set from the page's browser), server (set from a reply's server_time), none. Informational."
+    },
+    "window_s": { "type": "number", "exclusiveMinimum": 0, "description": "Detection window length (DEFAULT_WINDOW_S = 2) or the data-log interval for relay rows." },
+    "status": {
+      "type": "object",
+      "description": "Optional health values of the board at sending (live only). Unknown keys are ignored.",
+      "properties": {
+        "rssi_dbm": { "type": "integer", "minimum": -127, "maximum": 0 },
+        "free_heap": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/row" }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "source": { "const": "relay" } }, "required": ["source"] },
+      "then": { "required": ["time_utc"], "properties": { "time_utc": { "type": "string" } } }
+    }
+  ],
+  "$defs": {
+    "nullable_number": { "type": ["number", "null"] },
+    "flag": { "enum": [0, 1, false, true, null] },
+    "row": {
+      "type": "object",
+      "required": ["uptime_ms"],
+      "description": "One detection window (live: from the hist ring) or one data-log record (relay). Same columns as the data log / history CSV (CSV_ROW_HEADER), minus state_name.",
+      "properties": {
+        "uptime_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "millis() at the end of the window (Hist.ms). The server floors it to 100 ms, the data log's resolution (uptime_s with one decimal), so a live row and the relayed log row of the same window are one reading."
+        },
+        "boot": { "type": "integer", "minimum": 0, "description": "Only when the row is from an earlier boot than the batch (relay of an older log). Default: the batch's boot." },
+        "time_utc": {
+          "type": ["string", "null"],
+          "description": "Board clock at the end of the window, when set. Used if plausible (2024 or later, at most 1 day ahead of the server); otherwise the row is placed by uptime. Rows of an earlier boot need it (else rejected as no_time)."
+        },
+        "trigger": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z_]{1,16}$",
+          "description": "Data-log trigger: boot (first window after power-up), change (state or defrost change), periodic."
+        },
+        "state": { "enum": [0, 1, 2, 3, 4, 5, null], "description": "0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting (docs/outputs.md)." },
+        "thickness_mm": { "$ref": "#/$defs/nullable_number" },
+        "defrost_request": { "$ref": "#/$defs/flag" },
+        "heater_on": { "$ref": "#/$defs/flag" },
+        "cap_delta_pct": { "$ref": "#/$defs/nullable_number" },
+        "cap_counts": { "$ref": "#/$defs/nullable_number" },
+        "res_log10": { "$ref": "#/$defs/nullable_number" },
+        "temp_c": { "$ref": "#/$defs/nullable_number", "description": "Main PCB LM75A." },
+        "chip_temp_c": { "$ref": "#/$defs/nullable_number", "description": "ESP32-S3 on-die sensor (SoC)." },
+        "cap_temp_c": { "$ref": "#/$defs/nullable_number", "description": "Sensor-board LM75A (Capacitive temperature)." }
+      }
+    }
+  }
+}

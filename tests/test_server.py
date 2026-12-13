@@ -1,0 +1,460 @@
+"""Data server (server/): end-to-end over HTTP against `php -S` on a temp copy.
+
+Covers first run (503 until configured, setup key), API tokens on api/ingest.php,
+device claims, duplicates and row rejections, time placement, the phone relay
+(signatures, CORS, claiming, same-boot times), series, export, the devices API
+and the pages. Skipped when no `php` (8.1+, pdo_sqlite) is on PATH; set PHP=/path/to/php
+to pick one. The steps share one server and run in file order.
+"""
+import csv
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from http.cookiejar import CookieJar
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+PHP = os.environ.get("PHP") or shutil.which("php")
+pytestmark = pytest.mark.skipif(PHP is None, reason="php not found (set PHP=/path/to/php)")
+
+SETUP_KEY = "test-setup-key-0123456789"
+ADMIN = ("boss", "Sup3r-Long-Pass!")
+EXPORT_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm",
+                  "defrost_request", "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c",
+                  "chip_temp_c", "cap_temp_c", "device_id", "time_source"]
+
+
+# ---------------------------------------------------------------- helpers
+
+class Http:
+    """Tiny client: cookies, no automatic redirects, errors returned not raised."""
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    def __init__(self, base):
+        self.base = base
+        self.jar = CookieJar()
+        self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), self._NoRedirect)
+
+    def req(self, method, path, body=None, headers=None, form=None):
+        headers = dict(headers or {})
+        if form is not None:
+            body = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+            headers.setdefault("Content-Type", "application/json")
+        elif isinstance(body, str):
+            body = body.encode()
+        r = urllib.request.Request(self.base + "/" + path, data=body, method=method, headers=headers)
+        try:
+            with self.op.open(r, timeout=30) as res:
+                return res.status, res.headers, res.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def json(self, method, path, body=None, headers=None, form=None):
+        st, h, b = self.req(method, path, body, headers, form)
+        return st, h, json.loads(b)
+
+    def csrf(self, page):
+        st, _, b = self.req("GET", page)
+        assert st == 200, (page, st, b[:300])
+        m = re.search(rb'name="csrf" (?:content|value)="([^"]+)"', b)
+        return m.group(1).decode()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def iso(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def row(up, **kw):
+    r = {"uptime_ms": up, "trigger": "periodic", "state": 1, "thickness_mm": 0.0, "defrost_request": 0,
+         "heater_on": 0, "cap_delta_pct": 0.5, "cap_counts": 1000000.0, "res_log10": 6.5, "temp_c": 21.5,
+         "chip_temp_c": 41.0, "cap_temp_c": 5.0}
+    r.update(kw)
+    return r
+
+
+def batch(dev, rows, boot=3, uptime=None, **kw):
+    b = {"schema": 1, "device_id": dev, "fw": "test-1", "boot": boot,
+         "uptime_ms": uptime if uptime is not None else max(r["uptime_ms"] for r in rows) + 500,
+         "time_utc": None, "clock": "none", "window_s": 2, "rows": rows}
+    b.update(kw)
+    return b
+
+
+def relay_line(token, b):
+    body = json.dumps(b, separators=(",", ":")).encode()
+    sig = hmac.new(hashlib.sha256(token.encode()).digest(), body, hashlib.sha256).hexdigest()
+    return sig + " " + body.decode() + "\n"
+
+
+def bearer(tok):
+    return {"Authorization": "Bearer " + tok}
+
+
+# ---------------------------------------------------------------- server
+
+@pytest.fixture(scope="module")
+def srv(tmp_path_factory):
+    root = tmp_path_factory.mktemp("icesense-server")
+    app, data = root / "app", root / "data"
+    shutil.copytree(REPO / "server", app, ignore=shutil.ignore_patterns("config.local.php", "*.sqlite*", "mail"))
+    data.mkdir()
+    port = free_port()
+    log = open(root / "php.log", "w")
+    proc = subprocess.Popen([PHP, "-S", f"127.0.0.1:{port}", "-t", str(app)], cwd=app, stdout=log, stderr=log)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+
+    class S:
+        pass
+    s = S()
+    s.base, s.app, s.data, s.root = base, app, data, root
+    s.web = Http(base)              # signed-in browser (after setup)
+    s.anon = Http(base)
+    s.tokens = {}
+
+    def manage(*args, stdin=""):
+        out = subprocess.run([PHP, str(app / "manage.php"), *args], cwd=app, capture_output=True, text=True,
+                             input=stdin)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return out.stdout
+    s.manage = manage
+
+    def configure():
+        (app / "config.local.php").write_text(
+            "<?php\n"
+            f"define('SETUP_KEY', '{SETUP_KEY}');\n"
+            f"define('DATA_DIR', {json.dumps(str(data))});\n"
+            "define('FORCE_HTTPS', false);\n")
+    s.configure = configure
+
+    def clear_fails():
+        with sqlite3.connect(data / "auth.sqlite") as db:
+            db.execute("DELETE FROM auth_log WHERE event = 'login_fail'")
+    s.clear_fails = clear_fails
+
+    def fails(kind):
+        with sqlite3.connect(data / "auth.sqlite") as db:
+            return db.execute("SELECT COUNT(*) FROM auth_log WHERE event = 'login_fail' AND auth_type = ?",
+                              (kind,)).fetchone()[0]
+    s.fails = fails
+
+    def rdb(sql, *args):
+        with sqlite3.connect(data / "icesense.sqlite") as db:
+            return db.execute(sql, args).fetchall()
+    s.rdb = rdb
+
+    yield s
+    proc.terminate()
+    proc.wait(5)
+    log.close()
+
+
+# ---------------------------------------------------------------- first run
+
+def test_not_configured_answers_503(srv):
+    st, _, b = srv.anon.req("GET", "index.php")
+    assert st == 503 and b"config.local.php" in b
+    st, _, _ = srv.anon.req("POST", "api/ingest.php", b"{}")
+    assert st == 503
+
+
+def test_setup_needs_the_key(srv):
+    srv.configure()
+    st, h, _ = srv.web.req("GET", "index.php")
+    assert st in (302, 303) and "setup.php" in h["Location"]
+    form = {"csrf": srv.web.csrf("setup.php"), "setup_key": "wrong-key-wrong-key", "username": ADMIN[0],
+            "display_name": "", "email": "", "password": ADMIN[1], "password2": ADMIN[1]}
+    st, _, b = srv.web.req("POST", "setup.php", form=form)
+    assert b"Wrong setup key" in b
+    assert srv.fails("system") == 1
+    form["setup_key"] = SETUP_KEY
+    form["csrf"] = srv.web.csrf("setup.php")
+    st, h, _ = srv.web.req("POST", "setup.php", form=form)
+    assert st in (302, 303)
+    srv.clear_fails()
+    # setup is closed now
+    st, h, _ = srv.anon.req("GET", "setup.php")
+    assert st in (302, 303)
+
+
+def test_login_and_pages(srv):
+    srv.web = Http(srv.base)
+    st, _, j = srv.web.json("POST", "api/auth.php", form={
+        "action": "user_login", "username": ADMIN[0], "password": ADMIN[1], "csrf": srv.web.csrf("index.php")})
+    assert j["ok"], j
+    st, h, b = srv.web.req("GET", "dashboard.php")
+    assert st == 200 and b"No data yet" in b
+    assert "default-src 'self'" in h["Content-Security-Policy"]
+    for page in ("import.php", "devices.php", "admin.php", "account.php"):
+        st, _, b = srv.web.req("GET", page)
+        assert st == 200 and b'href="devices.php"' in b, page
+    st, h, _ = srv.anon.req("GET", "dashboard.php")
+    assert st in (302, 303)
+
+
+def test_create_tokens(srv):
+    for label in ("Board 1", "Board 2", "Spare"):
+        out = srv.manage("create-token", label, "api")
+        srv.tokens[label] = re.search(r"\bAT-[A-Za-z0-9_-]+", out).group(0)
+    st, _, j = srv.anon.json("GET", "api/ping.php", headers=bearer(srv.tokens["Board 1"]))
+    assert st == 200 and j["token"] == "Board 1"
+
+
+# ---------------------------------------------------------------- live ingest
+
+def test_ingest_stores_and_dedupes(srv):
+    tok = srv.tokens["Board 1"]
+    t0 = now_ms()
+    rows = [row(10000 + 2000 * i, time_utc=iso(t0 - 2000 * (9 - i))) for i in range(10)]
+    st, h, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", rows), bearer(tok))
+    assert st == 200 and j["stored"] == 10 and j["duplicates"] == 0, j
+    assert "Set-Cookie" not in h
+    # same batch again, this time with only the fallback header
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", rows), {"X-Api-Token": tok})
+    assert st == 200 and j["stored"] == 0 and j["duplicates"] == 10
+    # uptime is keyed in tenths of a second, like the data log: 10050 ms is the 10000 ms row
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [row(10050)]), bearer(tok))
+    assert j["duplicates"] == 1
+
+
+def test_ingest_time_placement(srv):
+    tok = srv.tokens["Board 1"]
+    before = now_ms()
+    b = batch("esp32-noclock0001", [row(40000), row(42000)], boot=7, uptime=100000)
+    st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
+    assert st == 200 and j["stored"] == 2
+    (ts, src), = srv.rdb("SELECT ts, ts_source FROM readings WHERE device_id = 'esp32-noclock0001' AND uptime_ms = 40000")
+    assert src == "server"
+    assert before - 60000 - 2000 <= ts <= now_ms() - 60000 + 2000
+    # an earlier boot without a clock cannot be placed; a bad value is refused per row
+    b = batch("esp32-noclock0001", [row(1000, boot=6), row(44000, state=9), row(46000, temp_c="x"), row(48000)],
+              boot=7, uptime=100000)
+    st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
+    assert j["stored"] == 1 and j["rejected"] == 3
+    assert j["rejected_reasons"] == {"no_time": 1, "bad_value": 2}
+
+
+def test_ingest_nulls_and_flags(srv):
+    tok = srv.tokens["Board 1"]
+    r = row(60000, temp_c=None, cap_temp_c=None, heater_on=True, defrost_request=False)
+    del r["chip_temp_c"]
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [r]), bearer(tok))
+    assert j["stored"] == 1
+    (t, c, h, d), = srv.rdb("SELECT temp_c, chip_temp_c, heater_on, defrost_request FROM readings "
+                            "WHERE device_id = 'esp32-test000001' AND uptime_ms = 60000")
+    assert (t, c, h, d) == (None, None, 1, 0)
+
+
+def test_ingest_refusals(srv):
+    tok = srv.tokens["Board 1"]
+    good = batch("esp32-test000001", [row(70000)])
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [row(i * 2000) for i in range(501)]),
+                             bearer(tok))
+    assert st == 413
+    st, _, _ = srv.anon.req("POST", "api/ingest.php", "{not json", bearer(tok))
+    assert st == 400
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", dict(good, schema=2), bearer(tok))
+    assert st == 400
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", dict(good, device_id="bad id!"), bearer(tok))
+    assert st == 400
+    st, _, _ = srv.anon.req("GET", "api/ingest.php", headers=bearer(tok))
+    assert st == 405
+    # the device belongs to Board 1
+    st, _, j = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 2"]))
+    assert st == 403 and "another token" in j["error"]
+
+
+def test_ingest_auth_failures_and_rate_limit(srv):
+    good = batch("esp32-test000001", [row(80000)])
+    st, h, j = srv.anon.json("POST", "api/ingest.php", good)
+    assert st == 401 and h["WWW-Authenticate"].startswith("Bearer")
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer("AT-not-a-real-token"))
+    assert st == 401
+    with sqlite3.connect(srv.data / "auth.sqlite") as db:
+        tid = db.execute("SELECT id FROM kiosk_tokens WHERE label = 'Spare'").fetchone()[0]
+    srv.manage("revoke-token", str(tid))
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Spare"]))
+    assert st == 401
+    assert srv.fails("api") == 3
+    for _ in range(2):
+        srv.anon.json("POST", "api/ingest.php", good, bearer("AT-still-wrong"))
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 1"]))
+    assert st == 429
+    srv.clear_fails()
+    st, _, _ = srv.anon.json("POST", "api/ingest.php", good, bearer(srv.tokens["Board 1"]))
+    assert st == 200
+
+
+def test_send_sample_tool_live(srv):
+    out = subprocess.run([sys.executable, "server/tools/send_sample.py", "--url", srv.base, "--token",
+                          srv.tokens["Board 1"], "--device", "esp32-sample000001", "--hours", "1", "--seed", "1"],
+                         cwd=REPO, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "'stored': 1800" in out.stdout + out.stderr
+
+
+# ---------------------------------------------------------------- relay
+
+def test_relay_cors_and_ping(srv):
+    st, h, _ = srv.anon.req("OPTIONS", "api/relay.php", headers={
+        "Origin": "http://icesense.local", "Access-Control-Request-Method": "POST"})
+    assert st == 204 and h["Access-Control-Allow-Origin"] == "*"
+    st, h, j = srv.anon.json("GET", "api/relay.php?ping=1")
+    assert st == 200 and j["ok"] and h["Access-Control-Allow-Origin"] == "*"
+
+
+def test_relay_claims_and_places_rows(srv):
+    tok = srv.tokens["Board 2"]
+    t_export = now_ms() - 3600 * 1000           # exported an hour ago
+    rows = [row(40000), row(42000, time_utc=iso(t_export - 30000)), row(5000, boot=4)]
+    b = batch("esp32-relay000001", rows, boot=5, uptime=100000, time_utc=iso(t_export), source="relay")
+    st, h, j = srv.anon.json("POST", "api/relay.php", relay_line(tok, b), {"Content-Type": "text/plain",
+                                                                            "Origin": "http://192.168.4.1"})
+    assert st == 200 and h["Access-Control-Allow-Origin"] == "*", j
+    assert (j["stored"], j["rejected"]) == (2, 1) and j["lines"][0]["rejected_reasons"] == {"no_time": 1}
+    got = dict(srv.rdb("SELECT uptime_ms, ts FROM readings WHERE device_id = 'esp32-relay000001'"))
+    assert abs(got[40000] - (t_export // 1000 * 1000 - 60000)) < 1000       # batch time − (100 s − 40 s)
+    assert got[42000] == (t_export - 30000) // 1000 * 1000                  # its own clock
+    with sqlite3.connect(srv.data / "auth.sqlite") as db:
+        b2 = db.execute("SELECT id FROM kiosk_tokens WHERE label = 'Board 2'").fetchone()[0]
+    assert srv.rdb("SELECT token_id FROM devices WHERE device_id = 'esp32-relay000001'") == [(b2,)]
+
+
+def test_relay_needs_time_and_signature(srv):
+    tok = srv.tokens["Board 2"]
+    b = batch("esp32-relay000001", [row(50000)], boot=5, uptime=100000, source="relay")   # time_utc null
+    st, _, j = srv.anon.json("POST", "api/relay.php", relay_line(tok, b), {"Content-Type": "text/plain"})
+    assert st == 400 and "time_utc" in j["lines"][0]["error"]
+    b["time_utc"] = iso(now_ms())
+    line = relay_line(tok, b)
+    tampered = line.replace('"state":1', '"state":4')
+    st, _, j = srv.anon.json("POST", "api/relay.php", tampered + tampered, {"Content-Type": "text/plain"})
+    assert st == 401 and j["lines"][0]["status"] == 401
+    assert srv.fails("relay") == 1                    # one per request, not per line
+    # a board claimed by Board 2 can't be relayed with Board 1's key
+    st, _, j = srv.anon.json("POST", "api/relay.php", relay_line(srv.tokens["Board 1"], b), {"Content-Type": "text/plain"})
+    assert st == 401
+    srv.clear_fails()
+
+
+def test_relay_file_from_tool_and_mixed_results(srv, tmp_path):
+    f = tmp_path / "relay.txt"
+    out = subprocess.run([sys.executable, "server/tools/send_sample.py", "--token", srv.tokens["Board 1"],
+                          "--device", "esp32-relayfile01", "--relay-file", str(f), "--window", "60",
+                          "--hours", "6", "--seed", "2"], cwd=REPO, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    text = f.read_text()
+    st, _, j = srv.anon.json("POST", "api/relay.php", text, {"Content-Type": "text/plain"})
+    assert st == 200 and j["ok"] and j["stored"] == 360 and j["rejected"] == 0, j
+    st, _, j = srv.anon.json("POST", "api/relay.php", text + "garbage line\n", {"Content-Type": "text/plain"})
+    assert st == 200 and not j["ok"] and j["duplicates"] == 360 and j["lines"][-1]["status"] == 400
+
+
+# ---------------------------------------------------------------- reading it back
+
+def test_series_and_states(srv):
+    st, _, j = srv.anon.json("GET", "api/series.php?device=esp32-sample000001")
+    assert st == 401
+    st, _, j = srv.web.json("GET", "api/series.php?device=esp32-sample000001&points=300")
+    assert st == 200 and j["ok"]
+    s = j["series"]
+    assert s["rows"] == 1800 and len(s["t"]) <= 320 and s["bucket_ms"] >= 6000
+    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "defrost", "gaps"):
+        assert k in s
+    assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
+    assert j["states"] and all(len(c) == 2 for c in j["states"])
+    st, _, j = srv.web.json("GET", "api/series.php?device=nope")
+    assert st == 404
+
+
+def test_export_csv(srv):
+    st, h, b = srv.web.req("GET", "export.php?device=esp32-noclock0001")
+    assert st == 200 and "text/csv" in h["Content-Type"] and "esp32-noclock0001" in h["Content-Disposition"]
+    rows = list(csv.DictReader(io.StringIO(b.decode())))
+    assert list(rows[0].keys()) == EXPORT_COLUMNS
+    assert len(rows) == 3 and {r["time_source"] for r in rows} == {"server"}
+    assert rows[0]["uptime_s"] == "40.0" and rows[0]["state_name"] == "clear"
+    st, _, b = srv.web.req("GET", "export.php?device=esp32-relayfile01&from=0&to=1")
+    assert b.decode().strip().split(",") == EXPORT_COLUMNS          # header only
+    st, _, _ = srv.anon.req("GET", "export.php?device=esp32-noclock0001")
+    assert st in (302, 303, 401)
+
+
+def test_devices_api(srv):
+    csrf = srv.web.csrf("devices.php")
+    st, _, j = srv.web.json("GET", "api/devices.php")
+    assert {d["id"] for d in j["devices"]} >= {"esp32-test000001", "esp32-relay000001", "esp32-relayfile01"}
+    st, _, j = srv.web.json("POST", "api/devices.php", form={"action": "rename", "device": "esp32-test000001",
+                                                             "label": "Cold room 2", "csrf": csrf})
+    assert j["ok"]
+    st, _, b = srv.web.req("GET", "dashboard.php")
+    assert b"Cold room 2" in b
+    st, _, j = srv.web.json("POST", "api/devices.php", form={"action": "rename", "device": "esp32-test000001",
+                                                             "label": "x", "csrf": "wrong"})
+    assert st in (400, 403)
+    # release: Board 2 may now take over the device
+    srv.web.json("POST", "api/devices.php", form={"action": "release", "device": "esp32-test000001", "csrf": csrf})
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [row(90000)]),
+                             bearer(srv.tokens["Board 2"]))
+    assert st == 200 and j["stored"] == 1
+    # delete needs the id typed again
+    st, _, j = srv.web.json("POST", "api/devices.php", form={"action": "delete", "device": "esp32-relayfile01",
+                                                             "confirm": "nope", "csrf": csrf})
+    assert st == 422
+    st, _, j = srv.web.json("POST", "api/devices.php", form={"action": "delete", "device": "esp32-relayfile01",
+                                                             "confirm": "esp32-relayfile01", "csrf": csrf})
+    assert j["ok"] and j["deleted"] == 360
+    assert srv.rdb("SELECT COUNT(*) FROM readings WHERE device_id = 'esp32-relayfile01'") == [(0,)]
+
+
+def test_viewer_cannot_manage_devices(srv):
+    srv.manage("create-user", "viewer1", "viewer", stdin="Viewer-Pass-123\nViewer-Pass-123\n")
+    v = Http(srv.base)
+    st, _, j = v.json("POST", "api/auth.php", form={"action": "user_login", "username": "viewer1",
+                                                    "password": "Viewer-Pass-123", "csrf": v.csrf("index.php")})
+    assert j["ok"], j
+    st, _, b = v.req("GET", "dashboard.php")
+    assert st == 200 and b'href="devices.php"' not in b
+    st, _, _ = v.req("GET", "devices.php")
+    assert st in (302, 303, 403)
+    st, _, j = v.json("POST", "api/devices.php", form={"action": "delete", "device": "esp32-test000001",
+                                                       "confirm": "esp32-test000001", "csrf": v.csrf("dashboard.php")})
+    assert st == 403
+    st, _, j = v.json("GET", "api/series.php?device=esp32-test000001")
+    assert st == 200

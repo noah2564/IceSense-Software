@@ -133,6 +133,17 @@ Open hardware items: check that Q1 turns fully on with a 3.3 V gate
 excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
 reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 
+## Data server (branch `feat/data-server`)
+`server/` is a PHP + SQLite web app for any PHP host: boards upload every detection window with a per-board API token;
+signed-in users see charts per device, export CSV and import relay files; admins manage devices, users and tokens.
+Boards without internet can send their data log through a phone (phone relay) or a saved file. Deploy guide, device API
+and troubleshooting: [`server/README.md`](server/README.md). Contract: `schema/upload.schema.json`,
+`schema/relay-format.md`. Board side: [`server/FIRMWARE_PROMPT.md`](server/FIRMWARE_PROMPT.md) (not implemented yet).
+```bash
+python server/tools/send_sample.py --url https://<host>/icesense --token AT-...   # fake board, tests a deployed server
+python -m pytest tests/test_server.py                                            # end-to-end against php -S (needs php)
+```
+
 ## Research phase
 `docker compose -f lab/docker-compose.yml up -d`, set `MQTT_ENABLED 1`, then `python lab/logger.py`, later `python lab/replay.py data/windows.csv`.
 

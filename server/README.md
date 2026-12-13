@@ -1,0 +1,167 @@
+# IceSense data server
+
+A small PHP + SQLite web app that collects data from IceSense boards, charts it and exports it.
+
+- Boards upload their 2 s detection windows in batches (every 30 s by default), authenticated with a per-board
+  **API token**.
+- People sign in (username + password) to see the dashboard, export CSV and import relay files.
+- A board without internet can still deliver its data log through a phone (**phone relay**) or a saved file.
+
+It needs no build step, no Composer and no database server: upload the folder to any PHP host.
+The login system is the reusable `loginpage` template; its own documentation is in [AUTH_README.md](AUTH_README.md).
+
+> This folder lives only on the long-lived branch `feat/data-server` (see the repo's CLAUDE.md). The board side
+> (upload + relay) is specified in [FIRMWARE_PROMPT.md](FIRMWARE_PROMPT.md).
+
+## Requirements
+
+- PHP **8.1 or newer** with `pdo_sqlite` (almost every host has it), Apache with `.htaccess` (`AllowOverride All`).
+- HTTPS. The board's token travels in a header, and pages refuse plain http unless `FORCE_HTTPS` is turned off.
+- About 6 MB of disk per board per day (2 s windows). The Devices page shows the database size.
+
+## Deploy on shared hosting (cPanel, Plesk, any FTP host)
+
+1. **Upload** the contents of `server/` to a folder of your site, e.g. `public_html/icesense/` (FTP/SFTP or the
+   host's file manager). Do not upload `data/*.sqlite` from a local test.
+2. **Data folder** (recommended): create a folder *outside* `public_html`, e.g. `/home/<you>/icesense-data`, writable
+   by PHP (755 is usually enough; 775/777 only if PHP runs as another user). Without it, the app uses `data/`
+   next to the code, which `data/.htaccess` blocks from the web.
+3. **Configure**: copy `config.local.example.php` to `config.local.php` (same folder) and edit it:
+   ```php
+   define('SETUP_KEY', '<a long random string>');          // php -r 'echo bin2hex(random_bytes(16));'
+   define('DATA_DIR', '/home/<you>/icesense-data');         // the folder from step 2 (optional)
+   ```
+   Until this file exists every page answers **503 "not configured"**, so a half-finished upload exposes nothing.
+4. **First admin**: open `https://<your-site>/icesense/`. It redirects to `setup.php`. Enter the setup key and
+   choose the admin's username and password. The page closes for good once a user exists.
+   Nothing is seeded: there is no `admin/admin` on a public install.
+5. **Token for a board**: **Users & tokens** → *Tokens* → type **API** → label it (e.g. "Cold room 2") →
+   *Create*. Copy the `AT-…` token now (only a hash is stored).
+6. **Board**: on the board's page, open **Settings → Data server**, then enter the address
+   (`https://<your-site>/icesense`) and the token. Press *Test*, then enable the upload. The board shows up on
+   the Dashboard after its first batch.
+
+Test the host before any board exists, from the repo root (needs Python 3):
+
+```bash
+python server/tools/send_sample.py --url https://<your-site>/icesense --token AT-...            # 6 h of fake data
+python server/tools/send_sample.py --url https://<your-site>/icesense --token AT-... --hours 1 --live   # keeps sending
+```
+
+### Updating
+
+Upload the new files over the old ones. `config.local.php` and the data folder are not part of the upload, so
+settings, users and data stay. Database tables upgrade themselves on first use.
+
+### Backups
+
+Copy the two files in the data folder: `icesense.sqlite` (readings) and `auth.sqlite` (users, tokens, log).
+To copy them while the site is live, also take the `-wal` files, or run `sqlite3 icesense.sqlite ".backup b.sqlite"`
+over SSH.
+
+## Pages
+
+| Page | Who | What |
+|---|---|---|
+| Dashboard | everyone signed in | Latest state and values, online dot, 1 h–30 d or custom range, charts (state / defrost / heater lanes, ice thickness, capacitance Δ%, resistance, temperatures), state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes every 30 s while the range ends at "now". |
+| Import | everyone signed in | Upload a relay file saved on a board's page. |
+| Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete; database size. |
+| Users & tokens | admins | Users, roles (viewer / admin), API tokens, auth log (template admin panel). |
+
+Roles: **viewer** sees and exports everything; **admin** also manages devices, users and tokens.
+CLI on hosts with SSH: `php manage.php help` (create users and tokens, reset passwords).
+
+## Device API
+
+### `POST api/ingest.php` (board → server)
+
+```
+Authorization: Bearer AT-…      (and X-Api-Token: AT-… : some hosts strip Authorization)
+Content-Type: application/json
+```
+
+Body: one batch, described field by field in [`schema/upload.schema.json`](../schema/upload.schema.json):
+
+```json
+{"schema":1,"device_id":"esp32-3c84279f1a20","fw":"0.8.0","boot":12,"uptime_ms":7230500,
+ "time_utc":"2026-12-13T10:15:00Z","clock":"ntp","window_s":2,"status":{"rssi_dbm":-61,"free_heap":143000},
+ "rows":[{"uptime_ms":7200000,"time_utc":"2026-12-13T10:14:30Z","trigger":"periodic","state":3,
+          "thickness_mm":1.7,"defrost_request":0,"heater_on":1,"cap_delta_pct":17.1,"cap_counts":932709,
+          "res_log10":6.4,"temp_c":21.7,"chip_temp_c":41.3,"cap_temp_c":-3.0}, …]}
+```
+
+| Reply | Meaning | Board should |
+|---|---|---|
+| 200 `{ok, stored, duplicates, rejected, rejected_reasons, server_time}` | Batch processed (bad rows are counted, not fatal) | Move on. It may set its clock from `server_time` if it has none |
+| 400 | Malformed body | Drop the batch, log why |
+| 401 (`WWW-Authenticate: Bearer`) | Missing, wrong, revoked or expired token. "No token in request" means the host stripped the headers | Stop and show it, retry every 5 min |
+| 403 | Device belongs to another token (an admin can *Release* it) | Same as 401 |
+| 413 | More than 500 rows or 512 KB | Halve the batch |
+| 429 | Too many failed logins from this address | Back off |
+
+Rules the server applies:
+- **Duplicates**: rows are keyed on `(device_id, boot, uptime_ms floored to 100 ms)`, so resending is harmless.
+  The 100 ms floor matches the data log's `uptime_s` (one decimal), so a live row and the relayed log row of the
+  same window are one reading.
+- **Time**: a row's `time_utc` is used if it is 2024 or later and at most a day ahead. Otherwise a row of the
+  batch's boot is placed at `arrival − (batch.uptime_ms − row.uptime_ms)` (`time_source` = `server` in the export).
+  A row of an earlier boot without a clock is rejected (`no_time`).
+- **Device claim**: the first token that uploads for a `device_id` owns it, and other tokens get 403. Rotating
+  the token keeps the claim, because it is stored by token id.
+
+### `api/relay.php` (phone or file → server)
+
+Signed lines `<HMAC> <batch-json>`; no login and no token on the phone; CORS open. The full format, signature
+and reply are in [`schema/relay-format.md`](../schema/relay-format.md).
+
+### `GET api/ping.php`
+
+With the token, it returns `{ok, token: "<label>", server_time}`. The board's *Test* button uses it.
+
+## Export
+
+**Export CSV** on the dashboard (current range) or **Export all** on the Devices page. The columns are the
+board's data-log columns plus `device_id,time_source`:
+
+```
+boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,
+cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,device_id,time_source
+```
+
+So `lab/` tools that read the device log read it too. State codes are in `docs/outputs.md`:
+0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting.
+
+## Settings (config.php)
+
+| Constant | Default | |
+|---|---|---|
+| `DATA_RETENTION_DAYS` | 0 | 0 = keep everything; otherwise older readings are deleted (at most hourly, during uploads) |
+| `INGEST_MAX_ROWS` / `INGEST_MAX_BYTES` | 500 / 512 KB | per upload request |
+| `RELAY_MAX_BYTES` | 2 MB | per relay request (the Import page sends ≤ 1 MB pieces) |
+| `ONLINE_AFTER_S` | 120 | a board counts as online if it uploaded within this time |
+| `CHART_MAX_POINTS` | 1500 | chart points per series; longer ranges are averaged per bucket |
+| `FORCE_HTTPS` | true | override in `config.local.php` for local plain-http tests only |
+| `TWOFA_MODE`, `MAIL_*` | off | e-mail codes need SMTP: see AUTH_README.md |
+
+## Local test
+
+```bash
+cd server && cp config.local.example.php config.local.php   # set SETUP_KEY, add define('FORCE_HTTPS', false);
+php -S 127.0.0.1:8080                                        # http://127.0.0.1:8080 → setup.php
+php manage.php create-token "Board 1" api                    # prints AT-…
+cd .. && python server/tools/send_sample.py --url http://127.0.0.1:8080 --token AT-...
+python -m pytest tests/test_server.py                        # end-to-end tests (skipped without php)
+```
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| Every page says "not configured" | `config.local.php` missing or `SETUP_KEY` shorter than 12 characters |
+| Board gets 401 "no token in request" | The host drops `Authorization`; the board also sends `X-Api-Token`, so check that `.htaccess` was uploaded (hidden file!) |
+| Board gets 403 "belongs to another token" | The board got a new token (not a rotated one): Devices → *Release token* |
+| 403 "needs https" | Use the `https://` address in the board's settings |
+| "Too many failed attempts" | 5 failures from one address in 15 min (wrong passwords, tokens or relay signatures). Wait, or delete the `login_fail` rows in `auth.sqlite` |
+| Relay "signature does not match" | The token was revoked or replaced after the file was saved: save a new file on the board |
+| Times are off by hours on the dashboard | Charts use the browser's time zone; the export uses UTC (`time_utc`) |
+| `database is locked` | Very slow shared disk: rare with WAL; check the data folder is not on a network mount |
