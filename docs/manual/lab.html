@@ -34,7 +34,7 @@ footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt
 <header>
   <div><h1>ICE-SENSE <span>guide for the lab and project team</span></h1>
   <p>ESP32-S3 frost and ice detector: detection, web page, data log and LED all run on the device.</p></div>
-  <div class="meta">Firmware 0.8.0 &middot; algorithm 0.2<br>December 2026</div>
+  <div class="meta">Firmware 0.9.0 &middot; algorithm 0.2<br>December 2026</div>
 </header>
 
 <div class="cols">
@@ -111,6 +111,8 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
       (green ok, red watchdog, orange amplitude), MCP3426 code / volts / ohm.</li>
     <li><b>Output test</b> forces the heater on/off for 10 min (RAM only); the hard max of 35 &deg;C still applies.</li>
     <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.</li>
+    <li><b>Self-restart</b>: task watchdog (<code>WDT_TIMEOUT_S</code> 60 s) on loop() and the sensor task, plus low free heap
+      for 60 s. <i>Last restart</i> (Settings &rsaquo; Device, <code>/api/state.last_restart</code>) names the hung task / loop() step.</li>
     <li>Boot loop after a partition change: the old LittleFS is erased automatically (<code>dropOversizedFs</code>); the log is lost.</li>
   </ul>
 
