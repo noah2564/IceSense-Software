@@ -44,6 +44,17 @@
 #define LOGIN_MAX_FAILS           5       // wrong passwords in a row before a short lockout
 #define LOGIN_LOCKOUT_S           30
 
+// ---- Status LED (lib/statusled; pin PIN_STATUS_LED in config.h). Mode and brightness are set on the web page
+// (Settings > Device; NVS led_mode 0 on / 1 auto-off / 2 off, led_bri 0 low / 1 high).
+#define LED_SERVICE_MS            20        // frame period, driven from loop()
+#define LED_LEVEL_LOW             24        // brightness: value of a full channel (of 255). Default
+#define LED_LEVEL_HIGH            110
+#define LED_AWAKE_MS              600000UL  // Auto-off: lit this long after boot; Auto-off/Off: after Identify
+#define LED_BOOT_SHOW_MS          15000UL   // Off: lit this long after boot (plus the lamp test)
+#define LED_IDENTIFY_MS           10000UL   // Identify: rainbow this long
+#define LED_NET_GRACE_MS          60000UL   // network warning only after this long without the WiFi / broker
+#define LED_DROPPED_SHOW_MS       60000UL   // "windows dropped" counts as a warning for this long
+
 // ---- WiFi. The access point is always on; the factory network is set on the web page and stored in
 // NVS (secrets.h WIFI_SSID is only the default until the page saves something).
 #define AP_SSID_PREFIX            "icesense-"

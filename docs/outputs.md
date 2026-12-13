@@ -5,6 +5,7 @@ Nothing is required by Danfoss yet, so this is an **open concept**. What exists 
 | Output | Status | Notes |
 |---|---|---|
 | Relay contact "defrost requested" | **implemented**, disabled by default | Closes while the detector's defrost request is latched (hysteresis on the thickness estimate). The technician enables it on the web page (or MQTT `set_output`). Open contact = no request (also when the device is unpowered or the state is unknown). |
+| Status LED on the ESP32 DevKit | **implemented**, on by default | Local indication only: colour = ice state or why there is none, short ticks = device health (README "Status LED"). Can be set to Auto-off or Off on the web page. Not an output towards a controller. |
 | Numeric values (state, thickness, raw values) | **implemented** | Web page, `GET /api/state`, `GET /api/history.csv`, on-device data log `GET /api/log.csv`, optional MQTT. |
 | Modbus RTU | proposal only | Needs an RS-485 transceiver. Suggested input registers below. |
 | 4-20 mA / 0-10 V | proposal only | Needs a DAC/PWM + driver stage. Suggest thickness 0-15 mm -> 4-20 mA. |

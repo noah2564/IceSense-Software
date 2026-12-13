@@ -46,6 +46,11 @@
 #define PIN_RELAY          -1   // no defrost-request output on this board
 #define RELAY_ACTIVE_LEVEL HIGH
 
+// Status LED: the DevKit's own RGB LED (WS2812-type, not routed to the main board). GPIO38 on the
+// ESP32-S3-DevKitC-1 v1.1 fitted here (user, 2026-12-13); GPIO48 on a v1.0 DevKit; -1 = no LED.
+// What it shows: lib/statusled and the README "Status LED" table.
+#define PIN_STATUS_LED     38
+
 // Unused pins, listed so every routed GPIO is here.
 // J3 inputs: U4 (powered from +5V) drives these pins, which are also the DevKit's native USB D-/D+, so
 // native USB is unusable and Serial runs on the UART port (ARDUINO_USB_CDC_ON_BOOT=0). ADC2 pins,

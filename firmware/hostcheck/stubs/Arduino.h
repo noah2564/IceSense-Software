@@ -8,6 +8,7 @@
 #include <ctime>
 #include <string>
 #include <algorithm>
+#include <vector>
 #include <sys/time.h>
 // Never touch the PC's clock: the firmware's settimeofday() lands here (sys/time.h is already included,
 // so main.cpp's own #include <sys/time.h> does not undo the rename).
@@ -70,6 +71,10 @@ inline void delay(uint32_t ms) { g_millis += ms; }
 inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
 inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
+// Status LED (core esp32-hal-rgb-led.h): every colour the firmware writes, with the time, for the host check.
+struct LedWrite { uint32_t ms; uint8_t r, g, b; };
+extern std::vector<LedWrite> g_led;
+inline void neopixelWrite(uint8_t, uint8_t r, uint8_t g, uint8_t b) { g_led.push_back({g_millis, r, g, b}); }
 
 struct EspStub {
   String getChipModel() { return String("ESP32-S3"); }

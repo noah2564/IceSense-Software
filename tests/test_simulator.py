@@ -274,3 +274,32 @@ def test_serial_console(tmp_path):
         assert json.loads(call(api + "/api/console/clear", {})[1])["files"] == []
     finally:
         srv.shutdown()
+
+
+def test_status_led(tmp_path):
+    """Firmware /api/state "led" + POST /api/led, /api/led/identify (lib/statusled): the simulator reports the same."""
+    f = str(tmp_path / "nvs.json")
+    dev = VirtualDevice(auto_baseline=False, state_file=f)
+    srv, api = start(dev)
+    try:
+        led = json.loads(call(api + "/api/state")[1])["led"]
+        assert led["fitted"] and led["main"] == "no_baseline" and led["mode"] == "on" and led["brightness"] == "low"
+        assert led["lit"] and led["health"] == [] and led["special"] is None
+        run_windows(dev, 5)
+        dev.capture_baseline()
+        run_windows(dev, 10)
+        assert json.loads(call(api + "/api/state")[1])["led"]["main"] == "clear"
+        for bad in ({"mode": "dim"}, {"mode": 1}, {"brightness": 2}, {"brightness": "max"}):
+            assert call(api + "/api/led", bad)[0] == 400, bad
+        led = json.loads(call(api + "/api/led", {"mode": "off", "brightness": "high"})[1])["led"]
+        assert led["mode"] == "off" and led["brightness"] == "high" and not led["lit"]   # past the boot window
+        led = json.loads(call(api + "/api/led/identify", {})[1])["led"]
+        assert led["special"] == "identify" and led["lit"]
+        run_windows(dev, 6)                                            # rainbow over: status for a while, also in Off
+        led = json.loads(call(api + "/api/state")[1])["led"]
+        assert led["special"] is None and led["lit"]
+        call(api + "/api/manual", {"output": "heater", "mode": "on"})
+        assert json.loads(call(api + "/api/state")[1])["led"]["health"] == ["attention"]
+        assert VirtualDevice(state_file=f).led_mode == "off"          # kept like NVS led_mode
+    finally:
+        srv.shutdown()

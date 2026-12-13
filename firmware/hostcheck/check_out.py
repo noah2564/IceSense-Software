@@ -109,6 +109,20 @@ check(since.startswith(hist_cols) and newer and all(u > 600 for u in newer) and 
       f"/api/history.csv?since=600 returns only the newer rows ({len(newer)} of {len(full)})")
 # ---- on-device data log and wall clock
 def posts(path, t): return [r for r in rows if r[1] == "POST" and r[2] == path and int(r[0]) == t]
+# ---- status LED (lib/statusled): main colour, health ticks, settings
+def led(t): return state_at(t)["led"]
+def led_main(s): return "defrost" if s["defrost_request"] else s["state_name"] if s["state"] else "starting"
+l1 = led(1)
+check(l1["fitted"] and l1["main"] == "no_baseline" and l1["mode"] == "on" and l1["brightness"] == "low" and l1["lit"],
+      "status LED: yellow 'no baseline' before the baseline, mode on, low brightness")
+check(all(led(t)["main"] == led_main(state_at(t)) for t in (60, 300, 450, 630)),
+      "status LED main colour follows the ice state and the defrost request")
+check(led(450)["health"] == ["attention"], "status LED: 'attention' code (3 yellow ticks) while the output test forces the heater")
+check(led(637)["health"] == [], "status LED: all fine (green tick) once the output test ended")
+check([r[4] for r in posts("/api/led", 37)] == ["200", "400", "400"], "LED setting accepted; bad mode and brightness rejected")
+check(led(38)["mode"] == "off" and led(38)["brightness"] == "high" and not led(38)["lit"], "LED mode Off: dark after the boot window")
+check(led(40)["special"] == "identify" and led(40)["lit"], "Identify: rainbow")
+check(led(52)["special"] is None and led(52)["lit"] and led(52)["mode"] == "off", "after Identify the status shows again, also in Off")
 cfg = posts("/api/log", 2)
 check(cfg and cfg[0][4] == "200" and json.loads(cfg[0][5])["log"]["interval_s"] == 10, "log interval set to 10 s")
 check([r[4] for r in posts("/api/log", 3)] == ["400", "400", "400"],

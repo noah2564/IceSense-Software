@@ -30,6 +30,8 @@ HTTP API (identical on the firmware):
     GET  /api/console?from=N    serial console output from position N (&files=1 lists saved boots)
     POST /api/console {"save"}  opt-in: also keep each boot's console output in flash
     GET  /api/console/file?boot=N   one saved boot as text;  POST /api/console/clear  delete saved boots
+    POST /api/led {"mode", "brightness"}  status LED: "on"|"auto"|"off", "low"|"high" (partial; firmware: NVS)
+    POST /api/led/identify      status LED rainbow for 10 s (simulator: only reported in /api/state "led")
 
 The simulator pretends to join any network from its fixed scan list (any password); other SSIDs are
 "network not found". The simulator keeps the data log in memory and counts uptime in simulated seconds.
@@ -73,6 +75,8 @@ SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # wh
 SAMPLE_RATE_HZ = 10                                                         # firmware config.h
 SIM_CHIP_TEMP_C = 41.3                                                      # no real chip: fixed value
 MANUAL_OUTPUT_S = 600                                                       # firmware config.h MANUAL_OUTPUT_MS
+LED_MODES = ("on", "auto", "off")                                          # status LED: firmware statusled::Mode
+LED_AWAKE_S, LED_BOOT_SHOW_S, LED_IDENTIFY_S = 600, 15, 10                  # firmware config_advanced.h LED_*_MS
 HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}   # firmware config.h HEATER_*
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
@@ -116,6 +120,8 @@ class VirtualDevice:
         self._con = bytearray()                # last CONSOLE_RING_BYTES of output
         self._con_total = 0                    # bytes ever printed (positions in /api/console)
         self.console_files = {}                # boot -> saved text (firmware: /console/<boot>.txt on logfs)
+        self.led_mode, self.led_brightness = "on", "low"   # firmware: NVS led_mode, led_bri
+        self._led_identify_until = self._led_wake_until = -1.0   # simulated uptime s
         self._load_state()
         self._con_boot_start = 0
         self.con_print(f"\n{device_id} fw sim boot #{self.boot_count} (simulator: no sensors, no WiFi)\n")
@@ -141,6 +147,9 @@ class VirtualDevice:
         self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")
         self.hostname = net.get("hostname", "icesense")
         self.console_save = bool(d.get("console_save", False))
+        led = d.get("led", {})
+        self.led_mode = led.get("mode", "on") if led.get("mode") in LED_MODES else "on"
+        self.led_brightness = led.get("brightness", "low") if led.get("brightness") in ("low", "high") else "low"
 
     def _save_state(self):
         if not self.state_file:
@@ -151,7 +160,8 @@ class VirtualDevice:
                        "log": {"enabled": self.log_enabled, "interval_s": self.log_interval_s,
                                "retention_h": self.log_retention_h},
                        "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname},
-                       "console_save": self.console_save}, fh)
+                       "console_save": self.console_save,
+                       "led": {"mode": self.led_mode, "brightness": self.led_brightness}}, fh)
 
     # ---- data log (same records and triggers as firmware logWindow()) ----
     def _utc(self) -> str:
@@ -244,7 +254,45 @@ class VirtualDevice:
                 "clock": {"set": self.clock_source != "none", "source": self.clock_source,
                           "utc": self._utc() or None},
                 "log": self.log_status(),
+                "led": self._led_json(w),
             }
+
+    # ---- status LED (firmware: lib/statusled + ledJson()); the simulator only reports what it would show ----
+    def _led_json(self, w: dict) -> dict:
+        if self.baseline_counts is None:
+            main = "no_baseline"
+        elif not w["state"]:
+            main = "starting"
+        elif w["defrost_request"]:
+            main = "defrost"
+        else:
+            main = w["state_name"]
+        health = ["attention"] if self._manual_mode("relay") or self._manual_mode("heater") else []
+        identify = self.t < self._led_identify_until
+        woken = self.t < self._led_wake_until
+        lit = (self.led_mode == "on" or identify or woken or
+               (self.led_mode == "off" and self.t < LED_BOOT_SHOW_S) or
+               (self.led_mode == "auto" and (self.t < LED_AWAKE_S or main == "no_baseline")))
+        return {"fitted": True, "mode": self.led_mode, "brightness": self.led_brightness, "lit": lit,
+                "main": main, "health": health, "special": "identify" if identify else None}
+
+    def set_led(self, d: dict) -> dict:
+        mode, bri = d.get("mode", self.led_mode), d.get("brightness", self.led_brightness)
+        if mode not in LED_MODES:
+            raise ValueError("'mode' must be on, auto or off")
+        if bri not in ("low", "high"):
+            raise ValueError("'brightness' must be low or high")
+        with self.lock:
+            self.led_mode, self.led_brightness = mode, bri
+            self._save_state()
+        return self.state_json()
+
+    def led_identify(self) -> dict:
+        with self.lock:
+            self._led_identify_until = self.t + LED_IDENTIFY_S
+            self._led_wake_until = self.t + LED_IDENTIFY_S + LED_AWAKE_S
+            self.con_print("[web] identify: status LED shows a rainbow\n")
+        return self.state_json()
 
     def raw_json(self) -> dict:
         """Firmware rawJson(): the latest single sample per sensor. The simulator has no sample stream and no
@@ -639,6 +687,10 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.set_console(body))
                 elif self.path == "/api/console/clear":
                     self._json(dev.clear_console_files())
+                elif self.path == "/api/led":
+                    self._json(dev.set_led(body))
+                elif self.path == "/api/led/identify":
+                    self._json(dev.led_identify())
                 else:
                     self._send(404, b"not found", "text/plain")
             except (ValueError, json.JSONDecodeError) as e:

@@ -15,6 +15,7 @@ sntp_sync_time_cb_t g_sntp_cb = nullptr;
 double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
 bool g_broker_up = false;
 TwoWire Wire(false), Wire1(true);
+std::vector<LedWrite> g_led;
 
 struct Row { double temp, cap, log10r; };
 static std::vector<Row> trace;
@@ -22,6 +23,12 @@ static FILE* httpLog;
 static uint32_t ip4(int a, int b, int c, int d) { return (uint32_t)IPAddress(a, b, c, d); }
 static bool delegateIs(const char* name, uint32_t ip) { auto& m = g_mdns_delegates(); return m.size() == 1 && m.count(name) && m[name] == ip; }
 static bool outHas(const char* t) { return web.out.find(t) != std::string::npos; }
+static bool ledIs(const LedWrite& w, int r, int g, int b) { return w.r == r && w.g == g && w.b == b; }
+static const LedWrite* ledAt(uint32_t ms) {   // the colour showing at `ms`
+  const LedWrite* p = nullptr;
+  for (auto& w : g_led) { if (w.ms > ms) break; p = &w; }
+  return p;
+}
 static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
 
 static void http(const char* method, const char* path, const char* body = "", bool auth = true) {
@@ -86,12 +93,12 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[40] = {};
+  uint32_t nextSensor = 0; bool did[48] = {};
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
     if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
-    if (at(1, 0))  http("POST", "/api/baseline");                                  // too early: not enough samples
+    if (at(1, 0))  { http("GET", "/api/state"); http("POST", "/api/baseline"); }   // LED still "no baseline"; then captured
     if (at(2, 18)) http("POST", "/api/log", R"({"interval_s":10,"retention_h":1})");
     if (at(3, 19)) { http("POST", "/api/log", R"({"interval_s":1})"); http("POST", "/api/log", R"({"enabled":"yes"})");
                      http("POST", "/api/log", R"({"retention_h":0.5})"); }
@@ -195,6 +202,38 @@ int main() {
       http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
     }
     if (at(36, 35)) http("GET", "/api/state");
+    if (at(2, 38)) {                                                                // status LED after boot
+      const int L = LED_LEVEL_LOW;
+      const bool boot = g_led.size() > 5 && g_led[0].r == g_led[0].g && g_led[0].g == g_led[0].b && g_led[0].r > 0 &&
+                        g_led[0].r < L && ledIs(g_led[1], L, 0, 0) && ledIs(g_led[2], 0, L, 0) && ledIs(g_led[3], 0, 0, L);
+      bool yellow = false;                                                          // before the baseline at 1 s
+      for (auto& w : g_led) if (w.ms < 1000) yellow |= w.r == L && w.g > 0 && w.g < L && !w.b;
+      if (!boot || !yellow) {
+        for (size_t i = 0; i < g_led.size() && i < 8; i++) fprintf(stderr, "  led %u ms: %d,%d,%d\n", g_led[i].ms, g_led[i].r, g_led[i].g, g_led[i].b);
+        fprintf(stderr, "status LED: boot white, lamp test (red, green, blue) or no-baseline yellow missing\n"); return 1;
+      }
+    }
+    if (at(37, 39)) {                                                               // Settings > Device: LED off, high
+      http("POST", "/api/led", R"({"mode":"off","brightness":"high"})");
+      http("POST", "/api/led", R"({"mode":"dim"})");
+      http("POST", "/api/led", R"({"brightness":2})");
+    }
+    if (at(38, 40)) {
+      const LedWrite* w = ledAt(g_millis);
+      if (!w || w->r || w->g || w->b || prefs.getUInt("led_mode", 0) != 2 || prefs.getUInt("led_bri", 0) != 1)
+        { fprintf(stderr, "status LED: mode Off not dark or not saved\n"); return 1; }
+      http("GET", "/api/state");
+    }
+    if (at(39, 41)) http("POST", "/api/led/identify");
+    if (at(40, 42)) {
+      bool rainbow = false;
+      for (auto& w : g_led)
+        if (w.ms >= 39000 && w.ms < 40000) rainbow |= std::max({w.r, w.g, w.b}) == LED_LEVEL_HIGH && !(w.r == w.g && w.g == w.b);
+      if (!rainbow) { fprintf(stderr, "status LED: Identify shows no rainbow at high brightness\n"); return 1; }
+      http("GET", "/api/state");
+    }
+    if (at(52, 43)) http("GET", "/api/state");                                      // identify over: status, also in Off
+    if (at(53, 44)) http("POST", "/api/led", R"({"mode":"on","brightness":"low"})");
     if (at(637, 36)) {                                                              // forced heater ran out after 10 min
       http("GET", "/api/state");
       if (consoleText().find("manual heater test ended") == std::string::npos) { fprintf(stderr, "manual heater test did not end\n"); return 1; }
@@ -233,6 +272,9 @@ int main() {
     g_millis += 10;
     loop();
   }
+  bool restartBlink = false;                                                        // POST /api/restart at 639 s
+  for (auto& w : g_led) restartBlink |= w.ms >= 639000 && ledIs(w, LED_LEVEL_LOW, LED_LEVEL_LOW, LED_LEVEL_LOW);
+  if (!restartBlink) { fprintf(stderr, "status LED: no white blink before the restart\n"); return 1; }
   if (!dnsServer.processCalls) {
     fprintf(stderr, "DNS responder was not serviced by the main loop\n");
     return 1;

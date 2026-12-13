@@ -25,12 +25,43 @@ commands once.
 Three tabs. **Overview**: ice state, thickness, defrost request, live values, charts, and Commissioning (capture
 baseline, enable the relay); a banner asks for a baseline while none is captured. **Diagnostics**: raw sensor readings
 (polled only while open), Output test, serial console. **Settings**: Network, data log, detection parameters, Device
-(versions, restart). The header line shows uptime, device clock and SoC (ESP32-S3) temperature.
+(versions, status LED, restart). The header line shows uptime, device clock and SoC (ESP32-S3) temperature.
 
 Output test switches the board heater (and the relay, on boards that have one: this board has `PIN_RELAY -1`) to
 Auto / On / Off by hand to check the wiring (the heater LED D1 lights while it is on). It is not saved: each output goes back
 to automatic after 10 minutes (`MANUAL_OUTPUT_MS` in `config.h`) or at a restart. A forced-on heater still switches off
 at `HEATER_HARD_MAX_C` and without a valid temperature reading.
+
+### Status LED
+The RGB LED on the ESP32 DevKit (GPIO38 on the DevKitC-1 v1.1) shows the device status without a phone. It repeats a
+cycle of about 4 s: the **main colour** for 3 s (what the device reports), a short dark gap, then 1-3 short **ticks**
+(is the device itself OK). The Overview tab shows what it is showing right now, in words, with this legend.
+
+| Main colour | Meaning |
+|---|---|
+| White, breathing | Starting: no result yet (a few seconds after power-on or a baseline capture) |
+| Yellow, slow blink | No baseline: detection off. Capture one with the sensor clean and dry |
+| Red, fast blink | Cannot measure: no capacitive samples (sensor board, J1) |
+| Green / cyan / blue / purple | Clear / condensation / frost / ice |
+| Cyan, breathing | Melting |
+| Orange | Defrost requested (the relay closes if enabled) |
+
+| Ticks | Meaning |
+|---|---|
+| 1 green | All fine |
+| 1 yellow | Network: saved WiFi not joined for 1 min, or MQTT broker unreachable |
+| 2 yellow | Sensor reads failing: resistive channel, a temperature chip, or some capacitive reads |
+| 3 yellow | Needs attention: output test running, data log not writable, windows dropped, or a `SKIP_LOGIN` build |
+| 1 red | Capacitive sensor: no samples (with the red main colour) |
+| 2 red | Web page files missing: run `pio run -t uploadfs` |
+
+Several codes take turns, one per cycle, red first. Special: dim white = firmware starting; red, green, blue = lamp test
+right after start (proves the pin and all three colours); white fast blink = restart in a moment; rainbow = Identify;
+a colour that never changes and no ticks = firmware busy (a long download) or stuck.
+Settings > Device: **On** (default), **Auto-off** (on for 10 min after power-on or Identify, then dark unless there is
+no baseline or a red code), **Off** (only the power-on sequence and ~15 s, and 10 min after Identify); brightness
+**Low** / **High**; **Identify** (rainbow for 10 s, to find one unit among several). Stored in NVS. Colours and timing:
+`lib/statusled`; levels and times: `LED_*` in `config_advanced.h`.
 
 ### Data log on the device
 The device logs to its own flash partition (LittleFS, label `logfs`) and keeps the log across power cycles: one CSV record per interval plus one
@@ -84,6 +115,7 @@ LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a s
 | Heater | 36 | Active-HIGH BS107 gate; switches R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
 | J3 ADC pins 2 / 4 | 19 / 20 | Via U4 buffers; unused (USB D-/D+, ADC2) |
 | Spare J6 pin 1 | 3 | Unused (J6 pin 3 is the Vin supply input) |
+| Status LED | 38 | The DevKit's own RGB LED (WS2812-type, DevKitC-1 v1.1; 48 on v1.0); not routed to the main board |
 
 GPIO36 is one of the octal-PSRAM pins (GPIO33-37) of N8R8 modules. The PCB is already made, so the heater stays there
 and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is set. Check the module with

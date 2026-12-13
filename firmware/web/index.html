@@ -66,6 +66,10 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
 .seg button:first-child{border-left:none}
 .seg button.on{background:var(--acc);color:#fff}
 #wChips button{padding:3px 10px;font-size:13px}
+.ldot{display:inline-block;flex:none;width:12px;height:12px;border-radius:50%;border:1px solid var(--line);margin-right:8px;vertical-align:-1px}
+.ledNow{display:flex;align-items:center;margin-top:8px}
+.legend{margin:6px 0 10px;gap:4px 14px}.legend span{white-space:nowrap}.legend b{font-weight:400;color:var(--fg)}
+details.help p{margin:8px 0 2px}
 </style>
 </head>
 <body>
@@ -118,6 +122,43 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
     <div class="note">The relay is a defrost <i>request</i> contact and is disabled by default. Enable it only after the thresholds have been checked on the real evaporator.</div>
   </div>
   <div class="msg" id="cMsg"></div>
+</section>
+
+<section class="card" id="ledCard" hidden>
+  <div class="head"><h2>Status LED on the device</h2><span class="mut">mode and brightness: Settings &rsaquo; Device</span></div>
+  <div class="ledNow"><span class="ldot" id="ledDot"></span><span id="ledNow">&ndash;</span></div>
+  <details class="help"><summary>What the LED shows</summary>
+    <p>The RGB LED on the ESP32 board repeats a cycle of about 4 s: the <b>main colour</b> for 3 s, a short dark gap, then 1&ndash;3 short <b>ticks</b>.</p>
+    <p>Main colour: what the device reports</p>
+    <div class="kv legend">
+      <span><i class="ldot" style="background:#f4f4f4"></i>White, breathing</span><b>Starting: no result yet (a few seconds after power-on or a baseline capture)</b>
+      <span><i class="ldot" style="background:#f2b705"></i>Yellow, slow blink</span><b>No baseline: detection is off. Capture one (Overview &rsaquo; Commissioning) with the sensor clean and dry</b>
+      <span><i class="ldot" style="background:#e5322d"></i>Red, fast blink</span><b>Cannot measure: no capacitive samples. Check the sensor board cable (J1); Diagnostics shows why</b>
+      <span><i class="ldot" style="background:#22b35e"></i>Green</span><b>Clear</b>
+      <span><i class="ldot" style="background:#19c3d8"></i>Cyan</span><b>Condensation (water)</b>
+      <span><i class="ldot" style="background:#19c3d8"></i>Cyan, breathing</span><b>Melting</b>
+      <span><i class="ldot" style="background:#2f6bff"></i>Blue</span><b>Frost</b>
+      <span><i class="ldot" style="background:#9b3cff"></i>Purple</span><b>Ice</b>
+      <span><i class="ldot" style="background:#ff7a12"></i>Orange</span><b>Defrost requested (the relay closes if it is enabled)</b>
+    </div>
+    <p>Ticks: is the device itself OK (several problems take turns, red first)</p>
+    <div class="kv legend">
+      <span><i class="ldot" style="background:#22b35e"></i>1 green</span><b>All fine</b>
+      <span><i class="ldot" style="background:#f2b705"></i>1 yellow</span><b>Network: the saved WiFi has not joined for 1 min, or the MQTT broker is unreachable</b>
+      <span><i class="ldot" style="background:#f2b705"></i>2 yellow</span><b>Sensor reads failing: resistive channel, a temperature chip, or some capacitive reads</b>
+      <span><i class="ldot" style="background:#f2b705"></i>3 yellow</span><b>Needs attention: output test running, data log not writable, windows dropped, or a test build without login</b>
+      <span><i class="ldot" style="background:#e5322d"></i>1 red</span><b>Capacitive sensor: no samples (with the red main colour)</b>
+      <span><i class="ldot" style="background:#e5322d"></i>2 red</span><b>Web page files missing: flash them with <code>pio run -t uploadfs</code></b>
+    </div>
+    <p>Special</p>
+    <div class="kv legend">
+      <span>Dim white</span><b>Power-on: the firmware is starting</b>
+      <span>Red, green, blue</span><b>Lamp test right after start (shown in every mode)</b>
+      <span>White, fast blink</span><b>Restart in a moment</b>
+      <span>Rainbow</span><b>Identify (Settings &rsaquo; Device), 10 s</b>
+      <span>Frozen, no ticks</span><b>The firmware is busy (a big download) or stuck: restart it if it stays so</b>
+    </div>
+  </details>
 </section>
 </div>
 
@@ -202,6 +243,8 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
   <h2>Device</h2>
   <div class="kv" id="devInfo" style="margin-top:8px"></div>
   <div class="out"><b>Appearance</b><span class="seg" id="theme"><button data-t="auto">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button></span><span class="mut">Auto follows this phone or computer. Saved in this browser only.</span></div>
+  <div class="out" id="ledSet1" hidden><b>Status LED</b><span class="seg" id="ledMode"><button data-m="on">On</button><button data-m="auto">Auto-off</button><button data-m="off">Off</button></span><span class="mut" id="ledModeNote">&ndash;</span></div>
+  <div class="out" id="ledSet2" hidden><b>LED brightness</b><span class="seg" id="ledBri"><button data-b="low">Low</button><button data-b="high">High</button></span><span class="mut"><button id="bIdentify">Identify</button> rainbow for 10 s, to find this unit among several</span></div>
   <div class="btns"><button id="bRestart">Restart device</button><form method="post" action="/logout" style="display:contents"><button>Log out</button></form></div>
   <div class="msg" id="dMsg"></div>
 </section>
@@ -256,6 +299,7 @@ function render(s){
   renderNet(s.net);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
   renderDev(s);
+  renderLed(s.led);
 }
 // The device has no battery clock: give it this browser's time until it reports one (NTP or ours).
 // Retried every 3 s with a 3 s timeout: right after page load the ESP32 (one request at a time) can drop or stall it.
@@ -407,6 +451,41 @@ $("bRestart").onclick=async()=>{
   if(!confirm("Restart the device? Measurements pause for a few seconds and you will have to log in again. Settings are kept."))return;
   try{await api("/api/restart",{});say("dMsg","Restarting… this page goes to the login once the device is back.");}
   catch(e){say("dMsg","Failed: "+e.message,true);}
+};
+
+// ---- status LED (the RGB LED on the ESP32 board; lib/statusled): live line + legend on Overview, setting in Settings > Device
+const LED_MAIN={starting:["#f4f4f4","White, breathing","starting, no result yet"],no_baseline:["#f2b705","Yellow, slow blink","no baseline"],
+  cap_fault:["#e5322d","Red, fast blink","cannot measure"],clear:["#22b35e","Green","clear"],condensation:["#19c3d8","Cyan","condensation"],
+  melting:["#19c3d8","Cyan, breathing","melting"],frost:["#2f6bff","Blue","frost"],ice:["#9b3cff","Purple","ice"],defrost:["#ff7a12","Orange","defrost requested"]};
+const LED_TICK={cap:["red",1,"capacitive sensor"],web:["red",2,"web page files missing"],net:["yellow",1,"network"],
+  sensor:["yellow",2,"sensor reads failing"],attention:["yellow",3,"needs attention"]};
+const LED_NOTE={on:"Always on.",auto:"On for 10 min after power-on or Identify, then dark, except without a baseline or with a red fault.",
+  off:"Dark, except for a few seconds after power-on and for 10 min after Identify."};
+function renderLed(l){
+  const fitted=!!(l&&l.fitted);
+  $("ledCard").hidden=$("ledSet1").hidden=$("ledSet2").hidden=!fitted;
+  if(!fitted)return;
+  const m=LED_MAIN[l.main]||LED_MAIN.starting;
+  let t,bg=m[0];
+  if(l.special==="identify"){t="Rainbow: Identify";bg="conic-gradient(#e5322d,#f2b705,#22b35e,#19c3d8,#2f6bff,#9b3cff,#e5322d)";}
+  else if(l.special==="lamp_test"){t="Lamp test: red, green, blue";bg="#e5322d";}
+  else if(l.special==="restart"){t="White, fast blink: restarting";bg="#f4f4f4";}
+  else if(!l.lit){t=`Dark (${l.mode==="off"?"set to Off":"Auto-off"}). Would show: ${m[1].toLowerCase()}, ${m[2]}`;bg="transparent";}
+  else{const ticks=l.health.length?l.health.map(h=>{const x=LED_TICK[h]||["yellow",1,h];return `${x[1]} ${x[0]} tick${x[1]>1?"s":""} (${x[2]})`;}).join(" / ")
+      :"1 green tick (all fine)";
+    t=`${m[1]}: ${m[2]} · then ${ticks}${l.health.length>1?", taking turns":""}`;}
+  $("ledNow").textContent=t;$("ledDot").style.background=bg;
+  document.querySelectorAll("#ledMode button").forEach(b=>b.className=b.dataset.m===l.mode?"on":"");
+  document.querySelectorAll("#ledBri button").forEach(b=>b.className=b.dataset.b===l.brightness?"on":"");
+  $("ledModeNote").textContent=LED_NOTE[l.mode]||"";
+}
+async function setLed(body,ok){
+  try{render(await api("/api/led",body));say("dMsg",ok);}catch(e){say("dMsg","Status LED: "+e.message,true);}
+}
+document.querySelectorAll("#ledMode button").forEach(b=>b.onclick=()=>setLed({mode:b.dataset.m},"Status LED: "+b.textContent+". "+LED_NOTE[b.dataset.m]));
+document.querySelectorAll("#ledBri button").forEach(b=>b.onclick=()=>setLed({brightness:b.dataset.b},"Status LED brightness: "+b.textContent.toLowerCase()+"."));
+$("bIdentify").onclick=async()=>{
+  try{render(await api("/api/led/identify",{}));say("dMsg","The status LED shows a rainbow for 10 s.");}catch(e){say("dMsg","Identify: "+e.message,true);}
 };
 
 // ---- serial console: fetch new output from the device's console buffer (/api/console),

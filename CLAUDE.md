@@ -161,6 +161,26 @@
 - Data log: after a partial write the next append first ends the broken line with `\n`.
 - Host check: the output test forces the heater OFF (thermostat has it on below 5 C from ~10 s); Wire stub LM75 is 9-bit.
 
+## Status LED (feat/status-led, 2026-12-13)
+- The DevKit's WS2812 RGB LED, `PIN_STATUS_LED 38` (user: DevKitC-1 v1.1; the core's PIN_NEOPIXEL default 48 is v1.0).
+  Written with the core's `neopixelWrite()` from `ledService()` in loop() every 20 ms, only on a change; setup()
+  writes dim white first. Pure logic in `lib/statusled` (C++11: the ESP32 toolchain rejects brace-init of structs
+  with default member values, the PC tests are C++17, so build with pio after changing it).
+- Scheme chosen with the user ("combine" of colour = state and health ticks): main colour 3 s (white breathing starting,
+  yellow slow blink no baseline, red fast blink no cap samples, green/cyan/blue/purple clear/condensation/frost/ice,
+  cyan breathing melting, orange defrost), then ticks: 1 green ok; yellow 1 net (60 s grace), 2 sensor, 3 attention;
+  red 1 cap, 2 web page missing. Codes take turns, red first. Specials: lamp test R-G-B, restart white fast blink,
+  Identify rainbow 10 s.
+- "Cannot measure" = last window had NO cap samples (`capNoData`); some failed reads = 2 yellow (`capSomeFailed`):
+  `fdcFaultActive` trips on any failed read and would make the LED flicker red.
+- Modes (NVS `led_mode` 0 on / 1 auto / 2 off, `led_bri` 0 low / 1 high; `POST /api/led`, `/api/led/identify`):
+  Auto-off = 10 min after boot/Identify, then dark but wakes for no baseline or red codes (user agreed); Off = boot
+  sequence + 15 s and Identify only (user: must still show at boot). Restart blink shows in every mode.
+- Page: Overview card "Status LED on the device" (live line + legend), Settings > Device rows. Simulator mirrors
+  `led` in /api/state and both routes. Tests: tests/test_statusled.py (C++ unit test in tests/cpp/), simulator test,
+  host check (boot white + lamp test, Off dark + NVS, Identify rainbow, restart blink, main follows state).
+- Not done: MQTT has no LED fields/commands; WS2812 colour values not yet tuned by eye on the board.
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found
