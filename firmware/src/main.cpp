@@ -44,6 +44,7 @@
 #include "mcp3426.h"
 #include "resistive_model.h"
 #include "secrets.h"
+#include "statusled.h"
 #ifndef SKIP_LOGIN          // testing switch, set in secrets.h (see secrets.h.example); off unless defined there
 #define SKIP_LOGIN 0
 #endif
@@ -261,6 +262,7 @@ struct Last {
   uint32_t sinceMs = 0;
 } last;
 static bool tempFaultActive = false, resFaultActive[2] = {false, false}, fdcFaultActive = false;
+static bool capNoData = false, capSomeFailed = false;   // last window: no capacitive sample / some reads failed
 
 static char deviceId[24];
 // ---- WiFi: own access point (always on) + optional station on another network (factory WiFi).
@@ -269,13 +271,14 @@ static char apSsid[40], staSsid[33], staPass[65], hostName[33];
 static bool staApplyPending = false;
 static uint32_t staApplyAt = 0, staLastTry = 0;
 static uint8_t staTries = 0;
+static uint32_t netBadSince = 0;   // millis() since the WiFi / broker is missing (status LED), 0 = fine
 static volatile uint8_t staLastReason = 0;   // last disconnect reason from the WiFi driver, 0 = none
 static uint32_t bootCount = 0;
 static uint32_t rebootAt = 0;   // millis() of a requested restart, 0 = none
 // What loop() was doing, when each task last checked in with the watchdog and why a software restart was asked
 // for. In .noinit RAM: it survives the reset, so the next boot can say how the previous run ended.
 enum LoopStep : uint8_t { STEP_PASS, STEP_CHIP_TEMP, STEP_CONSOLE, STEP_DNS, STEP_WEB, STEP_NETWORK, STEP_WINDOWS,
-                          STEP_MQTT, STEP_COUNT };
+                          STEP_MQTT, STEP_LED, STEP_COUNT };
 struct WdtTrace { uint32_t magic, loopMs, sensorMs; uint8_t loopStep; char note[39]; };
 static __NOINIT_ATTR WdtTrace wdtTrace;
 static constexpr uint32_t WDT_TRACE_MAGIC = 0x57445431;   // "WDT1"; anything else = power-on garbage
@@ -353,7 +356,7 @@ static void consoleBegin() {
 // watchdog: loop() and the sensor task each check in at least every WDT_TIMEOUT_S, else the IDF prints the
 // hung task ("task_wdt: ... - loopTask (CPU 1)", lands in the console ring) and resets the chip.
 static const char* const LOOP_STEP_NAME[STEP_COUNT] = {"between passes", "chip temperature", "console", "DNS",
-                                                       "web request", "WiFi", "sensor windows", "MQTT"};
+                                                       "web request", "WiFi", "sensor windows", "MQTT", "status LED"};
 static char lastRestart[96] = "";   // how the previous run ended, if known ("" = nothing to add to the reason)
 
 static void loopStep(LoopStep s) { wdtTrace.loopStep = s; }
@@ -510,7 +513,7 @@ static void printNetSummary() {
 // (Re)start the station with the current credentials; an empty SSID just disconnects.
 static void staStart() {
   WiFi.disconnect();
-  staTries = 0; staLastReason = 0; staLastTry = millis();
+  staTries = 0; staLastReason = 0; staLastTry = millis(); netBadSince = 0;
   if (staSsid[0]) WiFi.begin(staSsid, staPass);
 }
 // Every settings change: new config_version (reported over MQTT), everything written to NVS.
@@ -1021,6 +1024,7 @@ static void processWindow(RawWindow& w) {
     sendEvent("sensor_fault", tempFault ? "warning" : "info", tempFault ? "raised" : "cleared", "coil temperature sensor");
   }
   const bool fdcFault = w.fdcFault || w.cap.n == 0;
+  capNoData = w.cap.n == 0; capSomeFailed = w.fdcFault && w.cap.n > 0;
   if (fdcFault != fdcFaultActive) {
     fdcFaultActive = fdcFault;
     sendEvent("sensor_fault", fdcFault ? "warning" : "info", fdcFault ? "raised" : "cleared", "FDC2214 capacitive sensor");
@@ -1042,6 +1046,80 @@ static void processWindow(RawWindow& w) {
     sendEvent("defrost_recommended", out.defrost_request ? "warning" : "info", out.defrost_request ? "raised" : "cleared",
               out.defrost_request ? "defrost requested" : "defrost request released");
   sendTelemetry(w);
+}
+
+// ============================================================================ status LED
+// The DevKit's RGB LED: the ice state as the colour, device health as short ticks every ~4 s (lib/statusled).
+// Driven from loop(): a long web download pauses the animation, and a stuck firmware shows as a frozen colour.
+static statusled::StatusLed led({LED_AWAKE_MS, LED_BOOT_SHOW_MS, LED_IDENTIFY_MS});
+static statusled::Mode ledMode = statusled::Mode::On;   // NVS led_mode
+static bool ledHigh = false;                            // NVS led_bri: brightness high instead of low
+static bool webPageOk = false;                          // web filesystem mounted and index.html.gz on it (boot)
+static statusled::Inputs ledIn;                         // last inputs, for /api/state
+static uint32_t winDroppedSeen = 0, winDroppedMs = 0;
+static uint8_t ledLevel() { return ledHigh ? LED_LEVEL_HIGH : LED_LEVEL_LOW; }
+static void ledWrite(statusled::Rgb c) {
+#if PIN_STATUS_LED >= 0
+  neopixelWrite(PIN_STATUS_LED, c.r, c.g, c.b);   // RMT, ~30 us; the first call sets the channel up
+#else
+  (void)c;
+#endif
+}
+static statusled::Main ledMain() {
+  using statusled::Main;
+  if (capNoData) return Main::CapFault;
+  if (!haveBaseline()) return Main::NoBaseline;
+  if (!last.valid) return Main::Starting;
+  if (last.defrost) return Main::Defrost;
+  switch (last.state) {
+    case State::Clear: return Main::Clear;
+    case State::Condensation: return Main::Condensation;
+    case State::Melting: return Main::Melting;
+    case State::Frost: return Main::Frost;
+    case State::Ice: return Main::Ice;
+    default: return Main::Starting;   // Unknown: just after boot or a baseline capture
+  }
+}
+static uint8_t ledHealth(uint32_t now) {
+  uint8_t h = 0;
+  if (capNoData) h |= statusled::H_CAP;
+  if (!webPageOk) h |= statusled::H_WEB;
+  const bool staUp = WiFi.status() == WL_CONNECTED;
+  bool netBad = staSsid[0] && !staUp;
+#if MQTT_ENABLED
+  netBad = netBad || (staUp && !mqttUp());
+#endif
+  if (!netBad) netBadSince = 0;
+  else if (!netBadSince) netBadSince = now ? now : 1;
+  if (netBadSince && now - netBadSince >= LED_NET_GRACE_MS) h |= statusled::H_NET;
+  const float capT = capTempC;
+  if (capSomeFailed || tempFaultActive || resFaultActive[0] || resFaultActive[1] || isnan(capT)) h |= statusled::H_SENSOR;
+  HeaterNow ht; ManualOut hm;
+  heaterSnapshot(ht, hm);
+  const uint32_t dropped = winDropped;
+  if (dropped != winDroppedSeen) { winDroppedSeen = dropped; winDroppedMs = now ? now : 1; }
+  const bool droppedLately = winDroppedMs && now - winDroppedMs < LED_DROPPED_SHOW_MS;
+  if (relayMan.mode || hm.mode || (cfg.logEnabled && !logReady) || droppedLately || SKIP_LOGIN) h |= statusled::H_ATTENTION;
+  return h;
+}
+static void ledService(uint32_t now) {
+  static uint32_t next = 0;
+  static statusled::Rgb shown{1, 1, 1};   // never a real frame: the first one is always written
+  if ((int32_t)(now - next) < 0) return;
+  next = now + LED_SERVICE_MS;
+  ledIn.main = ledMain(); ledIn.health = ledHealth(now); ledIn.restarting = rebootAt != 0;
+  ledIn.mode = ledMode; ledIn.level = ledLevel();
+  const statusled::Rgb c = led.frame(ledIn, now);
+  if (c != shown) { shown = c; ledWrite(c); }
+}
+static void ledJson(JsonObject o) {
+  o["fitted"] = PIN_STATUS_LED >= 0;
+  o["mode"] = statusled::modeName(ledMode); o["brightness"] = ledHigh ? "high" : "low";
+  o["lit"] = led.lit(); o["main"] = statusled::mainName(ledIn.main);
+  JsonArray hc = o["health"].to<JsonArray>();
+  for (int i = 0; i < statusled::HEALTH_CODES; i++) if (ledIn.health & (1u << i)) hc.add(statusled::healthName(i));
+  const char* sp = statusled::specialName(led.special());
+  if (sp) o["special"] = sp; else o["special"] = nullptr;
 }
 
 // ============================================================================ operations shared by web and MQTT
@@ -1135,6 +1213,7 @@ static void stateJson(String& out) {
   net["ap_ssid"] = (const char*)apSsid; net["ap_ip"] = (const char*)apIp; net["hostname"] = (const char*)hostName;
   net["device_name"] = (const char*)apSsid;         // also answers as <device_name>.local
   net["mqtt_connected"] = mqttUp();
+  ledJson(d["led"].to<JsonObject>());
   serializeJson(d, out);
 }
 // ---- login: own page + session cookie (the browser's basic-auth popup cannot be styled)
@@ -1445,6 +1524,34 @@ static void setupWeb() {
     Console.println("[web] restart requested from the web page");
     web.send(200, "application/json", "{\"restarting\":true}");
     scheduleReboot("restart from the web page");
+  });
+  // Status LED (Settings > Device): {"mode": "on"|"auto"|"off", "brightness": "low"|"high"}, either or both. NVS only.
+  web.on("/api/led", HTTP_POST, []() {
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
+    JsonVariantConst mo = d["mode"], br = d["brightness"];
+    statusled::Mode m = ledMode;
+    bool high = ledHigh;
+    if (!mo.isNull() && !(mo.is<const char*>() && statusled::parseMode(mo.as<const char*>(), m))) {
+      web.send(400, "text/plain", "'mode' must be on, auto or off"); return;
+    }
+    if (!br.isNull()) {
+      const char* b = br.is<const char*>() ? br.as<const char*>() : "";
+      if (!strcmp(b, "low")) high = false;
+      else if (!strcmp(b, "high")) high = true;
+      else { web.send(400, "text/plain", "'brightness' must be low or high"); return; }
+    }
+    ledMode = m; ledHigh = high;
+    prefs.putUInt("led_mode", (uint32_t)m); prefs.putUInt("led_bri", high ? 1 : 0);
+    sendState();
+  });
+  web.on("/api/led/identify", HTTP_POST, []() {   // rainbow for LED_IDENTIFY_MS, to find this unit among several
+    if (!authed()) return;
+    led.identify(millis());
+    Console.println("[web] identify: status LED shows a rainbow");
+    sendState();
   });
   web.on("/api/log", HTTP_POST, []() {
     if (!authed()) return;
@@ -1783,6 +1890,7 @@ static void serviceNetwork(uint32_t now) {
 void setup() {
   consoleBegin();
   Console.begin(115200);
+  ledWrite(statusled::booting(LED_LEVEL_LOW));   // dim white until loop() runs: the firmware is starting
   delay(200);
 
   if (PIN_RELAY >= 0) {
@@ -1796,6 +1904,9 @@ void setup() {
   prefs.begin("ice", false);
   loadSettings();
   conSave = prefs.getUInt("con_save", 0) == 1;
+  const uint32_t lm = prefs.getUInt("led_mode", 0);
+  ledMode = lm <= 2 ? (statusled::Mode)lm : statusled::Mode::On;
+  ledHigh = prefs.getUInt("led_bri", 0) == 1;
   bootCount = prefs.getUInt("boot", 0) + 1;
   prefs.putUInt("boot", bootCount);
   snprintf(deviceId, sizeof deviceId, "esp32-%012llx", (unsigned long long)ESP.getEfuseMac());
@@ -1806,7 +1917,10 @@ void setup() {
 
   dropOversizedFs("spiffs");
   dropOversizedFs(LOG_PARTITION_LABEL);
-  if (!LittleFS.begin(true)) Console.println("WARNING: web filesystem mount failed, no web page");
+  const bool webFs = LittleFS.begin(true);
+  webPageOk = webFs && LittleFS.exists("/index.html.gz");
+  if (!webFs) Console.println("WARNING: web filesystem mount failed, no web page");
+  else if (!webPageOk) Console.println("WARNING: web page not uploaded, run: pio run -t uploadfs");
   logFsMounted = LogFS.begin(true, LOG_MOUNT_PATH, 5, LOG_PARTITION_LABEL);
   logReady = logFsMounted && dataLog.begin(logConfig());
   if (!logFsMounted)
@@ -1849,6 +1963,11 @@ void setup() {
 #else
   xTaskCreatePinnedToCore(sensorTask, "sensor", SENSOR_TASK_STACK_BYTES, nullptr, 3, nullptr, 1);
 #endif
+  if (PIN_STATUS_LED >= 0)
+    Console.printf("Status LED on GPIO%d: %s, %s brightness\n", PIN_STATUS_LED,
+                   ledMode == statusled::Mode::On ? "on" : ledMode == statusled::Mode::AutoOff ? "auto-off" : "off",
+                   ledHigh ? "high" : "low");
+  led.begin(millis());                 // lamp test (red, green, blue), then the status
 }
 
 void loop() {
@@ -1865,6 +1984,7 @@ void loop() {
   RawWindow w;
   while (xQueueReceive(winQueue, &w, 0) == pdTRUE) processWindow(w);
   loopStep(STEP_MQTT);      mqttService(now);
+  loopStep(STEP_LED);       ledService(millis());
   loopStep(STEP_PASS);
   if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   delay(2);

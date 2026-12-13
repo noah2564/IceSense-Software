@@ -95,7 +95,11 @@ byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `t
 `POST /api/console {"save":bool}`, `GET /api/console/file?boot=N`, `POST /api/console/clear`,
 `POST /api/manual {"output":"heater"|"relay","mode":"auto"|"on"|"off"}` (Output test: RAM only, automatic again after
 `MANUAL_OUTPUT_MS`; 409 for the relay when `PIN_RELAY` < 0, 400 for anything else wrong), `POST /api/restart`
-(`{"restarting":true}`, restarts 1.5 s later; sessions are lost). `/api/state` includes `relay` (`enabled`, `on`, `fitted`,
+(`{"restarting":true}`, restarts 1.5 s later; sessions are lost), `POST /api/led {"mode":"on"|"auto"|"off",
+"brightness":"low"|"high"}` (status LED setting, either or both, NVS `led_mode`/`led_bri`), `POST /api/led/identify`
+(rainbow for 10 s). `/api/state` includes `led` (`fitted`, `mode`, `brightness`, `lit` = not dark because of the mode,
+`main` = `starting`|`no_baseline`|`cap_fault`|`clear`|`condensation`|`melting`|`frost`|`ice`|`defrost`, `health[]` =
+active tick codes `cap`, `web`, `net`, `sensor`, `attention`, `special` = `lamp_test`|`restart`|`identify`|null), `relay` (`enabled`, `on`, `fitted`,
 and `manual`, `manual_left_s` while forced), `heater` (`on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`,
 `hard_max_c`, `temp_c`, `manual`, `manual_left_s`), `last_restart` (`reason` = ESP-IDF reset reason as in MQTT status,
 `note` when known: where a task-watchdog reset hung, or why a software restart was asked for), `internal_temp_c` (ESP32 on-die
