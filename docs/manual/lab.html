@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ICE-SENSE lab and project team guide</title>
+<style>
+@page{size:A4;margin:8mm 11mm 7mm}
+*{box-sizing:border-box}
+body{margin:0;font:8.3pt/1.32 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#15181d}
+header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2.5pt solid #5a3fc0;padding-bottom:5pt;margin-bottom:7pt}
+h1{font-size:18pt;margin:0;letter-spacing:-.2pt}h1 span{color:#5a3fc0}
+header p{margin:2pt 0 0;color:#555;font-size:8.8pt}
+header .meta{text-align:right;font-size:8pt;color:#555;white-space:nowrap}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:11pt}
+h2{font-size:10pt;margin:6pt 0 2pt;color:#5a3fc0}
+h2:first-child{margin-top:0}
+p{margin:2pt 0}
+ul,ol{margin:2pt 0;padding-left:12pt}li{margin:1.2pt 0}
+code,pre{font:7.7pt/1.35 Menlo,Consolas,monospace}
+code{background:#efecf8;padding:0 2pt;border-radius:2pt}
+pre{background:#f4f2fa;border-radius:3pt;padding:4pt 6pt;margin:2.5pt 0;white-space:pre-wrap}
+pre .c{color:#777}
+table{border-collapse:collapse;width:100%;margin:2pt 0}
+td,th{text-align:left;vertical-align:top;padding:1.3pt 4pt 1.3pt 0;border-bottom:.5pt solid #dde1e7}
+th{font-size:7.6pt;color:#555;font-weight:600}
+td:first-child{white-space:nowrap}
+.d{display:inline-block;width:7pt;height:7pt;border-radius:50%;margin-right:3pt;vertical-align:-.5pt;border:.5pt solid #999}
+.box{background:#f4f2fa;border-radius:4pt;padding:4pt 7pt;margin-top:4pt}
+.warn{border-left:2.5pt solid #d97a00;background:#fdf6ec}
+footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt;color:#666;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>ICE-SENSE <span>guide for the lab and project team</span></h1>
+  <p>ESP32-S3 frost and ice detector: detection, web page, data log and LED all run on the device.</p></div>
+  <div class="meta">Firmware 0.8.0 &middot; algorithm 0.2<br>December 2026</div>
+</header>
+
+<div class="cols">
+<div>
+  <h2>Hardware at a glance</h2>
+  <table>
+    <tr><td>MCU</td><td>ESP32-S3-DevKitC-1 v1.1, N8R8. <b>PSRAM must stay off</b>: heater on GPIO36 (octal-PSRAM pin), build fails if <code>BOARD_HAS_PSRAM</code>.</td></tr>
+    <tr><td>USB</td><td>Flash and monitor on the <b>UART</b> port only. The native USB port (GPIO19/20) is driven by the J3 buffers.</td></tr>
+    <tr><td>J1 sensor board</td><td>Wire1 (SDA 6 / SCL 5): FDC2214 <code>0x2B</code> (capacitive), LM75A <code>0x48</code>; FDC SD = GPIO4</td></tr>
+    <tr><td>Main / J2</td><td>Wire (SDA 2 / SCL 1): LM75A <code>0x48</code> on the main board, MCP3426 <code>0x68</code> (resistive) via J2</td></tr>
+    <tr><td>J6 supply</td><td>1 GPIO3 (spare) &middot; 2 GND &middot; 3 Vin</td></tr>
+    <tr><td>Outputs</td><td>Board heater GPIO36 (LED D1); relay not fitted on this board (<code>PIN_RELAY -1</code>); status LED GPIO38</td></tr>
+  </table>
+  <p>Addresses are fixed (no scan); both I<sup>2</sup>C buses run at 400 kHz. Every pin lives in one block in <code>config.h</code>.</p>
+
+  <h2>Build and flash</h2>
+<pre>cd firmware
+cp include/secrets.h.example include/secrets.h
+                    <span class="c"># then set UI_PASS, AP_PASS</span>
+pio run -t upload   <span class="c"># firmware</span>
+pio run -t uploadfs <span class="c"># web page; keeps the data log</span>
+pio device monitor  <span class="c"># 115200 baud, UART port</span></pre>
+  <p>Run both after flashing a new partition table (<code>partitions_icesense.csv</code>: app 3 MB, <code>logfs</code> ~4.6 MB,
+  <code>spiffs</code> 256 kB, which must stay last). <code>pio run -t erase</code> wipes everything: NVS (baseline, settings, WiFi) and the log.</p>
+
+  <h2>Test without hardware</h2>
+<pre>pip install -r requirements-dev.txt   <span class="c"># in a venv</span>
+python -m simulator.device --speed 20 <span class="c"># :8080</span>
+python -m pytest tests          <span class="c"># all PC tests</span>
+bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
+  <p>The simulator serves the same page with simulated data. The host check replays a frost cycle with the real firmware; for a new Arduino API extend <code>hostcheck/stubs/</code>,
+  never <code>#ifdef</code> <code>main.cpp</code>. Restart the simulator after editing <code>index.html</code>.</p>
+
+  <h2>Where settings live</h2>
+  <table>
+    <tr><td><code>config.h</code></td><td>pins, I<sup>2</sup>C addresses, heater (5/8/35 &deg;C), sampling, MCP3426/FDC2214 tuning, version</td></tr>
+    <tr><td><code>config_advanced.h</code></td><td>chip constants, protocol, console, web/login, WiFi, log, MQTT, status LED timing</td></tr>
+    <tr><td><code>secrets.h</code></td><td>passwords, default WiFi, MQTT on/off and broker, <code>SKIP_LOGIN</code> (git-ignored)</td></tr>
+    <tr><td>NVS (web page)</td><td>baseline, detection parameters, relay enable, WiFi + <code>.local</code> name, data log, LED mode, console saving</td></tr>
+  </table>
+
+  <h2>Detection (algorithm 0.2)</h2>
+  <p>Per window (2 s): capacitance change vs. the baseline &rarr; deposit (<code>deposit_pct</code>, <code>ice_pct</code>);
+  a conducting deposit (<code>liquid_log10</code>) = condensation, or melting after a solid state; a non-conducting one = frost/ice.
+  Temperature is logged but <b>not used</b> (all chips sit on heated PCBs). Thickness = <code>mm_per_pct</code> &times; change.
+  Algorithm changed: <code>python -m algorithm.gen_testvectors</code>.</p>
+</div>
+
+<div>
+  <h2>Status LED (GPIO38)</h2>
+  <p>A 4 s cycle: main colour for 3 s, a dark gap, then health ticks. Codes take turns, red first. Logic: <code>lib/statusled</code>; times: <code>LED_*</code>.</p>
+  <table>
+    <tr><th>Main</th><th>Meaning</th></tr>
+    <tr><td><i class="d" style="background:#fff"></i>White breathing</td><td>Starting (no result yet)</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>Yellow slow blink</td><td>No baseline</td></tr>
+    <tr><td><i class="d" style="background:#e5322d"></i>Red fast blink</td><td>Last window had no FDC2214 samples</td></tr>
+    <tr><td><i class="d" style="background:#22b35e"></i><i class="d" style="background:#19c3d8"></i><i class="d" style="background:#2f6bff"></i><i class="d" style="background:#9b3cff"></i></td><td>Clear / condensation / frost / ice (cyan breathing = melting)</td></tr>
+    <tr><td><i class="d" style="background:#ff7a12"></i>Orange</td><td>Defrost requested</td></tr>
+    <tr><th>Ticks</th><th></th></tr>
+    <tr><td><i class="d" style="background:#22b35e"></i>1 green</td><td>No code active</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>1 yellow</td><td>Saved WiFi not joined or MQTT down for &gt; 60 s</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some FDC reads failed, a temperature chip or MCP3426 fault</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>3 yellow</td><td>Output test, log not writable, windows dropped, <code>SKIP_LOGIN</code></td></tr>
+    <tr><td><i class="d" style="background:#e5322d"></i>1 red / 2 red</td><td>No capacitive samples / web page not uploaded</td></tr>
+  </table>
+  <p>Specials: dim white = setup() &middot; R-G-B = lamp test &middot; white fast blink = restart &middot; rainbow = Identify.
+  Modes On / Auto-off (10 min, wakes for no baseline or red) / Off (boot + 15 s); <code>POST /api/led</code>.</p>
+
+  <h2>Debugging a board</h2>
+  <ul>
+    <li><b>Diagnostics &rsaquo; Serial console</b>: everything the UART prints, kept over a crash or software reset. Boot shows one
+      <i>ok</i>/<i>failed: reason</i> line per sensor. Opt-in saving to flash for runs you cannot watch.</li>
+    <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
+      (green ok, red watchdog, orange amplitude), MCP3426 code / volts / ohm.</li>
+    <li><b>Output test</b> forces the heater on/off for 10 min (RAM only); the hard max of 35 &deg;C still applies.</li>
+    <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.</li>
+    <li>Boot loop after a partition change: the old LittleFS is erased automatically (<code>dropOversizedFs</code>); the log is lost.</li>
+  </ul>
+
+  <h2>HTTP API (login cookie or basic auth)</h2>
+  <p><code>GET /api/state</code> &middot; <code>/api/raw</code> &middot; <code>/api/history.csv?since=</code> &middot; <code>/api/log.csv</code> &middot;
+  <code>/api/console?from=</code> &middot; <code>POST /api/baseline</code> &middot; <code>/api/params</code> &middot; <code>/api/relay</code> &middot;
+  <code>/api/manual</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
+  <code>/api/led/identify</code> &middot; <code>/api/restart</code>. Details: <code>docs/architecture.md</code>. MQTT (schema 1.1.0) is optional,
+  off in <code>secrets.h</code>.</p>
+
+  <div class="box warn"><b>Open items:</b> thresholds and thickness are placeholders until calibrated on the real evaporator;
+  FDC2214 reference clock (43.4 MHz) is out of spec in single-channel mode (TODO in <code>config.h</code>); recheck the tank
+  L/C once the sensing plate is attached; resistive front-end channel not yet identified; LED colours not tuned by eye;
+  MQTT has no LED fields.</div>
+  <p style="margin-top:4pt">More: <code>README.md</code>, <code>docs/architecture.md</code>, <code>docs/outputs.md</code>, <code>CLAUDE.md</code> (decisions and gotchas).</p>
+</div>
+</div>
+
+<footer><span>ICE-SENSE edge-first prototype &middot; lab and project team guide</span><span>Technician version: docs/manual/technician.pdf</span></footer>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ICE-SENSE technician quick guide</title>
+<style>
+@page{size:A4;margin:9mm 11mm}
+*{box-sizing:border-box}
+body{margin:0;font:8.6pt/1.33 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#15181d}
+header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2.5pt solid #1c6fd1;padding-bottom:5pt;margin-bottom:8pt}
+h1{font-size:19pt;margin:0;letter-spacing:-.2pt}h1 span{color:#1c6fd1}
+header p{margin:2pt 0 0;color:#555;font-size:9pt}
+header .meta{text-align:right;font-size:8pt;color:#555}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:12pt}
+h2{font-size:10.5pt;margin:7pt 0 2.5pt;color:#1c6fd1}
+h2:first-child{margin-top:0}
+p{margin:2pt 0}
+ol{margin:2pt 0;padding-left:13pt}li{margin:1.5pt 0}
+.blank{display:inline-block;min-width:85pt;border-bottom:.6pt solid #333;height:9pt;vertical-align:-1pt}
+code{font:8.3pt Menlo,Consolas,monospace;background:#eef2f8;padding:0 2pt;border-radius:2pt}
+table{border-collapse:collapse;width:100%;margin:2pt 0}
+td,th{text-align:left;vertical-align:top;padding:1.4pt 4pt 1.4pt 0;border-bottom:.5pt solid #dde1e7}
+th{font-size:8pt;color:#555;font-weight:600}
+td:first-child{white-space:nowrap}
+.d{display:inline-block;width:7.5pt;height:7.5pt;border-radius:50%;margin-right:3pt;vertical-align:-.5pt;border:.5pt solid #999}
+.box{background:#f2f5fa;border-radius:4pt;padding:5pt 7pt;margin-top:4pt}
+.warn{border-left:2.5pt solid #d97a00;background:#fdf6ec}
+small{color:#555;font-size:7.8pt}
+footer{margin-top:7pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.5pt;color:#666;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>ICE-SENSE <span>quick guide for the technician</span></h1>
+  <p>Frost and ice detector for evaporator coils. It works on its own: no server, app or internet needed.</p></div>
+  <div class="meta">Firmware 0.8.0<br>December 2026</div>
+</header>
+
+<div class="cols">
+<div>
+  <h2>What it does</h2>
+  <p>A sensing plate on the coil measures capacitance and resistance. From these the device decides whether the coil is
+  <b>clear</b>, wet (<b>condensation</b>), <b>frosted</b>, <b>iced</b> or <b>melting</b>, estimates the deposit thickness and
+  raises a <b>defrost request</b>. You read it on the RGB LED of the ESP32 board or on its own web page.</p>
+
+  <h2>1 &nbsp;Power and connect</h2>
+  <ol>
+    <li>Supply on screw terminal <b>J6</b>: pin 3 = Vin, pin 2 = GND (Vin range: <span class="blank"></span>). The LED shows dim white, then <b>red, green, blue</b> (lamp test).</li>
+    <li>On a phone or laptop join the WiFi <b>icesense-xxxx</b> (xxxx = end of the device ID). Password: <span class="blank"></span></li>
+    <li>The page often opens by itself; else open <b>http://192.168.4.1</b>.</li>
+    <li>Log in: user <b>service</b>, password <span class="blank"></span>. A restart logs you out.</li>
+  </ol>
+
+  <h2>2 &nbsp;Commission (once per installation)</h2>
+  <ol>
+    <li>Make sure the sensing plate is <b>clean and dry</b>: no frost, ice or water.</li>
+    <li>Overview tab &rsaquo; Commissioning &rsaquo; <b>Capture baseline</b>. The LED stops blinking yellow and turns green.
+      A baseline taken on a frosted plate hides that frost: if unsure, wait for a defrost and capture again.</li>
+    <li>Optional: Settings &rsaquo; Network &rsaquo; <b>Search networks</b>, pick the factory WiFi, password,
+      <b>Save &amp; connect</b>. It is then also at <b>http://icesense.local</b> or <b>http://icesense-xxxx.local</b>
+      (or its IP, shown there). Its own WiFi always stays on.</li>
+    <li>Boards with a relay: enable it (Commissioning) only after the thresholds were checked on this evaporator.</li>
+    <li>Optional: Settings &rsaquo; Device &rsaquo; Status LED <b>On</b> / <b>Auto-off</b> / <b>Off</b>, brightness Low / High.</li>
+  </ol>
+
+  <h2>3 &nbsp;Daily use</h2>
+  <p><b>Overview</b>: ice state, thickness estimate, defrost request, live values and charts of the last 5&ndash;30 min.
+  The thickness is <b>not calibrated</b>: use it as a relative indicator. <b>Settings &rsaquo; Data log</b>: download the
+  record of the last days (CSV); it survives power cuts. <b>Diagnostics</b>: raw sensor readings, output test, serial console.</p>
+  <p><b>Board heater</b> keeps the electronics warm (on below 5 &deg;C, off above 8 &deg;C); LED <b>D1</b> lights while it heats.</p>
+  <p><b>Restart</b>: Settings &rsaquo; Device &rsaquo; Restart device, or switch the power off and on. Baseline and all settings are kept.</p>
+
+  <div class="box warn"><b>Before relying on it:</b> detection thresholds are placeholders until calibrated on the real
+  evaporator. Do not wire the relay into a real defrost control before that.</div>
+</div>
+
+<div>
+  <h2>Status LED (on the ESP32 board)</h2>
+  <p>Repeats every ~4 s: the <b>main colour</b> for 3 s, a short dark gap, then 1&ndash;3 short <b>ticks</b>.</p>
+  <table>
+    <tr><th>Main colour</th><th>Meaning</th></tr>
+    <tr><td><i class="d" style="background:#fff"></i>White, breathing</td><td>Starting, no result yet (a few seconds)</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>Yellow, slow blink</td><td>No baseline: detection off. Capture one</td></tr>
+    <tr><td><i class="d" style="background:#e5322d"></i>Red, fast blink</td><td>Cannot measure: sensor board not answering</td></tr>
+    <tr><td><i class="d" style="background:#22b35e"></i>Green</td><td>Clear</td></tr>
+    <tr><td><i class="d" style="background:#19c3d8"></i>Cyan</td><td>Condensation (water)</td></tr>
+    <tr><td><i class="d" style="background:#19c3d8"></i>Cyan, breathing</td><td>Melting</td></tr>
+    <tr><td><i class="d" style="background:#2f6bff"></i>Blue</td><td>Frost</td></tr>
+    <tr><td><i class="d" style="background:#9b3cff"></i>Purple</td><td>Ice</td></tr>
+    <tr><td><i class="d" style="background:#ff7a12"></i>Orange</td><td>Defrost requested</td></tr>
+  </table>
+  <table style="margin-top:5pt">
+    <tr><th>Ticks</th><th>Meaning (several take turns, red first)</th></tr>
+    <tr><td><i class="d" style="background:#22b35e"></i>1 green</td><td>All fine</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>1 yellow</td><td>Network: factory WiFi not joined (or data server unreachable)</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some sensor reads failing; detection still runs</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>3 yellow</td><td>Attention: output test running, data log problem</td></tr>
+    <tr><td><i class="d" style="background:#e5322d"></i>1 red</td><td>Capacitive sensor: no measurement</td></tr>
+    <tr><td><i class="d" style="background:#e5322d"></i>2 red</td><td>Web page missing on the device: call the lab</td></tr>
+  </table>
+  <p style="margin-top:4pt"><b>Special:</b> red-green-blue = lamp test after start &middot; white fast blink = restarting &middot;
+  rainbow = <b>Identify</b> (Settings &rsaquo; Device; finds this unit among several) &middot; colour frozen, no ticks for
+  more than ~10 s = firmware stuck: restart. <b>Off</b>/<b>Auto-off</b> mode: the LED is dark on purpose; the page shows the status.</p>
+
+  <h2>Troubleshooting</h2>
+  <table>
+    <tr><th>You see</th><th>Do this</th></tr>
+    <tr><td>Yellow slow blink</td><td>Clean and dry plate, then Capture baseline.</td></tr>
+    <tr><td>Red fast blink</td><td>Check the sensor-board cable (J1). Diagnostics &rsaquo; Raw readings shows the reason; restart.</td></tr>
+    <tr><td>1 yellow tick</td><td>Settings &rsaquo; Network shows why (not found / wrong password). The device keeps detecting.</td></tr>
+    <tr><td>2 yellow ticks</td><td>Diagnostics &rsaquo; Raw readings: the sensor marked red. Check its cable.</td></tr>
+    <tr><td>3 yellow ticks</td><td>An output test ends by itself after 10 min. Else check Settings &rsaquo; Data log.</td></tr>
+    <tr><td>No WiFi icesense-xxxx</td><td>Switch the power off and on: the lamp test (red, green, blue) must show in every LED mode. No lamp test: check the supply on J6.</td></tr>
+    <tr><td>Page asks to log in again</td><td>Normal after a restart or 7 days.</td></tr>
+    <tr><td>State looks wrong</td><td>Baseline taken on a dirty plate? Capture again when clean and dry. Note the time and send the data log CSV.</td></tr>
+  </table>
+  <div class="box"><b>Lab contact:</b> <span class="blank" style="min-width:150pt"></span><br>
+  Device ID (Settings &rsaquo; Device): <span class="blank" style="min-width:110pt"></span></div>
+</div>
+</div>
+
+<footer><span>ICE-SENSE edge-first prototype &middot; technician quick guide</span><span>Detection without server: the web page is served by the device itself</span></footer>
+</body>
+</html>

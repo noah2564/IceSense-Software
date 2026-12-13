@@ -181,6 +181,13 @@
   host check (boot white + lamp test, Off dark + NVS, Identify rainbow, restart blink, main follows state).
 - Not done: MQTT has no LED fields/commands; WS2812 colour values not yet tuned by eye on the board.
 
+## One-page manuals (docs/manual, 2026-12-13)
+- `technician.html` (on site: connect, commission, LED legend, troubleshooting; no build details; passwords, Vin range
+  and lab contact are blank lines to write in, never print secrets.h values) and `lab.html` (hardware, flashing,
+  tests, where settings live, debugging, API, open items). `build.sh` prints both with headless Chrome to the PDFs
+  next to them (committed). Each must stay ONE A4 page: check the page count after edits (pypdf).
+- Update them with any user-visible change (LED scheme, page tabs, API, version in the header).
+
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found

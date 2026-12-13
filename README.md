@@ -17,6 +17,8 @@ cd firmware && cp include/secrets.h.example include/secrets.h   # set UI passwor
 pio run -t upload && pio run -t uploadfs                         # firmware, then web page
 ```
 Join WiFi `icesense-xxxx` (password in `secrets.h`), open http://192.168.4.1/ (user `service`). Clean and dry sensor -> "Capture baseline".
+One-page manuals: [technician](docs/manual/technician.pdf) (on site, passwords left blank to write in) and
+[lab / project team](docs/manual/lab.pdf); sources are the `.html` files next to them, `docs/manual/build.sh` prints them.
 Use the DevKit's **UART** USB port. The firmware uses its own partition table (`partitions_icesense.csv`: one 3 MB app
 slot, ~4.6 MB LittleFS for the data log, 256 KB LittleFS for the web page), so after switching to it run both
 commands once.
