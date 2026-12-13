@@ -192,5 +192,99 @@ check(forget["sta_ssid"] == "" and forget["sta_status"] == "not configured", "ne
 serial = open("err.log", encoding="utf-8", errors="replace").read()
 check("own access point" in serial and "other network    : \"FactoryNet\"" in serial and "line3-evap.local" in serial
       and "factory-secret-9" not in serial, "serial shows the WiFi setup (access point, network, .local name), never the password")
+# ---- data server upload (lib/serverlink + the upload task; fake server in stubs/HTTPClient.h, scripted by harness.cpp)
+import hashlib, hmac
+TOKEN = "AT-hostcheck0123456789abcdef0123456789abcd"
+up_v = Draft202012Validator(json.load(open("../../schema/upload.schema.json")))
+reqs = [json.loads(l) for l in open("upload.jsonl")]
+ingest = [r for r in reqs if r["url"].endswith("/api/ingest.php")]
+pings = [r for r in reqs if r["url"].endswith("/api/ping.php")]
+check(ingest and all(r["url"] == "https://data.example.com/icesense/api/ingest.php" and r["method"] == "POST" for r in ingest),
+      "uploads go to <url>/api/ingest.php (trailing slash of the URL removed)")
+check(all(r["headers"].get("Authorization") == "Bearer " + TOKEN and r["headers"].get("X-Api-Token") == TOKEN and
+          r["headers"].get("User-Agent", "").startswith("IceSense/") for r in ingest + pings) and
+      all(r["headers"].get("Content-Type") == "application/json" for r in ingest),
+      "token sent as 'Authorization: Bearer' and 'X-Api-Token', JSON body")
+bad = [(r["t"], e.message[:120]) for r in ingest for e in up_v.iter_errors(r["body"])]
+if bad: print("  invalid upload:", bad[0])
+check(not bad, f"all {len(ingest)} upload bodies valid against schema/upload.schema.json")
+check(all(r["body"]["device_id"] == "esp32-a4cf12345678" and r["body"]["boot"] == 1 and r["body"]["window_s"] == 2 and
+          r["body"]["status"]["free_heap"] > 0 for r in ingest), "batch carries device id, boot, window length and board status")
+rows_all = [row for r in ingest for row in r["body"]["rows"]]
+check(ingest[0]["body"]["rows"][0]["trigger"] == "boot" and {x["trigger"] for x in rows_all} == {"boot", "change", "periodic"}
+      and all(x["time_utc"] for x in rows_all), "rows carry trigger boot/change/periodic and time_utc once the clock is set")
+def accepted_req(r): return r["code"] == 200 and r["reply"].startswith("{")
+acc = [x["uptime_ms"] for r in ingest if accepted_req(r) for x in r["body"]["rows"]]
+dropped = [x["uptime_ms"] for r in ingest if r["code"] == 400 for x in r["body"]["rows"]]
+sent = sorted({x["uptime_ms"] for x in rows_all if x["uptime_ms"] <= max(acc + dropped)})
+check(len(acc) == len(set(acc)), "no window accepted twice")
+check(sorted(acc + dropped) == sent and max(b - a for a, b in zip(sent, sent[1:])) <= 2200 and len(dropped) == 4,
+      f"every window up to the last answer arrived ({len(acc)}), through 500s, a timeout and a 401 period; only the 400 batch dropped")
+def after(t): return next(r for r in ingest if r["t"] > t)
+f500 = [r for r in ingest if r["code"] == 500]
+check(len(f500) == 2 and f500[1]["t"] - f500[0]["t"] == 30000 and after(f500[1]["t"])["t"] - f500[1]["t"] == 60000,
+      "5xx: back-off 30 s, then 60 s (exponential)")
+tmo = [r for r in ingest if r["code"] < 0]
+check(len(tmo) == 1 and after(tmo[0]["t"])["t"] - tmo[0]["t"] == 30000, "network timeout: back-off 30 s")
+f401 = [r for r in ingest if r["code"] == 401]
+check(len(f401) == 1 and after(f401[0]["t"])["t"] - f401[0]["t"] >= 300000, "401: one request, then nothing for 5 min")
+i413 = next(i for i, r in enumerate(ingest) if r["code"] == 413)
+burst = [r for r in ingest if r["t"] == ingest[i413]["t"]]
+check(len(ingest[i413]["body"]["rows"]) > 50 and ingest[i413 + 1]["body"]["rows"][0] == ingest[i413]["body"]["rows"][0] and
+      max(len(r["body"]["rows"]) for r in burst[1:]) <= 50 and not any(r["new_conn"] for r in burst[1:]),
+      "413: same rows again at once in half-size batches, on the same connection (keep-alive)")
+check(max(len(json.dumps(r["body"], separators=(",", ":"))) for r in ingest) <= 24576, "upload bodies fit SERVER_BODY_BYTES")
+html = [r for r in ingest if r["code"] == 200 and not accepted_req(r)]
+check(len(html) == 1 and html[0] is ingest[-1], "a web page instead of the server (wrong URL): stop, retry in 5 min")
+check(not [r for r in ingest if 16000 <= r["t"] < 17000], "no upload while the WiFi is down")
+def srv_post(t): return [r for r in rows if r[1] == "POST" and r[2] == "/api/server" and int(r[0]) == t]
+check([r[4] for r in srv_post(3)] == ["400", "400", "400", "400", "200", "200"],
+      "data server settings validated (on without URL/token, URL scheme, interval range, token format)")
+g3 = json.loads(find(3, "GET", "/api/server")[5])
+check(g3["enabled"] and g3["url"] == "https://data.example.com/icesense" and g3["token_set"] and g3["interval_s"] == 10 and
+      g3["status"]["state"] == "ok" and g3["status"]["sent_rows"] == 1, "GET /api/server: settings, token only as token_set, status")
+check(state_at(3)["clock"]["source"] == "server", "clock set from the server reply while nothing else had set it")
+check(json.loads(find(17, "GET", "/api/server")[5])["status"]["state"] == "waiting_wifi", "status 'waiting_wifi' while the WiFi is down")
+check(len(pings) == 1 and state_at(30)["server"]["test"] == {"state": "ok", "message": 'Server reached, token "Board 1" accepted.'},
+      "Test button: ping.php from the upload task, result on the card")
+s300 = state_at(300)["server"]
+check(s300["state"] == "error" and "Invalid, revoked" in s300["last_error"] and s300["last_http"] == 401 and
+      200 <= s300["retry_in_s"] <= 300, "401 shown on the page with the server's message and the time to the next try")
+s614 = state_at(614)["server"]
+check(s614["state"] == "error" and "not from the IceSense data server" in s614["last_error"] and s614["lost_rows"] == 4 and
+      s614["queued_rows"] >= 5, "wrong URL reported; dropped rows counted as lost")
+leak = [r for r in rows if TOKEN in r[5]] + ([1] if TOKEN in serial else []) + ([1] if TOKEN.encode() in open("relay.txt", "rb").read() else [])
+check(not leak, "API token never in a reply, the relay lines or the console")
+# ---- phone relay: signed lines from the data log
+key = hashlib.sha256(TOKEN.encode()).digest()
+rl = open("relay.txt", "rb").read().split(b"\n")
+check(rl[-1] == b"", "relay text ends with a newline")
+lines, sig_ok = [], True
+for ln in rl[:-1]:
+    sig, body = ln.split(b" ", 1)
+    sig_ok &= hmac.compare_digest(sig.decode(), hmac.new(key, body, hashlib.sha256).hexdigest())
+    lines.append(json.loads(body))
+check(lines and sig_ok, f"every relay line ({len(lines)}) verifies: HMAC-SHA256 keyed with SHA-256(token), over the exact JSON")
+rbad = [e.message[:120] for b in lines for e in up_v.iter_errors(b)]
+check(not rbad and all(b["source"] == "relay" and b["time_utc"] and b["window_s"] == 10 for b in lines),
+      "relay lines valid against the upload schema, source relay, with the board time")
+check(all(len({x.get("boot", b["boot"]) for x in b["rows"]}) == 1 and len(b["rows"]) <= 60 for b in lines), "at most 60 rows per line, no mixed boots")
+rrows = [x for b in lines for x in b["rows"]]
+log_now = [dict(zip(header, l.split(","))) for l in log_resp[log_resp.index("boot,uptime_s"):].split(" ")[1:] if l]
+def num(v): return None if v == "" else float(v)
+same = len(rrows) == len(log_now) and all(
+    x["uptime_ms"] == round(float(r["uptime_s"]) * 1000) and x["trigger"] == r["trigger"] and x["time_utc"] == r["time_utc"] and
+    x["state"] == int(r["state"]) and x["heater_on"] == int(r["heater_on"]) and x["defrost_request"] == int(r["defrost_request"]) and
+    all(x[k] == num(r[k]) for k in ("thickness_mm", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"))
+    for x, r in zip(rrows, log_now))
+check(same, f"relay rows = the data log records, value for value ({len(rrows)} rows)")
+hdr = open("relay_headers.txt").read()
+check(f"X-Relay-Rows: {len(rrows)}" in hdr and f"X-Relay-Lines: {len(lines)}" in hdr and
+      f"X-Relay-Last: 1:{rrows[-1]['uptime_ms']}" in hdr, "relay counts and the last row in the headers")
+rel = [r for r in rows if r[2].startswith("/api/phone-relay")]
+check([(r[1], r[2], r[4]) for r in rel] == [("GET", "/api/phone-relay?since=all", "200"), ("GET", "/api/phone-relay", "200"),
+      ("POST", "/api/phone-relay/ack", "200"), ("POST", "/api/phone-relay/ack", "400"), ("GET", "/api/phone-relay?since=last", "200"),
+      ("GET", "/api/phone-relay", "401")] and f"X-Relay-Rows: {len(rrows)}" in rel[1][5] and "X-Relay-Rows: 0" in rel[4][5],
+      "relay since=last: everything before an ack, nothing new after it; ack validated; login needed")
 print("biggest MQTT message bytes:", max(len(json.dumps(m, separators=(',', ':'))) for _, m, _ in msgs))
 sys.exit(1 if fails else 0)

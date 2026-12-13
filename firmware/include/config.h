@@ -5,7 +5,7 @@
 // Runtime settings (window length, detection parameters, baseline, relay, WiFi, log) are stored in NVS
 // and changed from the web page or by MQTT commands; the values here are only their defaults.
 
-#define FW_VERSION      "0.9.0"
+#define FW_VERSION      "0.10.0"
 
 #if defined(__has_include)
   #if __has_include(<sdkconfig.h>)

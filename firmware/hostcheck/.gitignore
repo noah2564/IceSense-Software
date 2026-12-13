@@ -7,3 +7,6 @@ err.log
 err0.log
 trace.csv
 http.tsv
+upload.jsonl
+relay.txt
+relay_headers.txt

@@ -32,23 +32,35 @@ HTTP API (identical on the firmware):
     GET  /api/console/file?boot=N   one saved boot as text;  POST /api/console/clear  delete saved boots
     POST /api/led {"mode", "brightness"}  status LED: "on"|"auto"|"off", "low"|"high" (partial; firmware: NVS)
     POST /api/led/identify      status LED rainbow for 10 s (simulator: only reported in /api/state "led")
+    GET  /api/server            data-server upload settings + status (the token only as "token_set")
+    POST /api/server            {"enabled", "url", "token", "interval_s", "insecure"} (partial; "" token = keep)
+    POST /api/server/test       connection test (GET <url>/api/ping.php); result in /api/state "server.test"
+    GET  /api/phone-relay?since=last|all   data log as signed relay lines (schema/relay-format.md), 409 without
+                                clock or token; headers X-Relay-Rows, X-Relay-Lines, X-Relay-Last ("boot:uptime_ms")
+    POST /api/phone-relay/ack {"boot", "uptime_ms"}   the page has stored the lines up to there ("since=last")
 
 The simulator pretends to join any network from its fixed scan list (any password); other SSIDs are
 "network not found". The simulator keeps the data log in memory and counts uptime in simulated seconds.
+The data-server upload only pretends to succeed unless started with --upload (then it really POSTs the windows
+to <url>/api/ingest.php, e.g. a local `php -S` copy of server/); --server-url/--token preset the settings.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import collections
+import hashlib
 import hmac
 import json
 import math
 import os
 import random
 import re
+import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -80,6 +92,9 @@ LED_AWAKE_S, LED_BOOT_SHOW_S, LED_IDENTIFY_S = 600, 15, 10                  # fi
 HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}   # firmware config.h HEATER_*
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
+SERVER_INTERVAL = (10, 300)                                                 # firmware SERVER_INTERVAL_MIN/MAX_S
+SERVER_BATCH_ROWS, RELAY_ROWS_PER_LINE = 100, 60                            # firmware config_advanced.h
+TOKEN_RE = re.compile(r'^[!#-\[\]-~]{8,64}$')                                # firmware validToken(): printable, no " \\ space
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 # /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
@@ -122,6 +137,14 @@ class VirtualDevice:
         self.console_files = {}                # boot -> saved text (firmware: /console/<boot>.txt on logfs)
         self.led_mode, self.led_brightness = "on", "low"   # firmware: NVS led_mode, led_bri
         self._led_identify_until = self._led_wake_until = -1.0   # simulated uptime s
+        # data server (firmware: NVS srv_*, status in RAM); upload=True really sends (--upload)
+        self.srv = {"enabled": False, "url": "", "token": "", "interval_s": 30, "insecure": False}
+        self.srv_status = {"state": "off", "last_ok_utc": None, "last_error": None, "last_http": None,
+                           "sent_rows": 0, "lost_rows": 0, "retry_at": 0.0, "test": {"state": "none", "message": None}}
+        self.upload = False
+        self._srv_next_seq = 0                 # first window not yet sent
+        self._srv_due = 0.0                    # time.monotonic() of the next upload round
+        self.relay_pos = None                  # (boot, uptime_ms) of the last row a page stored (NVS rly_boot/rly_up)
         self._load_state()
         self._con_boot_start = 0
         self.con_print(f"\n{device_id} fw sim boot #{self.boot_count} (simulator: no sensors, no WiFi)\n")
@@ -147,6 +170,9 @@ class VirtualDevice:
         self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")
         self.hostname = net.get("hostname", "icesense")
         self.console_save = bool(d.get("console_save", False))
+        self.srv.update({k: v for k, v in d.get("server", {}).items() if k in self.srv})
+        rp = d.get("relay_pos")
+        self.relay_pos = tuple(rp) if rp and rp[0] <= self.boot_count else None
         led = d.get("led", {})
         self.led_mode = led.get("mode", "on") if led.get("mode") in LED_MODES else "on"
         self.led_brightness = led.get("brightness", "low") if led.get("brightness") in ("low", "high") else "low"
@@ -161,7 +187,8 @@ class VirtualDevice:
                                "retention_h": self.log_retention_h},
                        "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname},
                        "console_save": self.console_save,
-                       "led": {"mode": self.led_mode, "brightness": self.led_brightness}}, fh)
+                       "led": {"mode": self.led_mode, "brightness": self.led_brightness},
+                       "server": self.srv, "relay_pos": self.relay_pos}, fh)
 
     # ---- data log (same records and triggers as firmware logWindow()) ----
     def _utc(self) -> str:
@@ -215,6 +242,8 @@ class VirtualDevice:
             prev = self.last
             changed = prev is not None and (prev["state"] != w["state"] or
                                             prev["defrost_request"] != w["defrost_request"])
+            w["trigger"] = "boot" if prev is None else "change" if changed else "periodic"
+            w["time_utc"] = self._utc() or None
             self.history.append(w)
             self.last = w
             self._log_window(w, changed)
@@ -256,6 +285,7 @@ class VirtualDevice:
                           "utc": self._utc() or None},
                 "log": self.log_status(),
                 "led": self._led_json(w),
+                "server": self.server_json(),
             }
 
     # ---- status LED (firmware: lib/statusled + ledJson()); the simulator only reports what it would show ----
@@ -562,6 +592,237 @@ class VirtualDevice:
             self._save_state()
         return self.state_json()
 
+    # ---- data server upload (firmware: srvStep()/srvRound() in the upload task, lib/serverlink) ----
+    def server_json(self, nested: bool = False) -> dict:
+        with self.lock:
+            c, s = self.srv, self.srv_status
+            first = self.history[0]["seq"] if self.history else self.seq
+            queued = self.seq - max(self._srv_next_seq, first) if c["enabled"] else 0
+            if not self.upload and c["enabled"]:          # pretend: every window goes out at once
+                ok = bool(c["url"] and c["token"])
+                st = {"state": "ok" if ok else "error", "last_error": None if ok else "Enter the server URL and the API token.",
+                      "last_ok_utc": (self._utc() or None) if ok else None, "sent_rows": self.seq if ok else 0}
+                queued = 0
+            else:
+                st = {"state": s["state"] if c["enabled"] else "off", "last_error": s["last_error"],
+                      "last_ok_utc": s["last_ok_utc"], "sent_rows": s["sent_rows"]}
+            retry = max(0, math.ceil(s["retry_at"] - time.monotonic())) if self.upload and c["enabled"] else 0
+            t = {"state": st["state"], "last_ok_utc": st["last_ok_utc"],
+                 "last_error": st["last_error"] if st["state"] == "error" else None, "last_http": s["last_http"],
+                 **({"retry_in_s": retry} if retry else {}),
+                 "queued_rows": max(0, queued), "lost_rows": s["lost_rows"], "sent_rows": st["sent_rows"],
+                 "test": dict(s["test"])}
+            o = {"enabled": c["enabled"], "url": c["url"], "token_set": bool(c["token"]),
+                 "interval_s": c["interval_s"], "insecure": c["insecure"]}
+            return {**o, "status": t} if nested else {**o, **t}
+
+    @staticmethod
+    def check_url(url: str) -> str | None:
+        """firmware serverlink::checkUrl() (after the trailing slashes are removed)"""
+        if not url:
+            return None
+        if len(url) > 120:
+            return "URL longer than 120 characters"
+        if not url.startswith(("https://", "http://")):
+            return "URL must start with https:// (or http:// for a test server)"
+        host = url.split("://", 1)[1]
+        if not host or host[0] in "/:":
+            return "URL has no host name"
+        if any(ch <= " " or ch in '"\\<>?#' for ch in url):
+            return "URL must not contain spaces, quotes, ? or #"
+        return None
+
+    def set_server(self, d: dict) -> dict:
+        with self.lock:
+            c = dict(self.srv)
+        for k in ("enabled", "insecure"):
+            if k in d:
+                if not isinstance(d[k], bool):
+                    raise ValueError(f"'{k}' must be true or false")
+                c[k] = d[k]
+        if "interval_s" in d:
+            v = d["interval_s"]
+            if isinstance(v, bool) or not isinstance(v, int) or not SERVER_INTERVAL[0] <= v <= SERVER_INTERVAL[1]:
+                raise ValueError("'interval_s' must be a whole number %d..%d" % SERVER_INTERVAL)
+            c["interval_s"] = v
+        if "url" in d:
+            if not isinstance(d["url"], str) or len(d["url"]) > 120:
+                raise ValueError("'url' must be text of at most 120 characters")
+            c["url"] = d["url"].rstrip("/")
+            err = self.check_url(c["url"])
+            if err:
+                raise ValueError(err)
+        if "token" in d:
+            if not isinstance(d["token"], str):
+                raise ValueError("'token' must be text")
+            if d["token"]:
+                if not TOKEN_RE.match(d["token"]):
+                    raise ValueError("'token': the API token from the server (AT-..., 8-64 characters, no spaces)")
+                c["token"] = d["token"]
+        if c["enabled"] and not (c["url"] and c["token"]):
+            raise ValueError("enter the server URL and the API token before switching the upload on")
+        with self.lock:
+            if c["enabled"] and not self.srv["enabled"]:
+                self._srv_next_seq = self.history[0]["seq"] if self.history else self.seq
+            self.srv = c
+            self.srv_status["retry_at"] = 0.0
+            self._srv_due = 0.0                            # new settings: send now
+            if c["enabled"] and self.srv_status["state"] == "off":
+                self.srv_status["state"] = "starting"
+            self._save_state()
+        self.con_print(f"[server] settings saved: upload {'on' if c['enabled'] else 'off'}, {c['url'] or 'no URL'}, "
+                       f"every {c['interval_s']} s{'' if c['token'] else ', no API token'}"
+                       f"{', server certificate NOT checked' if c['insecure'] else ''}\n")
+        return self.state_json()
+
+    def _http(self, c: dict, path: str, body: bytes | None = None):
+        """-> (status, reply dict or None, error text); status <= 0 = network error (firmware srvRequest())."""
+        req = urllib.request.Request(c["url"] + path, data=body, method="POST" if body is not None else "GET",
+                                     headers={"Authorization": "Bearer " + c["token"], "X-Api-Token": c["token"],
+                                              "User-Agent": "IceSense/sim", "Content-Type": "application/json"})
+        ctx = ssl._create_unverified_context() if c["insecure"] else None
+        try:
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
+                code, raw, ctype = r.status, r.read(4097), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            code, raw, ctype = e.code, e.read(4097), e.headers.get("Content-Type", "")
+        except (OSError, ValueError) as e:
+            return -1, None, str(getattr(e, "reason", e))
+        reply = None
+        if ctype.startswith("application/json"):
+            try:
+                reply = json.loads(raw)
+            except ValueError:
+                pass
+        if 200 <= code < 300 and not isinstance(reply, dict):
+            return 0, None, "HTTP %d: the reply is not from the IceSense data server: check the URL" % code
+        if code >= 300:
+            return code, reply, "HTTP %d: %s" % (code, (reply or {}).get("error") or "error")
+        return code, reply, None
+
+    def _upload_row(self, w: dict) -> dict:
+        return {"uptime_ms": round(w["uptime_s"] * 1000), "time_utc": w.get("time_utc"), "trigger": w.get("trigger"),
+                "state": w["state"], "thickness_mm": w["thickness_mm"], "defrost_request": int(w["defrost_request"]),
+                "heater_on": int(w["heater_on"]), "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
+                "res_log10": w["res_log10"], "temp_c": w["temp_c"], "chip_temp_c": SIM_CHIP_TEMP_C,
+                "cap_temp_c": w["temp_c"]}
+
+    def _batch_head(self, source: str | None = None, window_s: float | None = None) -> dict:
+        return {"schema": 1, **({"source": source} if source else {}), "device_id": self.device_id, "fw": "sim",
+                "boot": self.boot_count, "uptime_ms": int(self.t * 1000), "time_utc": self._utc() or None,
+                "clock": self.clock_source, "window_s": window_s or self.window_s}
+
+    def upload_step(self) -> None:
+        """One pass of the upload task (--upload): test request, then an upload round when due."""
+        with self.lock:
+            c, test = dict(self.srv), self.srv_status["test"]["state"] == "running"
+        if test:
+            if not (c["url"] and c["token"]):
+                st, msg = "failed", "Enter the server URL and the API token first."
+            else:
+                code, r, err = self._http(c, "/api/ping.php")
+                st = "ok" if code == 200 and r and r.get("ok") else "failed"
+                msg = 'Server reached, token "%s" accepted.' % r.get("token", "?") if st == "ok" else err or \
+                    "The server answered, but not like the IceSense data server: check the URL."
+            with self.lock:
+                self.srv_status["test"] = {"state": st, "message": msg}
+            self.con_print(f"[server] test: {msg}\n")
+        if not (c["enabled"] and c["url"] and c["token"]) or time.monotonic() < self._srv_due:
+            return
+        with self.lock:
+            first = self.history[0]["seq"] if self.history else self.seq
+            if self._srv_next_seq < first:
+                self.srv_status["lost_rows"] += first - self._srv_next_seq
+                self._srv_next_seq = first
+            rows = [w for w in self.history if w["seq"] >= self._srv_next_seq][:SERVER_BATCH_ROWS]
+            body = {**self._batch_head(), "rows": [self._upload_row(w) for w in rows]}
+        interval = c["interval_s"] / self.speed
+        if not rows:
+            self._srv_due = time.monotonic() + interval
+            return
+        code, r, err = self._http(c, "/api/ingest.php", json.dumps(body).encode())
+        with self.lock:
+            s = self.srv_status
+            s["last_http"] = code if code > 0 else None
+            if 200 <= code < 300 or code in (400, 422):
+                self._srv_next_seq = rows[-1]["seq"] + 1
+                if code < 300:
+                    s.update(state="ok", last_ok_utc=(r or {}).get("server_time"), last_error=None)
+                    s["sent_rows"] += len(rows)
+                else:
+                    s["lost_rows"] += len(rows)
+                s["retry_at"] = 0.0
+                self._srv_due = time.monotonic() + (0 if len(rows) == SERVER_BATCH_ROWS else interval)
+            else:   # network, 5xx, 401/403, 429 ...: keep the rows, try again later (firmware: back-off up to 5 min)
+                wait = 300 if code in (401, 403, 429) or code == 0 else 30
+                s.update(state="error", last_error=err)
+                s["retry_at"] = self._srv_due = time.monotonic() + wait
+        if err:
+            self.con_print(f"[server] upload failed: {err}\n")
+
+    def upload_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(0.2):
+            self.upload_step()
+
+    def server_test(self) -> dict:
+        with self.lock:
+            if self.upload:
+                self.srv_status["test"] = {"state": "running", "message": None}
+            else:
+                self.srv_status["test"] = {"state": "ok", "message": "Simulator: nothing sent (start it with --upload "
+                                                                       "to use a real server)."}
+        return self.state_json()
+
+    # ---- phone relay (firmware relayStream(), lib/serverlink RelayWriter) ----
+    def _relay_row(self, r: dict, batch_boot: int) -> dict:
+        row = {"uptime_ms": round(r["uptime_s"] * 1000), "time_utc": r["time_utc"] or None, "trigger": r["trigger"],
+               "state": r["state"], "thickness_mm": r["thickness_mm"], "defrost_request": int(r["defrost_request"]),
+               "heater_on": int(r["heater_on"]), "cap_delta_pct": r["cap_delta_pct"], "cap_counts": r["cap_counts"],
+               "res_log10": r["res_log10"], "temp_c": r["temp_c"], "chip_temp_c": r["chip_temp_c"],
+               "cap_temp_c": r["cap_temp_c"]}
+        return {**({"boot": r["boot"]} if r["boot"] != batch_boot else {}), **row}
+
+    def phone_relay(self, since: str) -> tuple[str, dict]:
+        """-> (text, headers); ValueError("409 ...") when the clock or the token is missing."""
+        with self.lock:
+            if self.clock_source == "none":
+                raise ValueError("409 the device clock is not set: reload this page (it sends this phone's time) "
+                                 "and try again")
+            if not self.srv["token"]:
+                raise ValueError("409 no API token set on the device (Settings > Data server)")
+            key = hashlib.sha256(self.srv["token"].encode()).digest()
+            pos = self.relay_pos if since != "all" else None
+            rows = [r for r in self.log if pos is None or (r["boot"], round(r["uptime_s"] * 1000)) > tuple(pos)]
+            head = self._batch_head("relay", self.log_interval_s)
+        lines, part = [], []
+
+        def flush():
+            if part:
+                js = json.dumps({**head, "rows": [self._relay_row(r, head["boot"]) for r in part]},
+                                separators=(",", ":")).encode()
+                lines.append(hmac.new(key, js, hashlib.sha256).hexdigest() + " " + js.decode() + "\n")
+                part.clear()
+        for r in rows:
+            if part and (part[0]["boot"] != r["boot"] or len(part) >= RELAY_ROWS_PER_LINE):
+                flush()
+            part.append(r)
+        flush()
+        hdr = {"X-Relay-Rows": str(len(rows)), "X-Relay-Lines": str(len(lines))}
+        if rows:
+            hdr["X-Relay-Last"] = "%d:%d" % (rows[-1]["boot"], round(rows[-1]["uptime_s"] * 1000))
+        self.con_print(f"[relay] {len(rows)} rows in {len(lines)} signed lines for the page "
+                       f"({'everything' if since == 'all' else 'since the last download'})\n")
+        return "".join(lines), hdr
+
+    def phone_relay_ack(self, d: dict) -> dict:
+        b, u = d.get("boot"), d.get("uptime_ms")
+        if any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in (b, u)):
+            raise ValueError("'boot' and 'uptime_ms' must be whole numbers")
+        with self.lock:
+            self.relay_pos = (b, u)
+            self._save_state()
+        return {"boot": b, "uptime_ms": u}
+
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
             self.tick()
@@ -578,8 +839,10 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
         def log_message(self, *a):  # quiet
             pass
 
-        def _send(self, code, body: bytes, ctype="application/json"):
+        def _send(self, code, body: bytes, ctype="application/json", headers=None):
             self.send_response(code)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -640,6 +903,16 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._send(200, dev.log_csv().encode(), "text/csv")
             elif self.path == "/api/wifi/scan":
                 self._json(dev.wifi_scan())
+            elif self.path == "/api/server":
+                self._json(dev.server_json(nested=True))
+            elif urlsplit(self.path).path == "/api/phone-relay":
+                since = parse_qs(urlsplit(self.path).query).get("since", ["last"])[0]
+                try:
+                    text, hdr = dev.phone_relay(since)
+                except ValueError as e:
+                    self._send(409, str(e)[4:].encode(), "text/plain")
+                    return
+                self._send(200, text.encode(), "text/plain; charset=utf-8", hdr)
             elif urlsplit(self.path).path == "/api/console":
                 q = parse_qs(urlsplit(self.path).query)
                 try:
@@ -692,6 +965,12 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.set_led(body))
                 elif self.path == "/api/led/identify":
                     self._json(dev.led_identify())
+                elif self.path == "/api/server":
+                    self._json(dev.set_server(body))
+                elif self.path == "/api/server/test":
+                    self._json(dev.server_test())
+                elif self.path == "/api/phone-relay/ack":
+                    self._json(dev.phone_relay_ack(body))
                 else:
                     self._send(404, b"not found", "text/plain")
             except (ValueError, json.JSONDecodeError) as e:
@@ -718,11 +997,21 @@ def main() -> None:
     ap.add_argument("--no-auto-baseline", action="store_true",
                     help="start without baseline, like a fresh device: capture it on the web page")
     ap.add_argument("--state-file", default=None, help="persist baseline/params/relay like NVS does")
+    ap.add_argument("--upload", action="store_true",
+                    help="really send to the data server set on the page (else the upload only pretends)")
+    ap.add_argument("--server-url", default=None, help="preset the data server URL (with --token: upload on)")
+    ap.add_argument("--token", default=None, help="preset the data server API token (AT-...)")
     args = ap.parse_args()
     dev = VirtualDevice(args.device_id, args.cycle, 2.0, args.speed, args.seed,
                         not args.no_auto_baseline, args.state_file)
+    dev.upload = args.upload
+    if args.server_url or args.token:
+        preset = {k: v for k, v in (("url", args.server_url), ("token", args.token)) if v}
+        dev.set_server({**preset, "enabled": bool(args.server_url and args.token)})
     stop = threading.Event()
     threading.Thread(target=dev.run, args=(stop,), daemon=True).start()
+    if args.upload:
+        threading.Thread(target=dev.upload_loop, args=(stop,), daemon=True).start()
     srv = serve(dev, args.host, args.port, args.password)
     print(f"virtual device on http://{args.host}:{args.port}  (speed x{args.speed:g}, cycle {args.cycle:g} s)")
     try:

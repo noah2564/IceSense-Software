@@ -214,6 +214,21 @@ details.help p{margin:8px 0 2px}
   <details class="help"><summary>How the WiFi works</summary>The device always keeps its own WiFi <b id="apName">&ndash;</b> (http://192.168.4.1). It can also join another WiFi, e.g. the factory network, and is then reachable there by name (<i>name</i>.local, and always also <i>device-name</i>.local, e.g. icesense-1328.local) or by IP address. While it joins, its own WiFi moves to that network's channel: this page may lose the connection for a few seconds.</details>
 </section>
 
+<section class="card" id="srvCard" hidden>
+  <h2>Data server</h2>
+  <div class="mut" id="srvInfo" style="margin-top:4px">&ndash;</div>
+  <div class="params">
+    <label>Upload<select id="sEn"><option value="1">on</option><option value="0">off</option></select></label>
+    <label>Server URL<input id="sUrl" maxlength="120" autocomplete="off" spellcheck="false" inputmode="url" placeholder="https://example.com/icesense"></label>
+    <label>API token<input type="password" id="sTok" maxlength="64" autocomplete="off" spellcheck="false"></label>
+    <label>Send every (seconds, 10&ndash;300)<input type="number" id="sInt" min="10" max="300" step="1"></label>
+    <label>Server certificate<select id="sIns"><option value="0">checked</option><option value="1">not checked (test server)</option></select></label>
+  </div>
+  <div class="btns"><button class="primary" id="bSrvSave">Save</button><button id="bSrvTest">Test connection</button></div>
+  <div class="msg" id="srvMsg"></div>
+  <details class="help"><summary>How the upload works</summary>The device sends every measurement window to the IceSense data server over HTTPS, collected into one request every few seconds. Create an API token on the server's admin page and paste it here: the device keeps it and never shows it again. Without internet the windows wait on the device for up to 30 minutes; older ones are lost (the phone relay below can carry the data log instead). The certificate check uses the public certificate authorities built into the firmware; switch it off only for a test server with a self-made certificate.</details>
+</section>
+
 <section class="card">
   <h2>Data log on the device</h2>
   <div class="mut" id="logInfo" style="margin-top:4px">&ndash;</div>
@@ -229,6 +244,18 @@ details.help p{margin:8px 0 2px}
   </div>
   <div class="msg" id="logMsg"></div>
   <details class="help"><summary>What is logged</summary>Saved in the device's flash memory and kept when the power is switched off. One record per interval, plus one at every state or defrost change; the first record after power-up is marked <i>boot</i>. Power-off time does not count towards the retention. Without a network the device clock is set from this browser.</details>
+</section>
+
+<section class="card" id="rlyCard" hidden>
+  <h2>Phone relay</h2>
+  <div class="mut" id="rlyInfo" style="margin-top:4px">&ndash;</div>
+  <div class="btns">
+    <button class="primary" id="bRlySend">Send via this phone</button>
+    <button id="bRlySave">Save file</button>
+    <label class="chk"><input type="checkbox" id="rlyAll">Everything, not only new records</label>
+  </div>
+  <div class="msg" id="rlyMsg"></div>
+  <details class="help"><summary>How the phone relay works</summary>For a device without internet. <b>Send via this phone</b> copies the data-log records that are new since the last copy into this browser, signed by the device (the phone never gets the API token). This page sends them to the data server as soon as the phone has internet: switch to mobile data or another WiFi and keep this page open; it tries every 10 s. <b>Save file</b> downloads the same signed records; upload the file on the server's Import page. The detail is the data log's: one record per log interval plus every change (set a shorter interval under <i>Data log on the device</i> for more). Records the server already has are skipped.</details>
 </section>
 
 <section class="card">
@@ -273,7 +300,8 @@ function render(s){
   cur=s;
   $("dev").textContent=s.device_id+(s.simulated?" (simulator)":"");
   const clk=clockText(s.clock," UTC")||"clock not set";
-  $("sys").textContent=["up "+hms(s.uptime_s),clk,s.internal_temp_c!=null?"SoC "+fmt(s.internal_temp_c,1)+" °C":null].filter(x=>x).join(" · ");
+  const sv=s.server&&s.server.enabled?"server "+(SRV_STATE[s.server.state]||s.server.state):null;
+  $("sys").textContent=["up "+hms(s.uptime_s),clk,s.internal_temp_c!=null?"SoC "+fmt(s.internal_temp_c,1)+" °C":null,sv].filter(x=>x).join(" · ");
   syncClock(s);
   // overview
   const b=$("state");b.textContent=s.state_name;b.className="badge s-"+s.state_name;
@@ -297,6 +325,7 @@ function render(s){
   renderOut(s);
   renderLog(s.log);
   renderNet(s.net);
+  renderSrv(s.server);
   if(!paramsBuilt){buildParams(s.params);paramsBuilt=true;}
   renderDev(s);
   renderLed(s.led);
@@ -397,6 +426,160 @@ $("bScan").onclick=async()=>{
   }catch(e){say("wifiMsg","Search failed: "+e.message,true);}
   b.disabled=false;
 };
+
+// ---- data server upload: POST /api/server (partial), /api/server/test; status in /api/state.server
+const SRV_STATE={ok:"ok",error:"error",waiting_wifi:"waiting for WiFi",starting:"starting",off:"off"};
+let srvBuilt=false, srvTestWait=false;
+const utcText=u=>u?u.replace("T"," ").replace("Z"," UTC"):null;
+function renderSrv(v){
+  $("srvCard").hidden=!v;
+  if(!v){$("rlyCard").hidden=!RLY.waiting;return;}
+  RLY.ready=!!(v.url&&v.token_set);
+  $("rlyCard").hidden=!RLY.ready&&!RLY.waiting;
+  const n=x=>x===1?"1 window":x+" windows";
+  let t=[],cls="mut";
+  if(v.state==="off")t.push(v.url&&v.token_set?"Upload off.":"Upload off. Enter the server URL and the API token, then switch it on.");
+  else if(v.state==="starting")t.push("Starting…");
+  else if(v.state==="waiting_wifi"){t.push("Waiting for a WiFi network with internet (Network card above).");cls="warn";}
+  else if(v.state==="ok")t.push("Uploading every "+v.interval_s+" s");
+  else{t.push("Upload failed: "+(v.last_error||"error"));cls="err";}
+  if(v.state!=="off"){
+    if(v.retry_in_s)t.push("next try in "+mins(v.retry_in_s));
+    if(v.last_ok_utc)t.push("last success "+utcText(v.last_ok_utc));
+    if(v.queued_rows>1)t.push(n(v.queued_rows)+" waiting on the device");
+    if(v.sent_rows)t.push(n(v.sent_rows)+" sent since the restart");
+  }
+  if(v.lost_rows){t.push(n(v.lost_rows)+" lost (older than 30 min, or refused by the server)");if(cls==="mut")cls="warn";}
+  if(v.insecure)t.push("server certificate NOT checked");
+  const i=$("srvInfo");i.textContent=t.join(" · ");i.className=cls;
+  if(!srvBuilt){$("sEn").value=v.enabled?"1":"0";$("sUrl").value=v.url;$("sTok").value="";$("sInt").value=v.interval_s;$("sIns").value=v.insecure?"1":"0";srvBuilt=true;}
+  $("sTok").placeholder=v.token_set?"set (leave empty to keep it)":"AT-… from the server";
+  if(srvTestWait&&v.test.state!=="running"){srvTestWait=false;say("srvMsg",v.test.message||"Test "+v.test.state+".",v.test.state!=="ok");}
+}
+async function srvSave(test){
+  const v=cur&&cur.server||{};
+  const body={enabled:$("sEn").value==="1",url:$("sUrl").value.trim().replace(/\/+$/,""),interval_s:parseInt($("sInt").value,10),insecure:$("sIns").value==="1"};
+  const tok=$("sTok").value.trim();
+  if(tok)body.token=tok;
+  if(body.insecure&&!v.insecure&&!confirm("Send without checking the server's certificate? Anyone on the way could read the data and the API token. Only for a test server."))return false;
+  try{const r=await api("/api/server",body);srvBuilt=false;render(r);
+    if(!test)say("srvMsg",body.enabled?"Saved. The device sends now: watch the status above.":"Saved. Upload off.");return true;}
+  catch(e){say("srvMsg","Rejected: "+e.message,true);return false;}
+}
+$("bSrvSave").onclick=()=>srvSave(false);
+$("bSrvTest").onclick=async()=>{     // tests the saved settings: unsaved changes in the form are saved first
+  const v=cur&&cur.server||{};
+  const dirty=$("sTok").value.trim()||$("sUrl").value.trim().replace(/\/+$/,"")!==v.url||$("sIns").value!==(v.insecure?"1":"0");
+  if(dirty&&!(await srvSave(true)))return;
+  try{render(await api("/api/server/test",{}));srvTestWait=true;say("srvMsg","Testing the connection to the server…");}
+  catch(e){say("srvMsg","Test failed: "+e.message,true);}
+};
+
+// ---- phone relay: signed lines from the device's data log (GET /api/phone-relay) -> IndexedDB in this browser ->
+// {server}/api/relay.php (CORS, no login: the device's signature is the proof). Runs while this page is open.
+const RLY={db:null,busy:false,ready:false,waiting:0,stop:"",note:"",sent:0,dup:0,dropped:0,pauseTo:0};
+function rlyDb(){
+  return RLY.db||(RLY.db=new Promise((ok,no)=>{const q=indexedDB.open("icesense-relay",1);
+    q.onupgradeneeded=()=>q.result.createObjectStore("lines",{keyPath:"id",autoIncrement:true});
+    q.onsuccess=()=>ok(q.result);q.onerror=()=>{RLY.db=null;no(q.error);};}));
+}
+async function rlyTx(mode,fn){
+  const db=await rlyDb();
+  return new Promise((ok,no)=>{const t=db.transaction("lines",mode),r=fn(t.objectStore("lines"));
+    t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error||new Error("browser storage failed"));});
+}
+const rowsOf=l=>{try{return JSON.parse(l.slice(65)).rows.length;}catch(e){return 0;}};
+async function rlyFetch(){            // -> {lines, rows, last:"boot:uptime_ms"}
+  const r=await fetch("/api/phone-relay?since="+($("rlyAll").checked?"all":"last"),{cache:"no-store"});
+  loggedOut(r);
+  if(!r.ok)throw new Error((await r.text())||r.status);
+  const lines=(await r.text()).split("\n").filter(l=>/^[0-9a-f]{64} \{/.test(l));
+  return {lines,rows:lines.reduce((n,l)=>n+rowsOf(l),0),last:r.headers.get("X-Relay-Last")};
+}
+async function rlyAck(last){           // the device remembers the last record copied: "since last" starts after it
+  if(!last)return;
+  const [b,u]=last.split(":").map(Number);
+  await api("/api/phone-relay/ack",{boot:b,uptime_ms:u});
+}
+const recs=x=>x===1?"1 record":x+" records";
+$("bRlySend").onclick=async()=>{
+  const b=$("bRlySend");b.disabled=true;say("rlyMsg","Reading the data log…");
+  try{
+    const f=await rlyFetch(), url=cur.server.url, dev=cur.device_id;
+    if(!f.lines.length){say("rlyMsg","Nothing new in the data log since the last copy (tick “Everything” to copy all of it again).");return;}
+    await rlyTx("readwrite",s=>{f.lines.forEach(l=>s.add({dev,url,line:l,rows:rowsOf(l)}));});
+    await rlyAck(f.last);
+    RLY.stop="";RLY.pauseTo=0;
+    say("rlyMsg",recs(f.rows)+" copied to this phone. They go to the server as soon as the phone has internet: keep this page open.");
+    await rlySend();
+    if(!RLY.waiting&&!RLY.stop)say("rlyMsg",recs(f.rows)+" copied and uploaded to the data server.");
+  }catch(e){say("rlyMsg","Copy failed: "+e.message,true);}
+  finally{b.disabled=false;}
+};
+$("bRlySave").onclick=async()=>{
+  const b=$("bRlySave");b.disabled=true;say("rlyMsg","Reading the data log…");
+  try{
+    const f=await rlyFetch();
+    if(!f.lines.length){say("rlyMsg","Nothing new in the data log since the last copy (tick “Everything” to save all of it).");return;}
+    const a=el("a");a.href=URL.createObjectURL(new Blob([f.lines.join("\n")+"\n"],{type:"text/plain"}));
+    a.download=cur.device_id+"-relay-"+new Date().toISOString().slice(0,19).replace(/:/g,"")+"Z.txt";
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    await rlyAck(f.last);
+    say("rlyMsg",recs(f.rows)+" saved to “"+a.download+"”. Upload the file on the server's Import page.");
+  }catch(e){say("rlyMsg","Save failed: "+e.message,true);}
+  finally{b.disabled=false;}
+};
+async function rlySend(){
+  if(RLY.busy||!window.indexedDB)return;
+  RLY.busy=true;
+  try{
+    const items=await rlyTx("readonly",s=>s.getAll());
+    RLY.waiting=items.reduce((n,x)=>n+x.rows,0);
+    if(!items.length||RLY.stop||Date.now()<RLY.pauseTo)return;
+    const url=items[0].url, todo=items.filter(x=>x.url===url);
+    const ac=new AbortController(), to=setTimeout(()=>ac.abort(),3000);
+    try{const p=await fetch(url+"/api/relay.php?ping=1",{signal:ac.signal,cache:"no-store"});if(!p.ok)throw new Error(p.status);}
+    catch(e){RLY.note="The server is not reachable from this phone yet: connect to the internet (mobile data or another WiFi) and keep this page open.";return;}
+    finally{clearTimeout(to);}
+    for(let i=0;i<todo.length;){
+      const g=[];let bytes=0;   // groups of at most 50 lines and about 1 MB (server limit 2 MB per request)
+      while(i<todo.length&&g.length<50&&(!g.length||bytes+todo[i].line.length<1e6)){bytes+=todo[i].line.length+1;g.push(todo[i++]);}
+      let r,j;
+      try{r=await fetch(url+"/api/relay.php",{method:"POST",headers:{"Content-Type":"text/plain"},body:g.map(x=>x.line).join("\n")+"\n"});j=await r.json();}
+      catch(e){RLY.note="Connection to the server lost: trying again in 10 s.";return;}
+      if(!Array.isArray(j.lines)){
+        if(r.status===429){RLY.pauseTo=Date.now()+15*60000;RLY.note="The server refuses this address for a while (too many failed tries): trying again in 15 min.";}
+        else if(r.status>=500)RLY.note="Server error ("+(j.error||r.status)+"): trying again in 10 s.";
+        else RLY.stop="The server refused the upload: "+(j.error||"HTTP "+r.status);
+        return;
+      }
+      const del=[];let auth="";
+      for(const l of j.lines){const x=g[l.line-1];if(!x)continue;
+        if(l.ok){del.push(x.id);RLY.sent+=l.stored;RLY.dup+=l.duplicates;RLY.dropped+=l.rejected;}
+        else if(l.status===400||l.status===413){del.push(x.id);RLY.dropped+=x.rows;}   // can never be stored
+        else if(l.status===401||l.status===403)auth=l.error;}
+      await rlyTx("readwrite",s=>{del.forEach(id=>s.delete(id));});
+      if(auth){RLY.stop="The server refused the device's signature: "+auth+" Check the device's API token on the server, then press “Send via this phone” again.";return;}
+    }
+    RLY.note="";
+  }catch(e){RLY.note="Phone relay: "+e.message;}
+  finally{
+    try{RLY.waiting=(await rlyTx("readonly",s=>s.getAll())).reduce((n,x)=>n+x.rows,0);}catch(e){}
+    RLY.busy=false;rlyShow();
+  }
+}
+function rlyShow(){
+  const t=[];
+  t.push(RLY.waiting?recs(RLY.waiting)+" waiting on this phone for the server":"Nothing waiting on this phone.");
+  if(RLY.sent||RLY.dup)t.push("uploaded "+recs(RLY.sent)+(RLY.dup?" ("+RLY.dup+" already on the server)":""));
+  if(RLY.dropped)t.push(recs(RLY.dropped)+" refused by the server");
+  if(cur&&cur.log&&!cur.log.enabled)t.push("the data log is off: nothing new is recorded");
+  const i=$("rlyInfo");i.textContent=t.join(" · ")+(RLY.stop||(RLY.waiting&&RLY.note)?". "+(RLY.stop||RLY.note):"");
+  i.className=RLY.stop?"err":RLY.waiting?"warn":"mut";
+  if(cur)$("rlyCard").hidden=!RLY.ready&&!RLY.waiting;
+}
+if(window.indexedDB){setInterval(rlySend,10000);addEventListener("online",rlySend);rlySend();}
+else $("bRlySend").disabled=true;
 
 // ---- data log
 function renderLog(l){

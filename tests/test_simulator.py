@@ -304,3 +304,74 @@ def test_status_led(tmp_path):
         assert VirtualDevice(state_file=f).led_mode == "off"          # kept like NVS led_mode
     finally:
         srv.shutdown()
+
+
+# ---- data server upload settings and the phone relay (firmware: srvJson(), relayStream())
+SRV_TOKEN = "AT-simulator-test-0123456789"
+
+
+def test_data_server_settings(dev, api):
+    st, b = call(api + "/api/server")
+    j = json.loads(b)
+    assert st == 200 and j["enabled"] is False and j["url"] == "" and j["token_set"] is False
+    assert j["interval_s"] == 30 and j["status"]["state"] == "off"
+    for bad in ({"enabled": True}, {"url": "ftp://data.example.com"}, {"url": "https://a b"}, {"interval_s": 5},
+                {"interval_s": 301}, {"token": "has space x"}, {"token": "short"}, {"enabled": "yes"},
+                {"insecure": 1}):
+        assert call(api + "/api/server", bad)[0] == 400, bad
+    st, b = call(api + "/api/server", {"enabled": True, "url": "https://data.example.com/ice//", "token": SRV_TOKEN})
+    s = json.loads(b)["server"]
+    assert st == 200 and SRV_TOKEN.encode() not in b
+    assert s["url"] == "https://data.example.com/ice" and s["token_set"] and s["state"] == "ok"   # simulator: pretends
+    st, b = call(api + "/api/server", {"token": "", "interval_s": 60})                         # "" keeps the token
+    assert json.loads(b)["server"]["token_set"] and json.loads(b)["server"]["interval_s"] == 60
+    assert json.loads(call(api + "/api/server/test", {})[1])["server"]["test"]["state"] == "ok"
+    assert SRV_TOKEN.encode() not in call(api + "/api/server")[1]
+    assert SRV_TOKEN not in dev.console_json()["text"]
+
+
+def test_phone_relay_lines_are_signed_and_follow_the_ack(dev, api):
+    import hashlib
+    import hmac as hm
+    import time
+    from jsonschema import Draft202012Validator
+
+    def get(path):
+        try:
+            with urllib.request.urlopen(api + path) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    run_windows(dev, 200)
+    st, _, b = get("/api/phone-relay")
+    assert st == 409 and b"clock" in b
+    call(api + "/api/time", {"epoch_ms": int(time.time() * 1000)})
+    st, _, b = get("/api/phone-relay")
+    assert st == 409 and b"token" in b
+    call(api + "/api/server", {"url": "https://data.example.com", "token": SRV_TOKEN})
+    run_windows(dev, 100)
+    st, h, b = get("/api/phone-relay?since=all")
+    assert st == 200 and b.endswith(b"\n")
+    key = hashlib.sha256(SRV_TOKEN.encode()).digest()
+    schema = Draft202012Validator(json.load(open("schema/upload.schema.json")))
+    rows = []
+    for line in b.split(b"\n")[:-1]:
+        sig, body = line.split(b" ", 1)
+        assert hm.compare_digest(sig.decode(), hm.new(key, body, hashlib.sha256).hexdigest())
+        batch = json.loads(body)
+        assert not list(schema.iter_errors(batch)) and batch["source"] == "relay" and batch["time_utc"]
+        assert len(batch["rows"]) <= 60
+        rows += batch["rows"]
+    assert len(rows) == len(dev.log) == int(h["X-Relay-Rows"]) > 5
+    assert rows[0]["trigger"] == "boot" and rows[0]["time_utc"] is None and rows[-1]["time_utc"]
+    assert h["X-Relay-Last"] == "1:%d" % rows[-1]["uptime_ms"]
+    assert call(api + "/api/phone-relay/ack", {"boot": 1, "uptime_ms": "x"})[0] == 400
+    boot, up = map(int, h["X-Relay-Last"].split(":"))
+    assert call(api + "/api/phone-relay/ack", {"boot": boot, "uptime_ms": up})[0] == 200
+    st, h, b = get("/api/phone-relay?since=last")
+    assert st == 200 and b == b"" and h["X-Relay-Rows"] == "0" and "X-Relay-Last" not in h
+    run_windows(dev, 60)                                  # 2 min more: new periodic records only
+    st, h, b = get("/api/phone-relay")
+    new = [r for line in b.split(b"\n")[:-1] for r in json.loads(line.split(b" ", 1)[1])["rows"]]
+    assert new and all(r["uptime_ms"] > up for r in new) and len(new) == int(h["X-Relay-Rows"])

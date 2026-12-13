@@ -138,10 +138,12 @@ reference clock (see the TODO in `config.h`). Do not infer these from placeholde
 signed-in users see charts per device, export CSV and import relay files; admins manage devices, users and tokens.
 Boards without internet can send their data log through a phone (phone relay) or a saved file. Deploy guide, device API
 and troubleshooting: [`server/README.md`](server/README.md). Contract: `schema/upload.schema.json`,
-`schema/relay-format.md`. Board side: [`server/FIRMWARE_PROMPT.md`](server/FIRMWARE_PROMPT.md) (not implemented yet).
+`schema/relay-format.md`. Board side (firmware 0.10.0, `firmware/lib/serverlink/`): Settings › **Data server** on the
+board's page (server address, API token, interval, Test) and Settings › **Phone relay** (Send via this phone, Save file).
 ```bash
 python server/tools/send_sample.py --url https://<host>/icesense --token AT-...   # fake board, tests a deployed server
 python -m pytest tests/test_server.py                                            # end-to-end against php -S (needs php)
+python -m simulator.device --upload --server-url http://127.0.0.1:8080 --token AT-...  # simulated board that really uploads
 ```
 
 ## Research phase

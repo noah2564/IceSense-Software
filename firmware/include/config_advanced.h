@@ -9,6 +9,23 @@
 #define OUTQ_MAX                  20      // messages kept in RAM while offline (oldest dropped first)
 #define MQTT_BUFFER_BYTES         4096
 
+// ---- Data server upload (lib/serverlink, server/ in this repo). URL, token, interval and on/off are set on the web
+// page (Settings > Data server, NVS srv_*); 0 here compiles the upload and the phone relay out.
+#ifndef SERVER_UPLOAD_ENABLED
+#define SERVER_UPLOAD_ENABLED     1
+#endif
+#define SERVER_INTERVAL_DEFAULT_S 30      // seconds between upload rounds (page: 10..300)
+#define SERVER_INTERVAL_MIN_S     10
+#define SERVER_INTERVAL_MAX_S     300
+#define SERVER_BATCH_ROWS         100     // windows per POST at most (halved after a 413)
+#define SERVER_BODY_BYTES         24576   // JSON buffer of one POST (~270 B per window: ~90 fit), malloc'd per round
+#define SERVER_POSTS_PER_ROUND    20      // after that the rest waits for the next round
+#define SERVER_TIMEOUT_MS         5000    // TCP connect and waiting for the reply
+#define SERVER_TLS_TIMEOUT_S      8       // TLS handshake
+#define SERVER_TASK_STACK_BYTES   10240   // upload task (TLS handshake on this stack; free space printed once)
+#define RELAY_ROWS_PER_LINE       60      // phone relay: data-log rows per signed line (~17 KB of JSON at most)
+#define RELAY_HEAP_RESERVE        40000   // /api/phone-relay answers 503 unless this much heap stays free beside its buffer
+
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10

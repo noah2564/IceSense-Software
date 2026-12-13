@@ -44,6 +44,7 @@
 #include "mcp3426.h"
 #include "resistive_model.h"
 #include "secrets.h"
+#include "serverlink.h"
 #include "statusled.h"
 #ifndef SKIP_LOGIN          // testing switch, set in secrets.h (see secrets.h.example); off unless defined there
 #define SKIP_LOGIN 0
@@ -62,6 +63,10 @@
   static bool mqttUp() { return mqtt.connected(); }
 #else
   static bool mqttUp() { return false; }
+#endif
+#if SERVER_UPLOAD_ENABLED
+  #include <HTTPClient.h>
+  #include <WiFiClientSecure.h>
 #endif
 
 // ============================================================================ serial console mirror
@@ -170,7 +175,8 @@ static size_t fsFreeBytes() {
 }
 static DataLog dataLog(LogFS, LOG_DIR, LOG_FS_RESERVE_BYTES, fsFreeBytes);
 static bool logReady = false, logBootPending = true;
-enum class ClockSource : uint8_t { None, Manual, Ntp };   // Manual = set from the technician's browser
+// Manual = set from the technician's browser, Server = from a data-server reply (only while nothing else set it)
+enum class ClockSource : uint8_t { None, Manual, Ntp, Server };
 static volatile ClockSource clockSource = ClockSource::None;
 
 static icedetect::Detector det;
@@ -249,10 +255,13 @@ static RawNow rawNow{};
 static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
-// One detection window: a row of the chart history and of the data log (CSV_ROW_HEADER).
-struct Hist { uint32_t ms; uint8_t state, defrost, heater; float thick, cap, counts, resl, temp, chipTemp, capTemp; };
+// One detection window: a row of the chart history and of the data log (CSV_ROW_HEADER). trig = serverlink::TRIG_*
+// (boot / change / periodic, for the data-server upload).
+struct Hist { uint32_t ms; uint8_t state, defrost, heater, trig; float thick, cap, counts, resl, temp, chipTemp, capTemp; };
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
+static uint32_t histSeq = 0;          // windows pushed since boot = sequence number of the next one
+static SemaphoreHandle_t histMux;     // hist: loop() writes, the upload task copies (loop() reads it without the lock)
 
 struct Last {
   bool valid = false;
@@ -306,7 +315,7 @@ static double rnd(double x, int decimals) { double f = pow(10.0, decimals); retu
 static bool timeSynced() { return time(nullptr) > 1700000000; }
 static const char* clockSourceName() {
   if (!timeSynced()) return "none";
-  return clockSource == ClockSource::Manual ? "manual" : "ntp";
+  return clockSource == ClockSource::Manual ? "manual" : clockSource == ClockSource::Server ? "server" : "ntp";
 }
 static void utcIso(char* out, size_t n) {   // "" while the clock is not set
   out[0] = 0;
@@ -795,9 +804,26 @@ static void logWindow(const Hist& h, bool changed) {
 }
 
 static void histPush(const Hist& h) {
+  xSemaphoreTake(histMux, portMAX_DELAY);
   hist[(histHead + histN) % HISTORY_LEN] = h;
   if (histN < HISTORY_LEN) histN++; else histHead = (histHead + 1) % HISTORY_LEN;
+  histSeq++;
+  xSemaphoreGive(histMux);
 }
+#if SERVER_UPLOAD_ENABLED
+// Copies up to `max` windows from sequence number `from` on, oldest first. first = sequence number of out[0]: later
+// than `from` when those windows already left the ring (lost for the upload). Any task.
+static size_t histCopy(uint32_t from, Hist* out, size_t max, uint32_t& first) {
+  xSemaphoreTake(histMux, portMAX_DELAY);
+  const uint32_t oldest = histSeq - (uint32_t)histN;
+  if (from < oldest || from > histSeq) from = oldest;
+  first = from;
+  size_t n = 0;
+  for (uint32_t q = from; q < histSeq && n < max; q++) out[n++] = hist[(histHead + (q - oldest)) % HISTORY_LEN];
+  xSemaphoreGive(histMux);
+  return n;
+}
+#endif
 
 // ============================================================================ messages (optional MQTT)
 #if MQTT_ENABLED
@@ -818,7 +844,7 @@ static void beginMessage(JsonDocument& doc, const char* type) {
   doc["seq"] = s;
   doc["boot_count"] = bootCount;
   doc["ts"] = stampMs();
-  doc["ts_source"] = timeSynced() ? clockSourceName() : "uptime_only";
+  doc["ts_source"] = !timeSynced() ? "uptime_only" : clockSource == ClockSource::Server ? "server_sync" : clockSourceName();
   doc["uptime_ms"] = (uint64_t)millis();
   doc["config_version"] = cfg.version;
   if (!mqttUp()) doc["buffered"] = true;
@@ -1010,9 +1036,11 @@ static void processWindow(RawWindow& w) {
 
   HeaterNow ht; ManualOut hm;
   heaterSnapshot(ht, hm);
-  const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (uint8_t)ht.on, (float)out.thickness_mm,
+  const bool changed = out.state != prev || out.defrost_request != prevDefrost;
+  const uint8_t trig = !histSeq ? serverlink::TRIG_BOOT : changed ? serverlink::TRIG_CHANGE : serverlink::TRIG_PERIODIC;
+  const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (uint8_t)ht.on, trig, (float)out.thickness_mm,
                (float)last.cap, (float)last.counts, (float)last.resl, tempC, chipTempC, capTempC};
-  logWindow(h, out.state != prev || out.defrost_request != prevDefrost);
+  logWindow(h, changed);
   histPush(h);
 
   Console.printf("%s thick=%.2f mm defrost=%d cap=%.2f%% R=%.2f temp=%.1f counts=%.0f\n", icedetect::stateName(last.state),
@@ -1122,6 +1150,311 @@ static void ledJson(JsonObject o) {
   if (sp) o["special"] = sp; else o["special"] = nullptr;
 }
 
+// ============================================================================ data server upload (optional)
+// Live upload of every detection window to the IceSense data server (server/, schema/upload.schema.json): every
+// interval the upload task sends the windows the server has not accepted yet, straight from the hist ring (30 min),
+// to <url>/api/ingest.php with the API token in the headers. It is its own task on core 0, so DNS, TLS and a slow
+// server never hold up loop() or the web page; it is not on the task watchdog (every call has a timeout).
+// Retry policy: serverlink::next(). Settings: Settings > Data server (NVS srv_*). Without internet the phone relay
+// (/api/phone-relay, setupServerRoutes()) carries the data log instead.
+#if SERVER_UPLOAD_ENABLED
+struct SrvCfg { bool enabled, insecure; uint32_t intervalS; char url[121], token[65]; };
+enum SrvState : uint8_t { SRV_OFF, SRV_STARTING, SRV_OK, SRV_ERROR, SRV_WAITING_WIFI };
+static const char* const SRV_STATE_NAME[] = {"off", "starting", "ok", "error", "waiting_wifi"};
+enum SrvTest : uint8_t { TEST_NONE, TEST_RUNNING, TEST_OK, TEST_FAILED };
+static const char* const SRV_TEST_NAME[] = {"none", "running", "ok", "failed"};
+struct SrvStatus {
+  SrvState state; SrvTest test;
+  int lastHttp;                    // last HTTP status, or a negative HTTPClient error; 0 = nothing sent yet
+  uint32_t sentRows, lostRows, retryAtMs;
+  char lastOkUtc[21], lastError[128], testMsg[128];
+};
+static SrvCfg srvCfg = {false, false, SERVER_INTERVAL_DEFAULT_S, "", ""};
+static SrvStatus srv = {};
+static SemaphoreHandle_t srvMux;            // srvCfg, srv: web handlers (loop) <-> upload task
+static volatile bool srvKick = false, srvTestReq = false;
+static volatile uint32_t srvNextSeq = 0;    // first window the server has not accepted yet (upload task writes)
+static uint32_t srvDueMs = 0;               // upload task only
+static serverlink::Retry srvRetry;          // upload task only
+// Last back-off, kept over software resets, panics and watchdog resets (like wdtTrace): a boot loop must not
+// make the board ask the server more often than the retry policy allows.
+struct SrvHold { uint32_t magic, waitMs; };
+static __NOINIT_ATTR SrvHold srvHold;
+static constexpr uint32_t SRV_HOLD_MAGIC = 0x53524831;   // "SRH1"
+// Mozilla's CA list in the esp_crt_bundle format (firmware/certs/, board_build.embed_files in platformio.ini).
+extern const uint8_t srvCaBundle[] asm("_binary_certs_x509_crt_bundle_bin_start");
+
+static void srvLock() { xSemaphoreTake(srvMux, portMAX_DELAY); }
+static void srvUnlock() { xSemaphoreGive(srvMux); }
+static void srvLoad() {
+  srvMux = xSemaphoreCreateMutex();
+  SrvCfg& c = srvCfg;
+  c.enabled = prefs.getUInt("srv_en", 0) == 1;
+  c.insecure = prefs.getUInt("srv_ins", 0) == 1;
+  c.intervalS = prefs.getUInt("srv_int", SERVER_INTERVAL_DEFAULT_S);
+  if (c.intervalS < SERVER_INTERVAL_MIN_S || c.intervalS > SERVER_INTERVAL_MAX_S) c.intervalS = SERVER_INTERVAL_DEFAULT_S;
+  snprintf(c.url, sizeof c.url, "%s", prefs.isKey("srv_url") ? prefs.getString("srv_url").c_str() : "");
+  snprintf(c.token, sizeof c.token, "%s", prefs.isKey("srv_tok") ? prefs.getString("srv_tok").c_str() : "");
+  srv.state = c.enabled ? SRV_STARTING : SRV_OFF;
+  srvRetry.rows = SERVER_BATCH_ROWS;
+  // First round one interval after boot; after a software reset or crash also not before the last back-off is over.
+  const esp_reset_reason_t r = esp_reset_reason();
+  const bool held = srvHold.magic == SRV_HOLD_MAGIC && r != ESP_RST_POWERON && r != ESP_RST_BROWNOUT;
+  const uint32_t wait = held && srvHold.waitMs > c.intervalS * 1000UL ? srvHold.waitMs : c.intervalS * 1000UL;
+  srvDueMs = millis() + wait;
+  srvHold.magic = SRV_HOLD_MAGIC; srvHold.waitMs = held ? srvHold.waitMs : 0;
+  if (c.enabled)
+    Console.printf("Data server upload: on, %s, every %lu s%s\n", c.url[0] ? c.url : "no URL set",
+                   (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token set");
+}
+static void srvSave(const SrvCfg& c) {   // the token only goes to NVS, never to the console or a reply
+  prefs.putUInt("srv_en", c.enabled ? 1 : 0);
+  prefs.putUInt("srv_ins", c.insecure ? 1 : 0);
+  prefs.putUInt("srv_int", c.intervalS);
+  prefs.putString("srv_url", c.url);
+  prefs.putString("srv_tok", c.token);
+}
+// Clock from a server reply, only while nothing else has set it (no NTP: e.g. a factory network that blocks it).
+static void srvClockFrom(const char* iso) {
+  int64_t s;
+  if (clockSource != ClockSource::None || !serverlink::parseIsoUtc(iso, s) || s < 1700000000) return;
+  struct timeval tv;
+  tv.tv_sec = (time_t)s; tv.tv_usec = 0;
+  if (settimeofday(&tv, nullptr) != 0) return;
+  clockSource = ClockSource::Server;
+  Console.printf("[server] clock set from the data server: %s\n", iso);
+}
+static serverlink::Row srvRow(const Hist& h, uint32_t nowMs, uint64_t nowEpochMs /* 0 = clock not set */) {
+  serverlink::Row r;
+  r.boot = bootCount; r.uptimeMs = h.ms;
+  if (nowEpochMs) serverlink::formatIsoUtc((int64_t)((nowEpochMs - (nowMs - h.ms)) / 1000), r.timeUtc);
+  snprintf(r.trigger, sizeof r.trigger, "%s", serverlink::triggerName(h.trig));
+  r.state = (int8_t)h.state; r.defrost = (int8_t)h.defrost; r.heater = (int8_t)h.heater;
+  r.thick = h.thick; r.cap = h.cap; r.counts = h.counts; r.resl = h.resl;
+  r.temp = h.temp; r.chipTemp = h.chipTemp; r.capTemp = h.capTemp;
+  return r;
+}
+// One HTTPS request to <url><path> with the token headers. The server answers small JSON; anything else (an HTML
+// page = wrong URL) is not read into RAM.
+struct SrvReply { int code; serverlink::Kind kind; char msg[128], serverTime[32], label[48]; };
+static void srvRequest(HTTPClient& http, WiFiClient& client, const SrvCfg& c, const char* path, const char* body,
+                       size_t n, SrvReply& r) {
+  memset(&r, 0, sizeof r);
+  char url[160], auth[80];
+  snprintf(url, sizeof url, "%s%s", c.url, path);
+  snprintf(auth, sizeof auth, "Bearer %s", c.token);
+  if (!http.begin(client, url)) { r.code = HTTPC_ERROR_CONNECTION_REFUSED; }
+  else {
+    static const char* keys[] = {"Content-Type"};
+    http.setReuse(true);
+    http.setConnectTimeout(SERVER_TIMEOUT_MS);
+    http.setTimeout(SERVER_TIMEOUT_MS);
+    http.collectHeaders(keys, 1);
+    http.addHeader("Authorization", auth);
+    http.addHeader("X-Api-Token", c.token);   // some shared hosts drop Authorization
+    http.addHeader("User-Agent", "IceSense/" FW_VERSION);
+    if (body) { http.addHeader("Content-Type", "application/json"); r.code = http.POST((uint8_t*)body, n); }
+    else r.code = http.GET();
+  }
+  r.kind = serverlink::classify(r.code);
+  const char* err = nullptr;
+  JsonDocument d;
+  if (r.code > 0) {
+    const bool json = http.header("Content-Type").startsWith("application/json");
+    const int size = http.getSize();
+    if (json && size <= 4096 && !deserializeJson(d, http.getString())) {
+      err = d["error"].as<const char*>();
+      snprintf(r.serverTime, sizeof r.serverTime, "%s", d["server_time"] | "");
+      snprintf(r.label, sizeof r.label, "%s", d["token"] | "");
+    } else if (r.kind == serverlink::Kind::Ok) {
+      r.kind = serverlink::Kind::Config;     // 200 with an HTML page: not the data server
+      err = "the reply is not from the IceSense data server: check the URL";
+    }
+    if (r.kind != serverlink::Kind::Ok)
+      snprintf(r.msg, sizeof r.msg, "HTTP %d: %s", r.code, err ? err : serverlink::kindName(r.kind));
+  } else {
+    snprintf(r.msg, sizeof r.msg, "%s", r.code == HTTPC_ERROR_CONNECTION_REFUSED
+             ? "cannot connect (server name, internet access or TLS certificate)" : HTTPClient::errorToString(r.code).c_str());
+  }
+  http.end();
+}
+// The TLS (or plain, for an http:// test server) connection of one round.
+struct SrvConn {
+  WiFiClientSecure tls;
+  WiFiClient plain;
+  bool https;
+  explicit SrvConn(const SrvCfg& c) : https(!strncmp(c.url, "https://", 8)) {
+    if (!https) return;
+    if (c.insecure) tls.setInsecure(); else tls.setCACertBundle(srvCaBundle);
+    tls.setHandshakeTimeout(SERVER_TLS_TIMEOUT_S);
+    tls.setTimeout(SERVER_TIMEOUT_MS / 1000);
+  }
+  WiFiClient& client() { return https ? (WiFiClient&)tls : plain; }
+  ~SrvConn() { client().stop(); }
+};
+// Status for the page plus one console line when the state (or the kind of error) changes, never per batch.
+static void srvShow(SrvState s, serverlink::Kind k, const char* err, uint32_t waitMs) {
+  static SrvState shown = SRV_OFF;
+  static serverlink::Kind shownKind = serverlink::Kind::Ok;
+  static bool reported = false;   // first success: report stack and heap use once
+  srvLock();
+  srv.state = s;
+  if (err) snprintf(srv.lastError, sizeof srv.lastError, "%s", err);
+  srv.retryAtMs = s == SRV_ERROR && waitMs ? millis() + waitMs : 0;
+  const uint32_t sent = srv.sentRows;
+  srvUnlock();
+  if (s == shown && (s != SRV_ERROR || k == shownKind)) return;
+  shown = s; shownKind = k;
+  if (s == SRV_OK) {
+    Console.printf("[server] upload ok (%lu rows sent since boot)\n", (unsigned long)sent);
+    if (!reported) {
+      reported = true;
+      Console.printf("[server] upload task: %u bytes stack left, heap %lu bytes free (lowest since boot %lu)\n",
+                     (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned long)ESP.getFreeHeap(),
+                     (unsigned long)ESP.getMinFreeHeap());
+    }
+  } else if (s == SRV_ERROR) {
+    if (waitMs) Console.printf("[server] upload failed: %s; next try in %lu s\n", err ? err : "?", (unsigned long)(waitMs / 1000));
+    else Console.printf("[server] upload stopped: %s\n", err ? err : "?");
+  } else if (s == SRV_WAITING_WIFI) Console.println("[server] upload waiting for the WiFi network");
+  else if (s == SRV_OFF) Console.println("[server] upload off");
+}
+// One round: all windows the server has not accepted yet, in batches of up to srvRetry.rows, one connection.
+static void srvRound(const SrvCfg& c) {
+  char* body = (char*)malloc(SERVER_BODY_BYTES);
+  Hist* rows = (Hist*)malloc(sizeof(Hist) * SERVER_BATCH_ROWS);
+  uint32_t wait = 0;
+  if (!body || !rows) {
+    wait = serverlink::BACKOFF_MIN_MS;
+    srvShow(SRV_ERROR, serverlink::Kind::Network, "not enough free memory for a batch", wait);
+  } else {
+    SrvConn conn(c);
+    HTTPClient http;
+    for (int i = 0; i < SERVER_POSTS_PER_ROUND; i++) {
+      uint32_t first;
+      const size_t n = histCopy(srvNextSeq, rows, srvRetry.rows, first);
+      if (first != srvNextSeq) { srvLock(); srv.lostRows += first - srvNextSeq; srvUnlock(); srvNextSeq = first; }
+      if (!n) break;
+      char now[24];
+      utcIso(now, sizeof now);
+      const uint32_t nowMs = millis();
+      serverlink::Batch b;
+      b.deviceId = deviceId; b.fw = FW_VERSION; b.boot = bootCount; b.uptimeMs = nowMs; b.timeUtc = now;
+      b.clock = clockSourceName(); b.windowS = cfg.windowMs / 1000.0; b.status = true;
+      b.rssi = WiFi.RSSI(); b.freeHeap = ESP.getFreeHeap();
+      serverlink::BatchWriter w(body, SERVER_BODY_BYTES);
+      w.begin(b);
+      const uint64_t ep = timeSynced() ? epochMs() : 0;
+      size_t k = 0;
+      while (k < n && w.add(srvRow(rows[k], nowMs, ep))) k++;
+      const size_t len = w.finish();
+      if (!k || !len) break;                         // cannot happen: one row always fits
+      SrvReply r;
+      srvRequest(http, conn.client(), c, "/api/ingest.php", body, len, r);
+      const serverlink::Next nx = serverlink::next(srvRetry, r.kind);
+      srvLock();
+      srv.lastHttp = r.code;
+      if (r.kind == serverlink::Kind::Ok) { srv.sentRows += k; snprintf(srv.lastOkUtc, sizeof srv.lastOkUtc, "%s", now); }
+      else if (nx.drop) srv.lostRows += k;
+      srvUnlock();
+      if (r.kind == serverlink::Kind::Ok || nx.drop) srvNextSeq = first + (uint32_t)k;
+      if (r.kind == serverlink::Kind::Ok) {
+        srvClockFrom(r.serverTime);
+        srvShow(SRV_OK, r.kind, "", 0);
+      } else if (nx.drop) {
+        Console.printf("[server] %lu rows dropped: %s\n", (unsigned long)k, r.msg);   // rare: a 400 per batch, not per round
+      } else if (r.kind == serverlink::Kind::TooLarge) {
+        Console.printf("[server] %s: at most %u rows per request from now on\n", r.msg, (unsigned)srvRetry.rows);
+      } else {
+        srvShow(SRV_ERROR, r.kind, r.msg, nx.waitMs > c.intervalS * 1000UL ? nx.waitMs : c.intervalS * 1000UL);
+      }
+      if (!nx.more) { wait = nx.waitMs; break; }
+    }
+  }
+  free(body);
+  free(rows);
+  srvHold.waitMs = wait;
+  srvDueMs = millis() + (wait > c.intervalS * 1000UL ? wait : c.intervalS * 1000UL);
+}
+// "Test" on the page: GET <url>/api/ping.php with the token, result on the card. Also works while upload is off.
+static void srvTestNow(const SrvCfg& c) {
+  char msg[128];
+  SrvTest st = TEST_FAILED;
+  if (!c.url[0] || !c.token[0]) snprintf(msg, sizeof msg, "Enter the server URL and the API token first.");
+  else if (WiFi.status() != WL_CONNECTED) snprintf(msg, sizeof msg, "Not connected to a WiFi network (Settings > Network).");
+  else {
+    SrvConn conn(c);
+    HTTPClient http;
+    SrvReply r;
+    srvRequest(http, conn.client(), c, "/api/ping.php", nullptr, 0, r);
+    if (r.kind == serverlink::Kind::Ok && r.label[0]) {
+      st = TEST_OK;
+      snprintf(msg, sizeof msg, "Server reached, token \"%s\" accepted.", r.label);
+      srvClockFrom(r.serverTime);
+    } else if (r.kind == serverlink::Kind::Ok) snprintf(msg, sizeof msg, "The server answered, but not like the IceSense data server: check the URL.");
+    else snprintf(msg, sizeof msg, "%s", r.msg);
+  }
+  srvLock(); srv.test = st; snprintf(srv.testMsg, sizeof srv.testMsg, "%s", msg); srvUnlock();
+  Console.printf("[server] test: %s\n", msg);
+}
+// One pass of the upload task (every 200 ms); the host check calls it directly.
+static void srvStep(uint32_t now) {
+  srvLock();
+  const SrvCfg c = srvCfg;
+  const bool kick = srvKick, test = srvTestReq;
+  srvKick = srvTestReq = false;
+  srvUnlock();
+  if (test) srvTestNow(c);
+  if (kick) { srvRetry = serverlink::Retry(); srvRetry.rows = SERVER_BATCH_ROWS; srvDueMs = now; }
+  if (!c.enabled) {                                  // off: windows that leave the ring now are not "lost"
+    uint32_t first; Hist none;
+    histCopy(srvNextSeq, &none, 0, first);
+    srvNextSeq = first;
+    srvShow(SRV_OFF, serverlink::Kind::Ok, nullptr, 0);
+    return;
+  }
+  if (!c.url[0] || !c.token[0]) { srvShow(SRV_ERROR, serverlink::Kind::Config, "no server URL or API token set", 0); return; }
+  if (WiFi.status() != WL_CONNECTED) { srvShow(SRV_WAITING_WIFI, serverlink::Kind::Network, nullptr, 0); return; }
+  if ((int32_t)(now - srvDueMs) < 0) return;
+  srvRound(c);
+}
+#ifndef ICE_HOST_TEST
+static void srvTask(void*) {
+  for (;;) { srvStep(millis()); vTaskDelay(pdMS_TO_TICKS(200)); }
+}
+#endif
+static void srvStart() {
+#ifndef ICE_HOST_TEST
+  if (xTaskCreatePinnedToCore(srvTask, "upload", SERVER_TASK_STACK_BYTES, nullptr, 1, nullptr, 0) != pdPASS)
+    Console.println("WARNING: data server upload task not started");
+#endif
+}
+// /api/state "server" (flat) and GET /api/server (settings + "status"). Never the token.
+static void srvJson(JsonObject o, bool nested) {
+  srvLock();
+  const SrvCfg c = srvCfg;
+  const SrvStatus s = srv;
+  srvUnlock();
+  uint32_t first; Hist none;
+  histCopy(srvNextSeq, &none, 0, first);
+  const uint32_t now = millis();
+  o["enabled"] = c.enabled; o["url"] = String(c.url); o["token_set"] = c.token[0] != 0;
+  o["interval_s"] = c.intervalS; o["insecure"] = c.insecure;
+  JsonObject t = nested ? o["status"].to<JsonObject>() : o;
+  t["state"] = SRV_STATE_NAME[s.state];
+  if (s.lastOkUtc[0]) t["last_ok_utc"] = String(s.lastOkUtc); else t["last_ok_utc"] = nullptr;
+  if (s.state == SRV_ERROR && s.lastError[0]) t["last_error"] = String(s.lastError); else t["last_error"] = nullptr;
+  if (s.lastHttp) t["last_http"] = s.lastHttp; else t["last_http"] = nullptr;
+  if (s.retryAtMs && (int32_t)(s.retryAtMs - now) > 0) t["retry_in_s"] = (s.retryAtMs - now + 999) / 1000;
+  t["queued_rows"] = histSeq - first; t["lost_rows"] = s.lostRows; t["sent_rows"] = s.sentRows;
+  t["test"]["state"] = SRV_TEST_NAME[s.test];
+  if (s.testMsg[0]) t["test"]["message"] = String(s.testMsg); else t["test"]["message"] = nullptr;
+}
+#else
+static void srvLoad() {}
+static void srvStart() {}
+#endif
+
 // ============================================================================ operations shared by web and MQTT
 // Checks a (partial) parameter object and merges it into p. Nothing is applied yet: the caller does that.
 static bool parseParams(JsonObjectConst o, P& p, String& err) {
@@ -1214,6 +1547,9 @@ static void stateJson(String& out) {
   net["device_name"] = (const char*)apSsid;         // also answers as <device_name>.local
   net["mqtt_connected"] = mqttUp();
   ledJson(d["led"].to<JsonObject>());
+#if SERVER_UPLOAD_ENABLED
+  srvJson(d["server"].to<JsonObject>(), false);
+#endif
   serializeJson(d, out);
 }
 // ---- login: own page + session cookie (the browser's basic-auth popup cannot be styled)
@@ -1451,6 +1787,142 @@ static void historyCsv() {
   if (chunk.length()) web.sendContent(chunk);
   web.sendContent("");
 }
+#if SERVER_UPLOAD_ENABLED
+// GET /api/phone-relay?since=last|all: the data log as signed relay lines (schema/relay-format.md), oldest first, for the
+// page to carry to the server ("Send via this phone", "Save file"). Two passes over the log: the first only counts,
+// so the totals go out as headers before the lines. Blocks loop() while it streams, like /api/log.csv.
+static void relayStream() {
+  if (!timeSynced()) {
+    web.send(409, "text/plain", "the device clock is not set: reload this page (it sends this phone's time) and try again");
+    return;
+  }
+  srvLock();
+  const SrvCfg c = srvCfg;
+  srvUnlock();
+  if (!c.token[0]) { web.send(409, "text/plain", "no API token set on the device (Settings > Data server)"); return; }
+  if (!logReady) { web.send(409, "text/plain", "no data log on this device (flash filesystem failed)"); return; }
+  if (ESP.getMaxAllocHeap() < serverlink::batchBytesMax(RELAY_ROWS_PER_LINE) + RELAY_HEAP_RESERVE) {
+    web.send(503, "text/plain", "not enough free memory right now, try again in a minute");
+    return;
+  }
+  char now[24];
+  utcIso(now, sizeof now);
+  serverlink::Batch m;
+  m.deviceId = deviceId; m.fw = FW_VERSION; m.boot = bootCount; m.uptimeMs = millis(); m.timeUtc = now;
+  m.clock = clockSourceName(); m.windowS = cfg.logIntervalS;
+  const bool all = web.arg("since") == "all";
+  // rly_*: the last row a page has stored (POST /api/phone-relay/ack). A boot counter below it means NVS was erased.
+  const bool havePos = !all && prefs.isKey("rly_boot") && prefs.getUInt("rly_boot", 0) <= bootCount;
+  const uint32_t posBoot = havePos ? prefs.getUInt("rly_boot", 0) : 0, posUp = havePos ? prefs.getUInt("rly_up", 0) : 0;
+  serverlink::RelayWriter count;
+  count.begin(m, c.token, RELAY_ROWS_PER_LINE, true, nullptr);
+  if (havePos) count.skipUpTo(posBoot, posUp);
+  dataLog.stream([&](const char* b, size_t n) { count.feed(b, n); wdtLoopAlive(); });
+  count.finish();
+  char v[24];
+  snprintf(v, sizeof v, "%lu", (unsigned long)count.rows);
+  web.sendHeader("X-Relay-Rows", v);
+  snprintf(v, sizeof v, "%lu", (unsigned long)count.lines);
+  web.sendHeader("X-Relay-Lines", v);
+  if (count.rows) {
+    snprintf(v, sizeof v, "%lu:%lu", (unsigned long)count.lastBoot, (unsigned long)count.lastUptimeMs);
+    web.sendHeader("X-Relay-Last", v);
+  }
+  web.sendHeader("Cache-Control", "no-store");
+  web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  web.send(200, "text/plain; charset=utf-8", "");
+  serverlink::RelayWriter w;
+  if (count.rows && w.begin(m, c.token, RELAY_ROWS_PER_LINE, false,
+                            [](const char* b, size_t n) { web.sendContent(b, n); wdtLoopAlive(); })) {
+    if (havePos) w.skipUpTo(posBoot, posUp);
+    dataLog.stream([&](const char* b, size_t n) { w.feed(b, n); wdtLoopAlive(); });
+    w.finish();
+  }
+  web.sendContent("");
+  Console.printf("[relay] %lu rows in %lu signed lines for the page (%s)\n", (unsigned long)w.rows,
+                 (unsigned long)w.lines, all ? "everything" : "since the last download");
+}
+static bool validToken(const char* t) {   // AT-... from the server; printable, no quotes, spaces or backslashes
+  const size_t n = strlen(t);
+  if (n < 8 || n > 64) return false;
+  for (size_t i = 0; i < n; i++) if (t[i] <= ' ' || t[i] > '~' || t[i] == '"' || t[i] == '\\') return false;
+  return true;
+}
+// POST /api/server {"enabled", "url", "token", "interval_s", "insecure"} (partial). An empty token keeps the stored one.
+static void handleServerSettings() {
+  JsonDocument d;
+  if (!bodyJson(d)) return;
+  if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
+  srvLock();
+  SrvCfg c = srvCfg;
+  srvUnlock();
+  JsonVariantConst en = d["enabled"], url = d["url"], tok = d["token"], in = d["interval_s"], ins = d["insecure"];
+  if (!en.isNull()) { if (!en.is<bool>()) { web.send(400, "text/plain", "'enabled' must be true or false"); return; } c.enabled = en.as<bool>(); }
+  if (!ins.isNull()) { if (!ins.is<bool>()) { web.send(400, "text/plain", "'insecure' must be true or false"); return; } c.insecure = ins.as<bool>(); }
+  if (!in.isNull()) {
+    if (!in.is<uint32_t>() || in.as<uint32_t>() < SERVER_INTERVAL_MIN_S || in.as<uint32_t>() > SERVER_INTERVAL_MAX_S) {
+      char m[64];
+      snprintf(m, sizeof m, "'interval_s' must be a whole number %d..%d", SERVER_INTERVAL_MIN_S, SERVER_INTERVAL_MAX_S);
+      web.send(400, "text/plain", m);
+      return;
+    }
+    c.intervalS = in.as<uint32_t>();
+  }
+  if (!url.isNull()) {
+    if (!url.is<const char*>() || strlen(url.as<const char*>()) > 120) { web.send(400, "text/plain", "'url' must be text of at most 120 characters"); return; }
+    snprintf(c.url, sizeof c.url, "%s", url.as<const char*>());
+    if (const char* e = serverlink::checkUrl(c.url)) { web.send(400, "text/plain", e); return; }
+  }
+  if (!tok.isNull()) {
+    if (!tok.is<const char*>()) { web.send(400, "text/plain", "'token' must be text"); return; }
+    const char* t = tok.as<const char*>();
+    if (*t) {
+      if (!validToken(t)) { web.send(400, "text/plain", "'token': the API token from the server (AT-..., 8-64 characters, no spaces)"); return; }
+      snprintf(c.token, sizeof c.token, "%s", t);
+    }
+  }
+  if (c.enabled && (!c.url[0] || !c.token[0])) {
+    web.send(400, "text/plain", "enter the server URL and the API token before switching the upload on");
+    return;
+  }
+  srvLock();
+  srvCfg = c;
+  srvKick = true;                            // new settings: try now, with a fresh retry policy
+  if (c.enabled && srv.state == SRV_OFF) srv.state = SRV_STARTING;
+  srvUnlock();
+  srvSave(c);
+  Console.printf("[server] settings saved: upload %s, %s, every %lu s%s%s\n", c.enabled ? "on" : "off",
+                 c.url[0] ? c.url : "no URL", (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token",
+                 c.insecure ? ", server certificate NOT checked" : "");
+  sendState();
+}
+static void setupServerRoutes() {
+  web.on("/api/server", HTTP_GET, []() {
+    if (!authed()) return;
+    JsonDocument d; srvJson(d.to<JsonObject>(), true); sendJson(d);
+  });
+  web.on("/api/server", HTTP_POST, []() { if (authed()) handleServerSettings(); });
+  web.on("/api/server/test", HTTP_POST, []() {   // runs in the upload task; the result shows in /api/state
+    if (!authed()) return;
+    srvLock(); srvTestReq = true; srv.test = TEST_RUNNING; srv.testMsg[0] = 0; srvUnlock();
+    sendState();
+  });
+  web.on("/api/phone-relay", HTTP_GET, []() { if (authed()) relayStream(); });
+  web.on("/api/phone-relay/ack", HTTP_POST, []() {      // {"boot", "uptime_ms"}: the page has stored the lines up to there
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    JsonVariantConst b = d["boot"], u = d["uptime_ms"];
+    if (!b.is<uint32_t>() || !u.is<uint32_t>()) { web.send(400, "text/plain", "'boot' and 'uptime_ms' must be whole numbers"); return; }
+    prefs.putUInt("rly_boot", b.as<uint32_t>());
+    prefs.putUInt("rly_up", u.as<uint32_t>());
+    JsonDocument r; r["boot"] = b.as<uint32_t>(); r["uptime_ms"] = u.as<uint32_t>();
+    sendJson(r);
+  });
+}
+#else
+static void setupServerRoutes() {}
+#endif
 static void setupWeb() {
   static const char* cookieHeader[] = {"Cookie"};
   web.collectHeaders(cookieHeader, 1);
@@ -1740,6 +2212,7 @@ static void setupWeb() {
     }
     sendState();
   });
+  setupServerRoutes();
   web.onNotFound([]() { web.send(404, "text/plain", "not found"); });
   web.begin();
   if (SKIP_LOGIN) Console.println("[web] WARNING: SKIP_LOGIN=1, no login required (testing build only)");
@@ -1900,6 +2373,7 @@ void setup() {
   pinMode(PIN_HEATER, OUTPUT);
   digitalWrite(PIN_HEATER, !HEATER_ACTIVE_LEVEL);
   sensorMux = xSemaphoreCreateMutex();
+  histMux = xSemaphoreCreateMutex();
 
   prefs.begin("ice", false);
   loadSettings();
@@ -1953,6 +2427,7 @@ void setup() {
   startMdns();
   printNetSummary();
   mqttBegin();
+  srvLoad();
   setupWeb();
 
   winQueue = xQueueCreate(WIN_QUEUE_LEN, sizeof(RawWindow));
@@ -1963,6 +2438,7 @@ void setup() {
 #else
   xTaskCreatePinnedToCore(sensorTask, "sensor", SENSOR_TASK_STACK_BYTES, nullptr, 3, nullptr, 1);
 #endif
+  srvStart();                          // data server upload task (core 0)
   if (PIN_STATUS_LED >= 0)
     Console.printf("Status LED on GPIO%d: %s, %s brightness\n", PIN_STATUS_LED,
                    ledMode == statusled::Mode::On ? "on" : ledMode == statusled::Mode::AutoOff ? "auto-off" : "off",

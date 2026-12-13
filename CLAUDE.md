@@ -199,12 +199,11 @@
 - Low heap: `heapCheck()` restarts after `WDT_LOW_HEAP_MS` below `WDT_MIN_FREE_HEAP` (20 kB; check against the
   real free heap on the board, ~180 kB in the host stub).
 - Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
-  harness `did[]` (one flag per `at()` event) is 64 long, grow it when adding events past index 63.
+  harness `did[]` (one flag per `at()` event) is 80 long, grow it when adding events past index 79.
 
 ## Data server (server/, on main since 2026-12-13)
 - Merged into main by the user (cd38369); no longer a separate branch. `server/` (PHP app), `schema/upload.schema.json`,
-  `schema/relay-format.md`, `tests/test_server.py`. The board side is NOT written yet: `server/FIRMWARE_PROMPT.md` is
-  the prompt for it (normal feature branch from main, code in `lib/serverlink/` behind `SERVER_UPLOAD_ENABLED`).
+  `schema/relay-format.md`, `tests/test_server.py`. Board side: next section (`server/FIRMWARE_PROMPT.md` = its spec).
 - `server/` = copy of the `~/Desktop/Development/templates/loginpage` template (upgraded there on `feat/api-tokens`:
   API tokens `AT-` in `kiosk_tokens.kind='api'`, `require_api_token()`, `AUTH_NO_SESSION`, `SETUP_KEY`). Template
   docs = `server/AUTH_README.md`. Fix generic auth bugs in the template too.
@@ -239,6 +238,38 @@
   (live, `--live`, `--no-clock`, `--relay-file`, `--relay-post`); it logs to stderr.
 - Screenshots without the chrome-devtools MCP: headless Chrome via CDP (Node 24 WebSocket) with `Network.setCookie`
   for the session and `Emulation.setDeviceMetricsOverride` (390 px works there, unlike `--screenshot`).
+
+## Data server upload on the board (feat/server-upload, fw 0.10.0)
+- Pure logic in `lib/serverlink` (C++11, PC-tested by tests/test_serverlink.py): batch JSON writer (same number formats as
+  the CSV), data-log line parser (13-15 columns), SHA-256/HMAC, `RelayWriter`, retry policy `next()`, ISO time, URL check.
+  main.cpp section "data server upload" behind `SERVER_UPLOAD_ENABLED` (config_advanced.h, default 1, `SERVER_*`).
+- Task "upload" on core 0, prio 1, 10 kB stack, NOT on the task watchdog (every call has a timeout); `srvStep()` every
+  200 ms (the host check calls it directly). Rows come straight from the hist ring (`histMux`, `histSeq`, `Hist.trig`);
+  `srvNextSeq` = first window not accepted; windows that leave the 30 min ring = `lost_rows` (not while upload is off).
+- NVS `srv_en`, `srv_ins`, `srv_int`, `srv_url`, `srv_tok` (token never printed or returned: `token_set` only),
+  `rly_boot`/`rly_up` (phone-relay position). Saving settings = kick: fresh retry state, send now.
+- Retry: network/5xx back-off 30 s doubling to 300 s; 400/422 drop the batch (counted lost); 413 halve rows (min 10) and
+  resend at once; 401/403/429 and a non-JSON 200 (wrong URL) hold 5 min. `srvHold` (.noinit) keeps the back-off over
+  software resets, so a boot loop cannot hammer the server.
+- TLS: `certs/x509_crt_bundle.bin` (137 Mozilla CAs, committed) from `scripts/gen_ca_bundle.py` (pre-script, writes only
+  when missing; own DER walk because the pio penv has no `cryptography`; checked against openssl). Embedded with
+  `board_build.embed_files`, symbol `_binary_certs_x509_crt_bundle_bin_start`. No cert date check in this core
+  (MBEDTLS_HAVE_TIME_DATE off): TLS works before the clock is set. HTTPClient keep-alive reuses one TLS connection per round.
+- Clock from a reply's `server_time` only while the source is none -> `ClockSource::Server` ("server"; MQTT
+  `ts_source` "server_sync").
+- Phone relay endpoint is `/api/phone-relay` (NOT `/api/relay`: that is the defrost-relay output). Two passes over the
+  log (count for the `X-Relay-*` headers, then chunked); 503 if max alloc heap < batch + `RELAY_HEAP_RESERVE`. Page:
+  IndexedDB `icesense-relay`, POSTs <= 50 lines / 1 MB as text/plain (no CORS preflight) to `{url}/api/relay.php`;
+  deletes ok and 400/413 lines, stops on 401/403, 429 -> 15 min pause; retries every 10 s, on `online` and page load.
+  Tried in headless Chrome against php -S (incl. server down -> kept -> drained on reload). "Save file" also acks.
+- Status LED: upload errors do NOT tick (prompt default, user not asked yet); the yellow net tick = WiFi/MQTT only.
+- Host check: stubs `HTTPClient.h` (scripted fake server `g_http`, log -> `upload.jsonl`) and `WiFiClientSecure.h`;
+  `.harness0` now runs first (both write http.tsv). Checks back-off spacing, 413 halving + keep-alive, no lost rows,
+  token never leaked, relay HMAC and rows = log CSV. Events 50-64 are the upload/relay scenario.
+- Simulator: upload only pretends unless `--upload` (`--server-url`/`--token` preset). tests/test_server.py ends with
+  two e2e steps: real serverlink bytes (C++ test writes `relay.txt` + live batch) and the simulator, against php -S.
+- Size: flash 1.19 MB of 3 MB (37.8 %). Not yet run on the board: check the "[server] upload task: N bytes stack left,
+  heap ..." console line after the first upload (TLS needs ~40-50 kB heap without PSRAM).
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).

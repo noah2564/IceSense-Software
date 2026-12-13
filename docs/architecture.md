@@ -97,7 +97,14 @@ byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `t
 `MANUAL_OUTPUT_MS`; 409 for the relay when `PIN_RELAY` < 0, 400 for anything else wrong), `POST /api/restart`
 (`{"restarting":true}`, restarts 1.5 s later; sessions are lost), `POST /api/led {"mode":"on"|"auto"|"off",
 "brightness":"low"|"high"}` (status LED setting, either or both, NVS `led_mode`/`led_bri`), `POST /api/led/identify`
-(rainbow for 10 s). `/api/state` includes `led` (`fitted`, `mode`, `brightness`, `lit` = not dark because of the mode,
+(rainbow for 10 s), `GET /api/server` (data-server settings + `status`; the token only as `token_set`), `POST /api/server`
+(`enabled`, `url`, `token`, `interval_s` 10-300, `insecure`, partial; `token:""` keeps it; NVS `srv_*`), `POST
+/api/server/test` (GET `<url>/api/ping.php` in the upload task; result in `/api/state.server.test`), `GET
+/api/phone-relay?since=last|all` (data log as signed relay lines, `schema/relay-format.md`; headers `X-Relay-Rows`,
+`X-Relay-Lines`, `X-Relay-Last` = `boot:uptime_ms`; 409 without clock, token or log), `POST /api/phone-relay/ack
+{"boot","uptime_ms"}` (NVS `rly_boot`/`rly_up`: `since=last` starts after it). `/api/state.server` = settings plus
+`state` (`off`|`starting`|`ok`|`error`|`waiting_wifi`), `last_ok_utc`, `last_error`, `last_http`, `retry_in_s`,
+`queued_rows`, `lost_rows`, `sent_rows`, `test{state,message}`. `/api/state` includes `led` (`fitted`, `mode`, `brightness`, `lit` = not dark because of the mode,
 `main` = `starting`|`no_baseline`|`cap_fault`|`clear`|`condensation`|`melting`|`frost`|`ice`|`defrost`, `health[]` =
 active tick codes `cap`, `web`, `net`, `sensor`, `attention`, `special` = `lamp_test`|`restart`|`identify`|null), `relay` (`enabled`, `on`, `fitted`,
 and `manual`, `manual_left_s` while forced), `heater` (`on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`,

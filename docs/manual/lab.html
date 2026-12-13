@@ -34,7 +34,7 @@ footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt
 <header>
   <div><h1>ICE-SENSE <span>guide for the lab and project team</span></h1>
   <p>ESP32-S3 frost and ice detector: detection, web page, data log and LED all run on the device.</p></div>
-  <div class="meta">Firmware 0.9.0 &middot; algorithm 0.2<br>December 2026</div>
+  <div class="meta">Firmware 0.10.0 &middot; algorithm 0.2<br>December 2026</div>
 </header>
 
 <div class="cols">
@@ -110,7 +110,8 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
       (green ok, red watchdog, orange amplitude), MCP3426 code / volts / ohm.</li>
     <li><b>Output test</b> forces the heater on/off for 10 min (RAM only); the hard max of 35 &deg;C still applies.</li>
-    <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.</li>
+    <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
+      <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 30 min buffer), console <code>[server]</code>.</li>
     <li><b>Self-restart</b>: task watchdog (<code>WDT_TIMEOUT_S</code> 60 s) on loop() and the sensor task, plus low free heap
       for 60 s. <i>Last restart</i> (Settings &rsaquo; Device, <code>/api/state.last_restart</code>) names the hung task / loop() step.</li>
     <li>Boot loop after a partition change: the old LittleFS is erased automatically (<code>dropOversizedFs</code>); the log is lost.</li>
@@ -120,14 +121,14 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
   <p><code>GET /api/state</code> &middot; <code>/api/raw</code> &middot; <code>/api/history.csv?since=</code> &middot; <code>/api/log.csv</code> &middot;
   <code>/api/console?from=</code> &middot; <code>POST /api/baseline</code> &middot; <code>/api/params</code> &middot; <code>/api/relay</code> &middot;
   <code>/api/manual</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
-  <code>/api/led/identify</code> &middot; <code>/api/restart</code>. Details: <code>docs/architecture.md</code>. MQTT (schema 1.1.0) is optional,
+  <code>/api/led/identify</code> &middot; <code>/api/restart</code> &middot; <code>/api/server</code> (+<code>/test</code>) &middot;
+  <code>/api/phone-relay?since=</code> (+<code>/ack</code>). Details: <code>docs/architecture.md</code>. MQTT (schema 1.1.0) is optional,
   off in <code>secrets.h</code>.</p>
 
   <div class="box warn"><b>Open items:</b> thresholds and thickness are placeholders until calibrated on the real evaporator;
   FDC2214 reference clock (43.4 MHz) is out of spec in single-channel mode (TODO in <code>config.h</code>); recheck the tank
   L/C once the sensing plate is attached; resistive front-end channel not yet identified; LED colours not tuned by eye;
-  MQTT has no LED fields; upload to the data server (<code>server/</code>, PHP) not in the firmware yet
-  (<code>server/FIRMWARE_PROMPT.md</code>).</div>
+  MQTT has no LED fields; data-server upload and phone relay not yet run on the board.</div>
   <p style="margin-top:4pt">More: <code>README.md</code>, <code>docs/architecture.md</code>, <code>docs/outputs.md</code>, <code>CLAUDE.md</code> (decisions and gotchas).</p>
 </div>
 </div>

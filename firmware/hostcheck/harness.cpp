@@ -5,10 +5,14 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <set>
 #include <vector>
 #include "main.cpp"
 
 SerialStub Serial; EspStub ESP; WiFiStub WiFi; MDNSStub MDNS; LittleFSStub LittleFS;
+#if SERVER_UPLOAD_ENABLED
+const uint8_t srvCaBundle[2] asm("_binary_certs_x509_crt_bundle_bin_start") = {0, 0};   // board: embedded CA list
+#endif
 uint32_t g_millis = 0;
 int64_t g_set_time_ms = -1;
 sntp_sync_time_cb_t g_sntp_cb = nullptr;
@@ -30,6 +34,38 @@ static const LedWrite* ledAt(uint32_t ms) {   // the colour showing at `ms`
   return p;
 }
 static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
+
+#if SERVER_UPLOAD_ENABLED
+// ---- scripted data server (stubs/HTTPClient.h): the harness switches the mode over the run
+static const char* SRV_TOKEN = "AT-hostcheck0123456789abcdef0123456789abcd";
+static const char* SRV_TIME = "2026-12-13T10:15:00Z";
+enum SrvMode { M_OK, M_500, M_401, M_413_ONCE, M_400_ONCE, M_TIMEOUT, M_HTML };
+static SrvMode srvMode = M_OK;
+static std::set<uint32_t> srvStored;      // uptime_ms of rows the fake server keeps
+static HttpReply fakeServer(const HttpReq& r) {
+  const std::string J = "application/json";
+  if (r.url.find("/api/ping.php") != std::string::npos)
+    return {200, std::string(R"({"ok":true,"token":"Board 1","server_time":")") + SRV_TIME + "\"}", J};
+  switch (srvMode) {
+    case M_500: return {500, R"({"ok":false,"error":"Database busy or unavailable, try again later."})", J};
+    case M_401: return {401, R"({"ok":false,"error":"Invalid, revoked or expired API token."})", J};
+    case M_413_ONCE: srvMode = M_OK; return {413, R"({"ok":false,"error":"Too many rows."})", J};
+    case M_400_ONCE: srvMode = M_OK; return {400, R"x({"ok":false,"error":"rows[0]: bad value (test)"})x", J};
+    case M_TIMEOUT: return {HTTPC_ERROR_READ_TIMEOUT, "", ""};
+    case M_HTML: return {200, "<!doctype html><title>Welcome</title>", "text/html; charset=utf-8"};
+    default: break;
+  }
+  JsonDocument d;
+  if (deserializeJson(d, r.body)) return {400, R"({"ok":false,"error":"Body is not valid JSON."})", J};
+  int stored = 0, dup = 0;
+  for (JsonObject row : d["rows"].as<JsonArray>()) (srvStored.insert(row["uptime_ms"].as<uint32_t>()).second ? stored : dup)++;
+  char b[200];
+  snprintf(b, sizeof b, R"({"ok":true,"stored":%d,"duplicates":%d,"rejected":0,"rejected_reasons":{},"server_time":"%s"})",
+           stored, dup, SRV_TIME);
+  return {200, b, J};
+}
+static size_t srvRequests() { return g_http.log.size(); }
+#endif
 
 static void http(const char* method, const char* path, const char* body = "", bool auth = true) {
   web.request(method, path, body, auth, auth ? sessionCookie : std::string());
@@ -96,11 +132,60 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0; bool did[64] = {};
+  uint32_t nextSensor = 0, nextSrv = 0; bool did[80] = {};
+#if SERVER_UPLOAD_ENABLED
+  g_http.reply = fakeServer;
+#endif
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
     if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+#if SERVER_UPLOAD_ENABLED
+    if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }   // the upload task: every 200 ms
+    if (at(3, 50)) {                                                    // Settings > Data server
+      http("POST", "/api/server", R"({"enabled":true})");             // no URL / token yet
+      http("POST", "/api/server", R"({"url":"ftp://data.example.com"})");
+      http("POST", "/api/server", R"({"interval_s":5})");
+      http("POST", "/api/server", R"({"token":"has space in it"})");
+      if (srvRequests()) { fprintf(stderr, "upload before it was switched on\n"); return 1; }
+      std::string ok = std::string(R"({"enabled":true,"url":"https://data.example.com/icesense/","token":")") + SRV_TOKEN +
+                       R"(","interval_s":10})";
+      http("POST", "/api/server", ok.c_str());
+      srvStep(g_millis);                                                 // the kick: a round right away
+      if (srvRequests() != 1 || g_set_time_ms != 1797156900000LL || g_http.tlsBundle != srvCaBundle || g_http.tlsInsecure ||
+          g_http.tlsHandshakeS != SERVER_TLS_TIMEOUT_S) {
+        fprintf(stderr, "first upload: %zu requests, clock %lld, TLS bundle %d insecure %d\n", srvRequests(),
+                (long long)g_set_time_ms, g_http.tlsBundle == srvCaBundle, g_http.tlsInsecure);
+        return 1;
+      }
+      http("GET", "/api/state");                                         // clock source "server"
+      http("POST", "/api/server", R"({"url":"https://data.example.com/icesense"})");   // token kept when left out
+      http("GET", "/api/server");
+    }
+    if (at(17, 51)) http("GET", "/api/server");                         // WiFi down since 16 s
+    if (at(30, 52)) {                                                    // "Test" button: ping in the upload task
+      http("POST", "/api/server/test");
+      srvStep(g_millis);
+      http("GET", "/api/state");
+    }
+    if (at(40, 53)) {                                                    // insecure switch: no certificate check
+      http("POST", "/api/server", R"({"insecure":true})");
+      srvStep(g_millis);
+      const bool insecure = g_http.tlsInsecure;
+      http("POST", "/api/server", R"({"insecure":false})");
+      srvStep(g_millis);
+      if (!insecure || g_http.tlsInsecure || g_http.tlsBundle != srvCaBundle) { fprintf(stderr, "insecure TLS switch not applied\n"); return 1; }
+    }
+    if (at(100, 54)) srvMode = M_500;
+    if (at(175, 55)) srvMode = M_OK;
+    if (at(220, 56)) srvMode = M_TIMEOUT;
+    if (at(235, 57)) srvMode = M_OK;
+    if (at(258, 58)) srvMode = M_401;
+    if (at(500, 59)) srvMode = M_413_ONCE;                               // token fixed on the server; first batch too big
+    if (at(600, 60)) srvMode = M_400_ONCE;
+    if (at(612, 61)) srvMode = M_HTML;                                   // URL now points at a web page
+    if (at(614, 62)) http("GET", "/api/state");
+#endif
     if (at(1, 0))  { http("GET", "/api/state"); http("POST", "/api/baseline"); }   // LED still "no baseline"; then captured
     if (at(2, 18)) http("POST", "/api/log", R"({"interval_s":10,"retention_h":1})");
     if (at(3, 19)) { http("POST", "/api/log", R"({"interval_s":1})"); http("POST", "/api/log", R"({"enabled":"yes"})");
@@ -281,6 +366,27 @@ int main() {
     }
     if (at(639, 37)) http("POST", "/api/restart");                                  // restarts 1.5 s later = after the run
     if (at(631, 22)) http("GET", "/api/log.csv");
+#if SERVER_UPLOAD_ENABLED
+    if (at(631, 63)) {                                                   // phone relay, right after the log download
+      http("GET", "/api/phone-relay?since=all");
+      FILE* f = fopen("relay.txt", "w");
+      fwrite(web.out.data(), 1, web.out.size(), f); fclose(f);
+      FILE* h = fopen("relay_headers.txt", "w");
+      fwrite(web.headers.data(), 1, web.headers.size(), h); fclose(h);
+      http("GET", "/api/phone-relay");                                   // since=last without an ack: everything
+      size_t p = web.headers.find("X-Relay-Last: ");
+      if (p == std::string::npos) { fprintf(stderr, "relay: no X-Relay-Last header\n"); return 1; }
+      uint32_t b = 0, u = 0;
+      sscanf(web.headers.c_str() + p + 14, "%u:%u", &b, &u);
+      char ack[80];
+      snprintf(ack, sizeof ack, R"({"boot":%u,"uptime_ms":%u})", b, u);
+      http("POST", "/api/phone-relay/ack", ack);
+      http("POST", "/api/phone-relay/ack", R"({"boot":"x"})");
+      http("GET", "/api/phone-relay?since=last");                        // nothing new since the ack
+      http("GET", "/api/phone-relay", "", false);                        // login needed
+    }
+    if (at(632, 64)) http("GET", "/api/server");
+#endif
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }
     if (at(5, 1))  http("POST", "/api/baseline");
     if (at(6, 2))  http("GET", "/api/state", "", false);                           // no credentials -> 401
@@ -327,5 +433,17 @@ int main() {
     return 1;
   }
   fclose(httpLog);
+#if SERVER_UPLOAD_ENABLED
+  FILE* up = fopen("upload.jsonl", "w");                               // every request to the fake server
+  for (const HttpReq& r : g_http.log) {
+    JsonDocument d;
+    d["t"] = r.ms; d["method"] = r.method; d["url"] = r.url; d["code"] = r.code; d["new_conn"] = r.newConn; d["reply"] = r.reply;
+    for (auto& kv : r.headers) d["headers"][kv.first] = kv.second;
+    if (r.body.empty()) d["body"] = nullptr; else d["body"] = serialized(r.body);
+    std::string line; serializeJson(d, line);
+    fprintf(up, "%s\n", line.c_str());
+  }
+  fclose(up);
+#endif
   return 0;
 }

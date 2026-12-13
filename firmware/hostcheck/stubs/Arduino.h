@@ -82,6 +82,7 @@ struct EspStub {
   uint32_t freeHeap = 180000;                   // the harness lowers it to test the low-heap restart
   uint32_t getFreeHeap() { return freeHeap; }
   uint32_t getMinFreeHeap() { return 150000; }
+  uint32_t getMaxAllocHeap() { return freeHeap > 70000 ? freeHeap - 70000 : 0; }   // largest free block
   uint32_t getCpuFreqMHz() { return 240; }
   uint64_t getEfuseMac() { return 0xa4cf12345678ULL; }
   void restart() { fprintf(stderr, "[esp] restart requested\n"); }

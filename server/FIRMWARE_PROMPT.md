@@ -1,5 +1,9 @@
 # Prompt for the firmware thread: upload to the IceSense data server + phone relay
 
+> **Status: implemented** in firmware 0.10.0 (branch `feat/server-upload`): `firmware/lib/serverlink/`, the
+> "data server upload" section of `main.cpp`, Settings cards *Data server* and *Phone relay*. Differences from this
+> text: the relay position is NVS `rly_boot` + `rly_up`; the status LED does not show upload errors. Kept as the spec.
+
 Everything below the line is the prompt. Start it from the IceSense repo root on `main` (`cbg` is defined in your
 global CLAUDE.md):
 
@@ -123,7 +127,7 @@ In short:
 Browsers allow no background sync on a plain-http page, so uploading works only while the board's page stays open
 on the phone. Hence the page keeps the data in IndexedDB and retries.
 
-1. **`GET /api/relay?since=last|all`** (logged in): streams signed relay lines built from the flash data log
+1. **`GET /api/phone-relay?since=last|all`** (logged in): streams signed relay lines built from the flash data log
    (`dataLog.stream()`), oldest first, chunked like `/api/log.csv`. It answers 409 if `!timeSynced()`; the page
    syncs the clock from the phone first (`syncClock()` already exists).
    - Parse each log line (`LOG_CSV_HEADER`: `boot,uptime_s,time_utc,trigger,` + `CSV_ROW_HEADER`; rows written
@@ -141,14 +145,14 @@ on the phone. Hence the page keeps the data in IndexedDB and retries.
    - Put the HMAC into a small portable C++ helper in `lib/serverlink/` (with its own SHA-256 for the host build)
      and test it against Python `hmac` in pytest.
    - Response headers: `X-Relay-Rows`, `X-Relay-Lines`, and `X-Relay-Last: <boot>:<uptime_ms>`.
-2. **`POST /api/relay/ack {boot, uptime_ms}`**: the page calls it after it has stored the lines (IndexedDB or file).
+2. **`POST /api/phone-relay/ack {boot, uptime_ms}`**: the page calls it after it has stored the lines (IndexedDB or file).
    The board saves it in NVS `rly_pos` (a 12-byte blob or two keys). `since=last` starts after it. "Everything"
    resends the whole log; the server drops the duplicates.
 3. **Page card "Phone relay"** (Settings, next to Data server; shown when `srv_url` and a token are set):
    - Explain it in one sentence: "No internet here? Download the log to this phone; it is sent to the data server as
      soon as the phone is online — keep this page open."
    - **Send via this phone**:
-     - fetch `/api/relay?since=last`, store the lines in IndexedDB (database per origin: note that
+     - fetch `/api/phone-relay?since=last`, store the lines in IndexedDB (database per origin: note that
        `http://icesense.local` and `http://192.168.4.1` are different origins), then ack;
      - then try `POST {srv_url}/api/relay.php` in groups of ≤ 50 lines / ≤ 1 MB (like `server/assets/import.js`);
      - delete lines from IndexedDB once their reply is `ok` or a non-retryable 400;
@@ -169,7 +173,7 @@ on the phone. Hence the page keeps the data in IndexedDB and retries.
 
 - `simulator/device.py`:
   - mirror `GET/POST /api/server` and the status block;
-  - add `GET /api/relay` + `POST /api/relay/ack`, signing with `--token`;
+  - add `GET /api/phone-relay` + `POST /api/phone-relay/ack`, signing with `--token`;
   - add optional `--server-url URL --token AT-…` that really POSTs the simulated windows to a server, so the cards
     can be tried end to end against `php -S` without a board.
   - `tests/test_simulator.py`: cover them.

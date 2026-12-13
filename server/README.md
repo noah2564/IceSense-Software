@@ -10,8 +10,8 @@ A small PHP + SQLite web app that collects data from IceSense boards, charts it 
 It needs no build step, no Composer and no database server: upload the folder to any PHP host.
 The login system is the reusable `loginpage` template; its own documentation is in [AUTH_README.md](AUTH_README.md).
 
-> The board side (upload + relay) is not in the firmware yet; it is specified in
-> [FIRMWARE_PROMPT.md](FIRMWARE_PROMPT.md). Until then, `tools/send_sample.py` plays the board.
+> The board side is in the firmware since 0.10.0 (`firmware/lib/serverlink/`, spec: [FIRMWARE_PROMPT.md](FIRMWARE_PROMPT.md)).
+> `tools/send_sample.py` and the simulator (`python -m simulator.device --upload`) still play a board for host tests.
 
 ## Requirements
 
@@ -39,8 +39,9 @@ The login system is the reusable `loginpage` template; its own documentation is 
 5. **Token for a board**: **Users & tokens** → *Tokens* → type **API** → label it (e.g. "Cold room 2") →
    *Create*. Copy the `AT-…` token now (only a hash is stored).
 6. **Board**: on the board's page, open **Settings → Data server**, then enter the address
-   (`https://<your-site>/icesense`) and the token. Press *Test*, then enable the upload. The board shows up on
-   the Dashboard after its first batch.
+   (`https://<your-site>/icesense`) and the token. Press *Test connection*, then set *Upload* to on and *Save*. The
+   board shows up on the Dashboard after its first batch. Without internet on site: Settings → *Phone relay* →
+   *Send via this phone* (the page uploads once the phone is online) or *Save file* for the Import page.
 
 Test the host before any board exists, from the repo root (needs Python 3):
 
@@ -163,6 +164,9 @@ python -m pytest tests/test_server.py                        # end-to-end tests 
 | Board gets 401 "no token in request" | The host drops `Authorization`; the board also sends `X-Api-Token`, so check that `.htaccess` was uploaded (hidden file!) |
 | Board gets 403 "belongs to another token" | The board got a new token (not a rotated one): Devices → *Release token* |
 | 403 "needs https" | Use the `https://` address in the board's settings |
+| Board: "cannot connect (server name, internet access or TLS certificate)" | Check the address and the factory network's internet access. The board trusts the public CAs built into the firmware (Mozilla list); a self-made certificate needs *Server certificate: not checked* |
+| Board: "the reply is not from the IceSense data server" | The address points at another page (wrong folder): use the folder that contains `api/` |
+| Board: windows "lost" | It was offline for more than 30 min (its buffer); the data log keeps them: send them with the phone relay |
 | "Too many failed attempts" | 5 failures from one address in 15 min (wrong passwords, tokens or relay signatures). Wait, or delete the `login_fail` rows in `auth.sqlite` |
 | Relay "signature does not match" | The token was revoked or replaced after the file was saved: save a new file on the board |
 | Times are off by hours on the dashboard | Charts use the browser's time zone; the export uses UTC (`time_utc`) |

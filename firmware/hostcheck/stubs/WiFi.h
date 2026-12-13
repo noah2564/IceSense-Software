@@ -12,7 +12,11 @@ typedef int wl_status_t;
 #define WIFI_AUTH_OPEN 0
 #define WIFI_SCAN_RUNNING (-1)
 #define WIFI_SCAN_FAILED (-2)
-struct WiFiClient {};
+struct WiFiClient {             // HTTPClient stub marks the connection open/closed (keep-alive check)
+  bool open = false;
+  virtual ~WiFiClient() {}
+  virtual void stop() { open = false; }
+};
 enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_DISCONNECTED = 5, ARDUINO_EVENT_MAX };
 struct arduino_event_info_t { struct { uint8_t reason; } wifi_sta_disconnected; };
 typedef arduino_event_id_t WiFiEvent_t;

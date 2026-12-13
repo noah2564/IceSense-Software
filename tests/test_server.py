@@ -503,3 +503,65 @@ def test_viewer_cannot_manage_devices(srv):
     assert st == 403
     st, _, j = v.json("GET", "api/series.php?device=esp32-test000001")
     assert st == 200
+
+
+# ---------------------------------------------------------------- firmware side: lib/serverlink and the simulator
+
+FW_TOKEN = "AT-0123456789abcdef0123456789abcdef01234567"   # fixed token of tests/cpp/serverlink_test.cpp
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+def test_firmware_batches_are_accepted(srv, tmp_path):
+    """The exact bytes lib/serverlink writes (live batch + signed relay lines) go into the real server."""
+    lib = REPO / "firmware" / "lib" / "serverlink"
+    exe, relay, live = tmp_path / "serverlink_test", tmp_path / "relay.txt", tmp_path / "live.json"
+    subprocess.run(["g++", "-std=c++11", "-O1", f"-I{lib}", str(REPO / "tests" / "cpp" / "serverlink_test.cpp"),
+                    str(lib / "serverlink.cpp"), "-o", str(exe)], check=True)
+    res = subprocess.run([str(exe), str(relay), str(live)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    with sqlite3.connect(srv.data / "auth.sqlite") as db:   # the test's token, as if made on the admin page
+        db.execute("INSERT INTO kiosk_tokens (label, token_hash, kind) VALUES ('Firmware test', ?, 'api')",
+                   (hashlib.sha256(FW_TOKEN.encode()).hexdigest(),))
+    sent = now_ms()
+    st, _, j = srv.anon.json("POST", "api/ingest.php", live.read_bytes(),
+                             {**bearer(FW_TOKEN), "X-Api-Token": FW_TOKEN, "Content-Type": "application/json"})
+    assert st == 200 and j["stored"] == 1, j
+    [(ts, src)] = srv.rdb("SELECT ts, ts_source FROM readings WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
+    assert src == "server" and abs(ts - (sent - (123456 - 2000))) < 5000    # placed by uptime: no clock on the board
+    st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
+    assert st == 200 and all(x["ok"] for x in j["lines"]) and len(j["lines"]) == 3, j
+    assert j["stored"] + j["rejected"] == 7 and j["stored"] >= 5      # boot-4 rows without a time: no_time
+    st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
+    assert j["stored"] == 0 and j["duplicates"] >= 5                  # sending twice is harmless
+
+
+def test_simulator_uploads_live_and_relays_the_log(srv):
+    """simulator/device.py with --upload against the server, then its phone relay: the log rows are duplicates."""
+    from simulator.device import VirtualDevice
+    tok = re.search(r"\bAT-[A-Za-z0-9_-]+", srv.manage("create-token", "Simulator", "api")).group(0)
+    dev = VirtualDevice(device_id="sim-e2e-001", window_s=2.0)
+    dev.upload = True
+    dev.set_time({"epoch_ms": now_ms()})
+    dev.set_server({"enabled": True, "url": srv.base + "/", "token": tok, "interval_s": 10})
+    dev.server_test()
+    for _ in range(150):
+        dev.tick()
+    for _ in range(4):          # 100 rows per POST; a full batch makes the next round due at once
+        dev.upload_step()
+    s = dev.server_json()
+    assert s["test"] == {"state": "ok", "message": 'Server reached, token "Simulator" accepted.'}
+    assert s["state"] == "ok" and s["sent_rows"] == 150 and s["queued_rows"] == 0 and s["lost_rows"] == 0, s
+    rows = srv.rdb("SELECT uptime_ms, ts_source FROM readings WHERE device_id = 'sim-e2e-001' ORDER BY uptime_ms")
+    assert len(rows) == 150 and {r[1] for r in rows} == {"device"}
+    assert [r[0] for r in rows] == [round(i * 2000) for i in range(150)]
+    text, hdr = dev.phone_relay("all")
+    st, _, j = srv.anon.json("POST", "api/relay.php", text, {"Content-Type": "text/plain"})
+    assert st == 200 and j["stored"] == 0 and j["duplicates"] == int(hdr["X-Relay-Rows"]) > 0, j
+    # a wrong token on the device: the server says so, the rows stay queued on the device
+    dev.set_server({"token": "AT-not-a-real-token-000000"})
+    for _ in range(5):
+        dev.tick()
+    dev.upload_step()
+    s = dev.server_json()
+    assert s["state"] == "error" and s["last_http"] == 401 and s["queued_rows"] == 5 and s["retry_in_s"] > 200
+
