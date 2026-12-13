@@ -188,6 +188,12 @@
   next to them (committed). Each must stay ONE A4 page: check the page count after edits (pypdf).
 - Update them with any user-visible change (LED scheme, page tabs, API, version in the header).
 
+## Firmware overview (docs/firmware.md, 2026-12-13)
+- Standalone "how it works" for the team: file map, main.cpp section map, Mermaid block flowcharts (big picture,
+  setup, sensor task, processWindow, icedetect classify), upload task + phone relay, storage/NVS keys, safety nets, timing, where to change what.
+  Written for FW 0.10.0 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
+  file layout change. Mermaid labels are all quoted (`A["..."]`); never use `end` as a node id.
+
 ## Watchdog / self-restart (feat/watchdog)
 - Task watchdog (IDF 4.4 API `esp_task_wdt_init(s, panic)`, re-init allowed) armed by `wdtArm()` at the end of
   setup() (after the slow LittleFS steps) with `WDT_TIMEOUT_S` 60 s: loop() checks in each pass (`wdtLoopAlive()`), the

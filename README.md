@@ -19,6 +19,7 @@ pio run -t upload && pio run -t uploadfs                         # firmware, the
 Join WiFi `icesense-xxxx` (password in `secrets.h`), open http://192.168.4.1/ (user `service`). Clean and dry sensor -> "Capture baseline".
 One-page manuals: [technician](docs/manual/technician.pdf) (on site, passwords left blank to write in) and
 [lab / project team](docs/manual/lab.pdf); sources are the `.html` files next to them, `docs/manual/build.sh` prints them.
+How the firmware works inside (file map, flowcharts, timing, where to change what): [docs/firmware.md](docs/firmware.md).
 Use the DevKit's **UART** USB port. The firmware uses its own partition table (`partitions_icesense.csv`: one 3 MB app
 slot, ~4.6 MB LittleFS for the data log, 256 KB LittleFS for the web page), so after switching to it run both
 commands once.
@@ -149,4 +150,4 @@ python -m simulator.device --upload --server-url http://127.0.0.1:8080 --token A
 ## Research phase
 `docker compose -f lab/docker-compose.yml up -d`, set `MQTT_ENABLED 1`, then `python lab/logger.py`, later `python lab/replay.py data/windows.csv`.
 
-Docs: `docs/architecture.md`, `docs/outputs.md`. Status: thresholds are placeholders, thickness uncalibrated, not yet run on hardware.
+Docs: `docs/firmware.md` (firmware overview), `docs/architecture.md`, `docs/outputs.md`. Status: thresholds are placeholders, thickness uncalibrated, not yet run on hardware.
