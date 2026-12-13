@@ -19,6 +19,11 @@ the technician's phone, which forwards it later), and can optionally publish ove
 ## 2. Big picture
 
 ```mermaid
+---
+config:
+  look: classic
+  theme: neutral
+---
 flowchart LR
   subgraph HW["Hardware"]
     FDC["FDC2214<br/>capacitance<br/>Wire1 0x2B"]
@@ -135,6 +140,11 @@ The file is split by `// ======` banner comments, in this order:
 ## 4. Boot: `setup()`
 
 ```mermaid
+---
+config:
+  look: classic
+  theme: neutral
+---
 flowchart TD
   A(["Power on or reset"]) --> B["Console ring: keep it after a reset,<br/>clear it after power-on or brownout"]
   B --> C["LED dim white = starting<br/>heater pin and relay pin OFF"]
@@ -162,6 +172,11 @@ Things worth knowing:
 ### Sensor task: every 100 ms
 
 ```mermaid
+---
+config:
+  look: classic
+  theme: neutral
+---
 flowchart TD
   A["Start: both I2C buses at 400 kHz,<br/>check each sensor, configure FDC2214"] --> B
   B["Check in with the watchdog"] --> C["FDC2214: wait for a conversion<br/>max 20 ms, read the 28-bit code"]
@@ -184,6 +199,11 @@ reason (first one, on a change of reason, then at most every 10 s).
 ### Main loop: each window → result (`processWindow()`)
 
 ```mermaid
+---
+config:
+  look: classic
+  theme: neutral
+---
 flowchart TD
   A["RawWindow from the queue"] --> B["Resistance, per side:<br/>mean volts to ohm with the divider model"]
   A --> C["Capacitance change vs the baseline:<br/>dC% = ((base / code)² − 1) × 100"]
@@ -211,6 +231,11 @@ flowchart TD
 Each window, `classify()` picks a raw state from two inputs: `dC%` (absolute value) and `res_log10`.
 
 ```mermaid
+---
+config:
+  look: classic
+  theme: neutral
+---
 flowchart TD
   A{"Baseline captured and<br/>capacitance samples in the window?"} -- no --> U["UNKNOWN"]
   A -- yes --> B{"Previous state solid<br/>AND liquid AND deposit?"}
