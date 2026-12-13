@@ -232,7 +232,7 @@
   one line, 24 h. `.container > * {min-width:0}` keeps phones from scrolling sideways.
 - `api/series.php` buckets (AVG, MAX for heater/defrost), null row + `gaps` at holes > max(3 buckets, 180 s);
   states from `LAG()`, exact. Export = data-log columns + `device_id,time_source`.
-- Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 18 steps
+- Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 22 steps
   in file order sharing one server. On this Mac: `PATH="$HOME/.config/herd-lite/bin:$PATH"` (PHP 8.4) or
   `PHP=/Applications/XAMPP/xamppfiles/bin/php` (8.2): both pass. `server/tools/send_sample.py` fakes a board
   (live, `--live`, `--no-clock`, `--relay-file`, `--relay-post`); it logs to stderr.
@@ -270,9 +270,12 @@
   two e2e steps: real serverlink bytes (C++ test writes `relay.txt` + live batch) and the simulator, against php -S.
 - Size: flash 1.19 MB of 3 MB (37.8 %). Not yet run on the board: check the "[server] upload task: N bytes stack left,
   heap ..." console line after the first upload (TLS needs ~40-50 kB heap without PSRAM).
+- Open: board test; LED decision (ask the user); MQTT has no server-status fields. `feat/server-upload` is stacked on
+  `fix/data-server-review` (4fce70d), so shipping it ships both.
 
 ## Build / test
-- Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`).
+- Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`; a new worktree has none, it is
+  git-ignored: copy it from the main checkout, never commit it). macOS has no `timeout` command.
 - `firmware/hostcheck/run.sh` compiles the real main.cpp against `stubs/` (incl. its own `stubs/secrets.h`, found
   before `include/secrets.h`) and replays a frost cycle; needs `jsonschema`. When main.cpp uses a new Arduino API,
   extend the stub, never `#ifdef` main.cpp. Build outputs there are git-ignored.
