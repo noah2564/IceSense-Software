@@ -91,8 +91,8 @@
 #define LOG_MOUNT_PATH            "/logfs"
 #define LOG_DIR                   "/log"
 #define LOG_DEFAULT_ENABLED       1
-#define LOG_DEFAULT_INTERVAL_S    60      // 2..3600 s
-#define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full
+#define LOG_DEFAULT_INTERVAL_S    5       // 2..3600 s; at 2 s windows 5 s gives a row every 6 s (rounded up, see above)
+#define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full (at 5 s: ~3 days)
 #define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free on the log partition for LittleFS itself (and console files)
 // Columns of one window, shared by the data log and the chart history (/api/history.csv).
 #define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \

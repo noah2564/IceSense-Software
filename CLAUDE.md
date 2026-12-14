@@ -41,6 +41,9 @@
 - Changing a partition's size under an existing LittleFS makes esp_littlefs assert at mount (it can grow,
   not shrink) -> boot loop. `dropOversizedFs()` + `lib/lfsguard` read the superblock and erase it first, so the
   partition gets formatted (content lost). Seen on the board after the logfs/spiffs split (1248 > 1184 blocks).
+- Default interval 5 s (`LOG_DEFAULT_INTERVAL_S`, user 2026-12-14; was 60). `markPeriodic()` takes the window's time,
+  so with 2 s windows rows land every 6 s, and ~3 days fill `logfs` before the 7-day retention: the free-flash trim
+  is the normal path now. NVS `log_int` wins: boards that ever saved settings keep their stored interval.
 - Simulator mirrors `/api/log*` and `/api/time` in memory; keep firmware, simulator and `tests/test_simulator.py` in step.
 - Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
   touch the PC clock.

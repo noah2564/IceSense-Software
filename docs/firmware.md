@@ -263,7 +263,8 @@ upload back-off (so a boot loop cannot hammer the server).
 not uploaded within 30 min are lost to the live upload, but still in the data log), login sessions (4), output-test
 state, the MQTT out queue (20 messages).
 
-**Data log**: one CSV row per interval (default 60 s, 2-3600 s), plus one at every state or defrost change; the first
+**Data log**: one CSV row per interval (default 5 s, 2-3600 s; rounded up to the window grid, so a row every 6 s at 2 s
+windows, ~3 days fit in `logfs`), plus one at every state or defrost change; the first
 row after power-up is marked `boot`. Retention default 7 days, counted in records (the device often has no clock);
 the oldest whole segment files are deleted first, also when free flash drops below 64 kB. Columns:
 `boot, uptime_s, time_utc, trigger, state, state_name, thickness_mm, defrost_request, heater_on, cap_delta_pct,
@@ -392,7 +393,7 @@ messages wait in RAM while offline.
 | ESP32 chip temperature | 1 s | `CHIP_TEMP_INTERVAL_MS` |
 | LED frame | 20 ms | `LED_SERVICE_MS` |
 | Console saved to flash (opt-in) | 2 s | `CONSOLE_FLUSH_MS` |
-| Data log row | 60 s + every change | web page, `LOG_DEFAULT_INTERVAL_S` |
+| Data log row | 5 s (6 s at 2 s windows) + every change | web page, `LOG_DEFAULT_INTERVAL_S` |
 | MQTT status | 60 s | `STATUS_INTERVAL_S` |
 | Data-server upload round | 30 s (10-300 s) | web page, `SERVER_INTERVAL_DEFAULT_S` |
 | WiFi reconnect | 10 s × 6, then 60 s | `STA_RETRY_*` |

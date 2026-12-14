@@ -69,8 +69,10 @@ no baseline or a red code), **Off** (only the power-on sequence and ~15 s, and 1
 ### Data log on the device
 The device logs to its own flash partition (LittleFS, label `logfs`) and keeps the log across power cycles: one CSV record per interval plus one
 at every state or defrost change; the first record after power-up is marked `boot`. Interval (2-3600 s, default
-60 s), retention (1-8784 h, default 7 days) and on/off are set on the web page (Settings, "Data log on the device") and stored
-in NVS. At 60 s the ~4.6 MB partition holds about 5 weeks. Retention counts logged time: without a battery-backed
+5 s), retention (1-8784 h, default 7 days) and on/off are set on the web page (Settings, "Data log on the device") and stored
+in NVS. Rows are written at most once per detection window, so the interval is rounded up to the window grid: 5 s at
+2 s windows gives a row every 6 s. At that rate the ~4.6 MB partition holds about 3 days, so free flash, not the 7-day
+retention, decides what is kept (oldest segments are deleted first); at 60 s it holds about 5 weeks. Retention counts logged time: without a battery-backed
 clock, power-off time is not counted. Wall-clock time comes from NTP when the device is on a WiFi network, otherwise
 from the technician's browser when the page is opened; records without a set clock have an empty `time_utc` but
 always carry `boot` and `uptime_s`. `pio run -t uploadfs` only rewrites the web partition and keeps the log; flashing a different partition table
