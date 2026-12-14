@@ -59,7 +59,7 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
 .kv span{color:var(--mut);font-size:13px}
 .stale .kv{opacity:.5}
 .set{padding:10px 0;border-top:1px solid var(--line)}.set:first-of-type{border-top:none}
-.out{display:grid;grid-template-columns:130px auto 1fr;gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.out{display:grid;grid-template-columns:170px auto 1fr;gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 @media(max-width:560px){.out{grid-template-columns:1fr auto}.out .mut{grid-column:1/-1}}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button{border:none;border-radius:0;border-left:1px solid var(--line);padding:5px 14px}
@@ -101,7 +101,8 @@ details.help p{margin:8px 0 2px}
     <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit">log10 &Omega;</span></b></div>
     <div class="row"><span>Main PCB temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Capacitive temperature</span><b><span id="capT">&ndash;</span> &deg;C</b></div>
-    <div class="row"><span>Board heater</span><b id="heat">&ndash;</b></div>
+    <div class="row"><span>Main PCB heater</span><b id="heat">&ndash;</b></div>
+    <div class="row"><span>Capacitive heater</span><b id="heatCap">&ndash;</b></div>
   </section>
 </div>
 
@@ -174,7 +175,8 @@ details.help p{margin:8px 0 2px}
 <section class="card">
   <h2>Output test</h2>
   <div class="mut" style="margin-top:4px">Switch the outputs by hand to check the wiring. Not saved: each output goes back to automatic by itself (time left shown next to it) or at a restart.</div>
-  <div class="out"><b>Board heater</b><span class="seg" data-out="heater"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oHeater">&ndash;</span></div>
+  <div class="out"><b>Main PCB heater</b><span class="seg" data-out="heater"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oHeater">&ndash;</span></div>
+  <div class="out"><b>Capacitive PCB heater</b><span class="seg" data-out="cap_heater"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oCapHeater">&ndash;</span></div>
   <div class="out"><b>Relay</b><span class="seg" data-out="relay"><button data-mode="auto">Auto</button><button data-mode="on">On</button><button data-mode="off">Off</button></span><span class="mut" id="oRelay">&ndash;</span></div>
   <div class="msg" id="oMsg"></div>
 </section>
@@ -296,6 +298,9 @@ function hms(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/6
 const clockText=(c,u="")=>c.utc?c.utc.replace("T"," ").replace("Z","")+u+" ("+c.source+")":null;   // "2026-12-10 08:15:02 UTC (ntp)"
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 
+// Two heaters, each on its own PCB's temperature sensor: [state key, Overview id, Output-test id, name, config.h suffix, sensor]
+const HEATERS=[["heater","heat","oHeater","Main PCB heater","MAIN","main PCB"],
+  ["cap_heater","heatCap","oCapHeater","Capacitive PCB heater","CAP","capacitive PCB"]];
 function render(s){
   cur=s;
   $("dev").textContent=s.device_id+(s.simulated?" (simulator)":"");
@@ -314,8 +319,8 @@ function render(s){
   $("res").textContent=fmt(s.raw.res_log10,2);
   $("temp").textContent=fmt(s.raw.temp_c,1);
   $("capT").textContent=fmt(s.cap_temp_c,1);
-  const h=s.heater;
-  $("heat").textContent=(h.on?"on":"off")+(h.manual?" (manual test)":!h.enabled?" (disabled)":"");
+  for(const[k,id]of HEATERS){const h=s[k];
+    $(id).textContent=!h.fitted?"not fitted":(h.on?"on":"off")+(h.manual?" (manual test)":!h.enabled?" (disabled)":"");}
   $("baseBanner").hidden=s.baseline.captured;
   $("base").textContent=s.baseline.captured?"captured ("+Math.round(s.baseline.cap_counts)+" counts)":"NOT captured";
   $("base").className=s.baseline.captured?"":"warn";
@@ -357,16 +362,19 @@ $("bRelay").onclick=async()=>{
 // ---- output test: POST /api/manual {output, mode}; RAM only on the device, back to auto after MANUAL_OUTPUT_MS (config.h)
 const mins=s=>s>=60?Math.ceil(s/60)+" min":s+" s";
 function renderOut(s){
-  const h=s.heater,r=s.relay;
+  const r=s.relay;
   const seg=(out,mode,off)=>document.querySelectorAll(`.seg[data-out=${out}] button`).forEach(x=>{x.className=x.dataset.mode===mode?"on":"";x.disabled=off;});
-  seg("heater",h.manual||"auto",false);
-  let t=h.on?"ON":"off";
-  if(h.manual){t+=` · manual, automatic again in ${mins(h.manual_left_s)}`;
-    if(h.manual==="on"&&!h.on)t+=` · held off: no temperature reading, or at the ${h.hard_max_c} °C limit`;}
-  else if(!h.enabled)t+=" · thermostat disabled (HEATER_ENABLED in config.h)";
-  else t+=` · thermostat: on below ${h.on_below_c} °C, off above ${h.off_above_c} °C`;
-  if(h.temp_c!=null)t+=` · now ${fmt(h.temp_c,1)} °C`;
-  $("oHeater").textContent=t;
+  for(const[k,,oid,name,cfg,sensor]of HEATERS){const h=s[k];
+    seg(k,h.manual||"auto",!h.fitted);
+    if(!h.fitted){$(oid).textContent=`No ${name.toLowerCase()} on this board (PIN_HEATER_${cfg} in config.h).`;continue;}
+    let t=h.on?"ON":"off";
+    if(h.manual){t+=` · manual, automatic again in ${mins(h.manual_left_s)}`;
+      if(h.manual==="on"&&!h.on)t+=` · held off: no ${sensor} temperature reading, or at the ${h.hard_max_c} °C limit`;}
+    else if(!h.enabled)t+=` · thermostat disabled (HEATER_${cfg}_ENABLED in config.h)`;
+    else t+=` · thermostat on the ${sensor} temperature: on below ${h.on_below_c} °C, off above ${h.off_above_c} °C`;
+    if(h.temp_c!=null)t+=` · now ${fmt(h.temp_c,1)} °C`;
+    if(h.on_time_ms!=null)t+=` · on ${hms(h.on_time_ms/1000)} in total since boot`;
+    $(oid).textContent=t;}
   seg("relay",r.manual||"auto",!r.fitted);
   $("oRelay").textContent=!r.fitted?"No relay output on this board (PIN_RELAY in config.h).":
     (r.on?"ON":"open")+(r.manual?` · manual, automatic again in ${mins(r.manual_left_s)}`:r.enabled?" · automatic: closes while a defrost is requested":" · automatic switching disabled (Overview, Commissioning)");
@@ -374,7 +382,7 @@ function renderOut(s){
 document.querySelectorAll(".seg[data-out] button").forEach(x=>x.onclick=async()=>{
   const out=x.parentNode.dataset.out,mode=x.dataset.mode;
   if(out==="relay"&&mode==="on"&&!confirm("Close the relay now? A connected defrost controller will start a defrost."))return;
-  try{const s=await api("/api/manual",{output:out,mode}),n=out==="relay"?"Relay":"Heater";render(s);
+  try{const s=await api("/api/manual",{output:out,mode}),n=out==="relay"?"Relay":HEATERS.find(h=>h[0]===out)[3];render(s);
     say("oMsg",mode==="auto"?n+" back to automatic.":n+" forced "+mode+" for "+Math.round(s[out].manual_left_s/60)+" min.");}
   catch(e){say("oMsg","Rejected: "+e.message,true);}
 });

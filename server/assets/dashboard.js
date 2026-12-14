@@ -21,7 +21,10 @@
         { key: 'captemp', label: 'Capacitive', color: '--series-2' },
         { key: 'chip', label: 'SoC', color: '--series-3' },
     ];
-    const LANES = ['State', 'Defrost', 'Heater'];
+    // Timeline lanes below the state band: [series key, colour, label]. Labels must fit the 58 px y axis.
+    const OUT_LANES = [['defrost', '--lane-defrost', 'Defrost'], ['heater', '--lane-heater', 'Main htr'],
+        ['capheater', '--lane-heater', 'Cap htr'], ['relay', '--lane-heater', 'Relay']];
+    const LANES = ['State', ...OUT_LANES.map((x) => x[2])];
 
     let device = devices[0].id;
     let range = { preset: RANGES[localStorage.getItem(RANGE_KEY)] ? localStorage.getItem(RANGE_KEY) : '24h' };
@@ -55,6 +58,13 @@
         return h < 48 ? h.toFixed(1) + ' h' : (h / 24).toFixed(1) + ' days';
     }
     const ago = (ms) => fmtDur(Math.max(0, Date.now() - ms)) + ' ago';
+    /** Heater on-time to 0.1 s: "1 h 02 min 03.4 s", "3 min 10.0 s", "12.3 s"; null = no count in the range. */
+    function dur(ms) {
+        if (ms == null) return 'no data';
+        const t = Math.round(ms / 100), h = Math.floor(t / 36000), m = Math.floor((t % 36000) / 600);
+        const s = ((t % 600) / 10).toFixed(1);
+        return h ? `${h} h ${pad(m)} min ${s.padStart(4, '0')} s` : m ? `${m} min ${s.padStart(4, '0')} s` : `${s} s`;
+    }
     const toLocalInput = (ms) => {
         const t = new Date(ms);
         return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()) + 'T' + pad(t.getHours()) + ':' + pad(t.getMinutes());
@@ -153,7 +163,14 @@
         $('t-temp').textContent = l && num(l.temp_c, 1) !== null ? num(l.temp_c, 1) + ' °C' : '–';
         $('t-captemp').textContent = l && num(l.cap_temp_c, 1) !== null ? num(l.cap_temp_c, 1) + ' °C' : '–';
         $('t-chip').textContent = l && num(l.chip_temp_c, 1) !== null ? num(l.chip_temp_c, 1) + ' °C' : '–';
-        $('t-heater').textContent = !l || l.heater_on == null ? '–' : l.heater_on ? 'on' : 'off';
+        const onOff = (v, on = 'on', off = 'off') => (!l || v == null ? '–' : v ? on : off);
+        $('t-heater').textContent = onOff(l && l.heater_on);
+        $('t-capheater').textContent = onOff(l && l.cap_heater_on);
+        $('t-relay').textContent = onOff(l && l.relay_on, 'closed', 'open');
+        const ot = data.on_time || {};
+        $('on-time').textContent = ot.heater == null && ot.cap_heater == null ? '' :
+            'Heater on-time in this range: main PCB ' + dur(ot.heater) + ' · capacitive PCB ' + dur(ot.cap_heater) +
+            ' (exact; × heater power = energy)';
 
         const meta = [];
         if (l) meta.push('Newest reading ' + fmtTime(l.ts, Date.now() - l.ts > 86400e3) + ' (' + ago(l.ts) + ')');
@@ -251,7 +268,7 @@
         };
 
         charts = {};
-        charts.timeline = make('c-timeline', baseOpts(108, {
+        charts.timeline = make('c-timeline', baseOpts(160, {
             series: [{}, { label: 'lanes', stroke: 'transparent', points: { show: false } }],
             scales: { x: { time: true, range: () => [data.from / 1000, data.to / 1000] }, y: { range: [0, 1] } },
             axes: [
@@ -285,12 +302,12 @@
         Object.entries(charts).forEach(([k, u]) => u.setData(d[k]));
     }
 
-    /** The timeline: state colour band, defrost request and heater lanes, drawn on the canvas. */
+    /** The timeline: state colour band, defrost request, heater and relay lanes, drawn on the canvas. */
     function drawLanes(u) {
         if (!data) return;
         const ctx = u.ctx, dpr = devicePixelRatio || 1;
         const { left, top, width, height } = u.bbox;
-        const gap = 4 * dpr, laneH = (height - 2 * gap) / 3;
+        const gap = 4 * dpr, laneH = (height - (LANES.length - 1) * gap) / LANES.length;
         const X = (ms) => u.valToPos(ms / 1000, 'x', true);
         const laneY = (i) => top + i * (laneH + gap);
 
@@ -306,9 +323,10 @@
             ctx.fillStyle = stateColor(st[i][1]);
             ctx.fillRect(X(a), laneY(0), Math.max(dpr, X(b) - X(a)), laneH);
         }
-        // Lanes 1-2: defrost request and heater, per bucket (MAX: a short pulse still shows).
+        // Lanes 1-4: defrost request, heaters, relay, per bucket (MAX: a short pulse still shows).
         const s = data.series, half = s.bucket_ms / 2;
-        [['defrost', '--lane-defrost', 1], ['heater', '--lane-heater', 2]].forEach(([key, color, lane]) => {
+        OUT_LANES.forEach(([key, color], i) => {
+            const lane = i + 1;
             ctx.fillStyle = css(color);
             let start = null, last = null;
             const flush = () => {
@@ -345,7 +363,7 @@
             item.append(sw, STATE_NAMES[k]);
             sl.append(item);
         });
-        [['Defrost request', '--lane-defrost'], ['Heater on', '--lane-heater']].forEach(([label, v]) => {
+        [['Defrost request', '--lane-defrost'], ['Heater on / relay closed', '--lane-heater']].forEach(([label, v]) => {
             const item = el('span');
             const sw = el('span', null, 'sw');
             sw.style.setProperty('--sw', css(v));
@@ -413,7 +431,9 @@
         if (num(s.res[i], 2) !== null) add(num(s.res[i], 2), 'log₁₀ R');
         TEMP_SERIES.forEach((x) => { if (num(s[x.key][i], 1) !== null) add(num(s[x.key][i], 1) + ' °C', x.label, x.color); });
         if (s.defrost[i] === 1) add('defrost', 'requested');
-        if (s.heater[i] != null) add(s.heater[i] ? 'on' : 'off', 'heater');
+        if (s.heater[i] != null) add(s.heater[i] ? 'on' : 'off', 'main PCB heater');
+        if (s.capheater[i] != null) add(s.capheater[i] ? 'on' : 'off', 'capacitive PCB heater');
+        if (s.relay[i] != null) add(s.relay[i] ? 'closed' : 'open', 'relay');
         out.textContent = '';
         out.append(...parts);
     }

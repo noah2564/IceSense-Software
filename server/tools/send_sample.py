@@ -56,6 +56,9 @@ class Board:
         self.rng = random.Random(seed)
         self.det = Detector()
         self.prev_state = None
+        self.on_ms = [0, 0]           # main / capacitive PCB heater on-time since boot (firmware HeaterNow.onMs)
+        self.was_on = [False, False]
+        self.prev_t = None
 
     def row(self, t_ms: int, clock: bool) -> dict:
         v = scenario.at((t_ms - self.boot_ms) / 1000, self.cycle_s, self.rng)
@@ -65,6 +68,11 @@ class Board:
         trigger = "boot" if self.prev_state is None else ("change" if state != self.prev_state else "periodic")
         self.prev_state = state
         coil = v["temp_c"]
+        on = [coil < 5.0, coil + 3.0 < 5.0]      # each heater on its own PCB temperature
+        if self.prev_t is not None:
+            for i in (0, 1):
+                self.on_ms[i] += (t_ms - self.prev_t) if self.was_on[i] else 0
+        self.prev_t, self.was_on = t_ms, on
         return {
             "uptime_ms": t_ms - self.boot_ms,
             "time_utc": iso(t_ms) if clock else None,
@@ -72,13 +80,17 @@ class Board:
             "state": state,
             "thickness_mm": round(out.thickness_mm, 3),
             "defrost_request": int(out.defrost_request),
-            "heater_on": int(coil < 5.0),
+            "heater_on": int(on[0]),
             "cap_delta_pct": round(cap, 3),
             "cap_counts": round(CAP_BASE_COUNTS / math.sqrt(1 + cap / 100), 1),
             "res_log10": round(res, 4),
             "temp_c": round(22.0 + 0.4 * math.sin(t_ms / 9.0e5) + self.rng.gauss(0, 0.1), 2),
             "chip_temp_c": round(41.0 + self.rng.gauss(0, 0.4), 1),
             "cap_temp_c": round(coil + 3.0, 2),
+            "cap_heater_on": int(on[1]),
+            "relay_on": None,             # no relay fitted
+            "heater_on_time_ms": self.on_ms[0],
+            "cap_heater_on_time_ms": self.on_ms[1],
         }
 
     def batch(self, rows: list, now_ms: int, clock: bool, relay: bool) -> dict:

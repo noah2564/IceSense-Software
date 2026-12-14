@@ -18,7 +18,7 @@
 #define SERVER_INTERVAL_MIN_S     10
 #define SERVER_INTERVAL_MAX_S     300
 #define SERVER_BATCH_ROWS         100     // windows per POST at most (halved after a 413)
-#define SERVER_BODY_BYTES         24576   // JSON buffer of one POST (~270 B per window: ~90 fit), malloc'd per round
+#define SERVER_BODY_BYTES         24576   // JSON buffer of one POST (~350 B per window: ~70 fit), malloc'd per round
 #define SERVER_POSTS_PER_ROUND    20      // after that the rest waits for the next round
 #define SERVER_TIMEOUT_MS         5000    // TCP connect and waiting for the reply
 #define SERVER_TLS_TIMEOUT_S      8       // TLS handshake
@@ -31,7 +31,7 @@
 #define BASELINE_MIN_SAMPLES      10
 #define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~1 min at 2 s; a long
                                           // log download blocks the loop, the sensor task keeps measuring)
-#define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heater, console printf buffers
+#define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heaters, console printf buffers
 #define CHIP_TEMP_INTERVAL_MS     1000UL  // ESP32 on-die temperature sensor read interval (internal_temp_c)
 
 // ---- MCP3426 chip constants (datasheet)
@@ -94,8 +94,13 @@
 #define LOG_DEFAULT_INTERVAL_S    60      // 2..3600 s
 #define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full
 #define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free on the log partition for LittleFS itself (and console files)
-// Columns of one window, shared by the data log and the chart history (/api/history.csv).
+// Columns of one window, shared by the data log and the chart history (/api/history.csv). heater_on (main PCB),
+// cap_heater_on (capacitive PCB) and relay_on are the outputs as driven at the end of the window, empty = not fitted.
+// heater_on_time_ms / cap_heater_on_time_ms: total on-time of that heater since boot, exact to the ms (the difference
+// of two rows of one boot = on-time between them, whatever the log interval; x heater power = energy).
+// Log rows written before fw 0.11.0 end at cap_temp_c (or earlier).
 #define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
-                       "res_log10,temp_c,chip_temp_c,cap_temp_c\n"
+                       "res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms," \
+                       "cap_heater_on_time_ms\n"
 #define LOG_CSV_HEADER     "boot,uptime_s,time_utc,trigger," CSV_ROW_HEADER
 #define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_HEADER

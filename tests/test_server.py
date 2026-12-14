@@ -36,7 +36,8 @@ SETUP_KEY = "test-setup-key-0123456789"
 ADMIN = ("boss", "Sup3r-Long-Pass!")
 EXPORT_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm",
                   "defrost_request", "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c",
-                  "chip_temp_c", "cap_temp_c", "device_id", "time_source"]
+                  "chip_temp_c", "cap_temp_c", "cap_heater_on", "relay_on", "heater_on_time_ms",
+                  "cap_heater_on_time_ms", "device_id", "time_source"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -280,6 +281,14 @@ def test_ingest_nulls_and_flags(srv):
     (t, c, h, d), = srv.rdb("SELECT temp_c, chip_temp_c, heater_on, defrost_request FROM readings "
                             "WHERE device_id = 'esp32-test000001' AND uptime_ms = 60000")
     assert (t, c, h, d) == (None, None, 1, 0)
+    # fw 0.11: capacitive PCB heater, relay, heater on-time since boot (ms); null = not fitted
+    r = row(62000, cap_heater_on=True, relay_on=None, heater_on_time_ms=4294967295, cap_heater_on_time_ms=0)
+    bad = [row(64000, relay_on=2), row(66000, heater_on_time_ms=-1), row(68000, cap_heater_on_time_ms=1.5)]
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [r, *bad]), bearer(tok))
+    assert j["stored"] == 1 and j["rejected_reasons"] == {"bad_value": 3}
+    got, = srv.rdb("SELECT cap_heater_on, relay_on, heater_on_time_ms, cap_heater_on_time_ms FROM readings "
+                   "WHERE device_id = 'esp32-test000001' AND uptime_ms = 62000")
+    assert got == (1, None, 4294967295, 0)
 
 
 def test_ingest_refusals(srv):
@@ -440,12 +449,59 @@ def test_series_and_states(srv):
     assert st == 200 and j["ok"]
     s = j["series"]
     assert s["rows"] == 1800 and len(s["t"]) <= 320 and s["bucket_ms"] >= 6000
-    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "defrost", "gaps"):
+    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "capheater", "relay", "defrost", "gaps"):
         assert k in s
+    assert set(j["on_time"]) == {"heater", "cap_heater"} and j["on_time"]["heater"] > 0   # send_sample.py counts it
     assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
     assert j["states"] and all(len(c) == 2 for c in j["states"])
     st, _, j = srv.web.json("GET", "api/series.php?device=nope")
     assert st == 404
+
+
+def test_heater_on_time_in_range(srv):
+    """The boards count on-time since boot: per boot newest - oldest in the range, summed over the boots."""
+    tok = srv.tokens["Board 1"]
+    dev = "esp32-ontime00001"
+    b1 = [row(u, heater_on_time_ms=ms) for u, ms in ((2000, 0), (4000, 1500), (6000, 3500), (8000, 3500))]
+    b2 = [row(u, heater_on_time_ms=ms, cap_heater_on=0, cap_heater_on_time_ms=0)      # capacitive heater fitted, off
+          for u, ms in ((2000, 400), (4000, 2400), (6000, 2401), (8000, 2401))]
+    for rows_, boot in ((b1, 3), (b2, 4)):
+        st, _, j = srv.anon.json("POST", "api/ingest.php", batch(dev, rows_, boot=boot), bearer(tok))
+        assert j["stored"] == 4, j
+    st, _, j = srv.web.json("GET", f"api/series.php?device={dev}")
+    # boot 3: 3.5 s; boot 4: 2.001 s (its 0.4 s before the first reading is left out); cap: boot 4 only, 0
+    assert j["on_time"] == {"heater": 3500 + 2001, "cap_heater": 0}
+    assert j["latest"]["cap_heater_on"] == 0 and j["latest"]["relay_on"] is None
+    st, _, j = srv.web.json("GET", f"api/series.php?device={dev}&from=0&to=1")
+    assert j["on_time"] == {"heater": None, "cap_heater": None}                     # no readings in the range
+    st, _, b = srv.web.req("GET", f"export.php?device={dev}")
+    rows_ = list(csv.DictReader(io.StringIO(b.decode())))
+    assert [r["heater_on_time_ms"] for r in rows_ if r["boot"] == "3"] == ["0", "1500", "3500", "3500"]
+    assert {r["relay_on"] for r in rows_} == {""} and rows_[-1]["cap_heater_on_time_ms"] == "0"
+
+
+def test_old_database_gets_the_new_columns(tmp_path):
+    """A readings DB from before fw 0.11 (user_version 1) gets the output / on-time columns, old rows keep NULL."""
+    db = tmp_path / "old.sqlite"
+    with sqlite3.connect(db) as c:
+        c.executescript("""
+            CREATE TABLE readings (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, boot INTEGER NOT NULL,
+                uptime_ms INTEGER NOT NULL, ts INTEGER NOT NULL, ts_source TEXT NOT NULL, received_at INTEGER NOT NULL,
+                trig TEXT, state INTEGER, thickness_mm REAL, defrost_request INTEGER, heater_on INTEGER,
+                cap_delta_pct REAL, cap_counts REAL, res_log10 REAL, temp_c REAL, chip_temp_c REAL, cap_temp_c REAL,
+                UNIQUE (device_id, boot, uptime_ms));
+            INSERT INTO readings (device_id, boot, uptime_ms, ts, ts_source, received_at, heater_on)
+                VALUES ('esp32-old', 1, 2000, 1, 'server', 1, 1);
+            PRAGMA user_version = 1;""")
+    code = (f"define('DATA_DB_PATH', {json.dumps(str(db))}); require {json.dumps(str(REPO / 'server/lib/readings.php'))};"
+            "rdb(); rdb_schema(rdb()); echo 'ok';")                                  # second call: already done
+    out = subprocess.run([PHP, "-r", code], capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout.endswith("ok"), out.stdout + out.stderr
+    with sqlite3.connect(db) as c:
+        cols = [r[1] for r in c.execute("PRAGMA table_info(readings)")]
+        assert cols[-4:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"]
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c.execute("SELECT heater_on, cap_heater_on, heater_on_time_ms FROM readings").fetchall() == [(1, None, None)]
 
 
 def test_export_csv(srv):
@@ -531,6 +587,11 @@ def test_firmware_batches_are_accepted(srv, tmp_path):
     st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
     assert st == 200 and all(x["ok"] for x in j["lines"]) and len(j["lines"]) == 3, j
     assert j["stored"] + j["rejected"] == 7 and j["stored"] >= 5      # boot-4 rows without a time: no_time
+    got = srv.rdb("SELECT uptime_ms, cap_heater_on, relay_on, heater_on_time_ms, cap_heater_on_time_ms FROM readings "
+                  "WHERE device_id = 'esp32-a4cf12345678' AND boot = 5 AND uptime_ms >= 140000 ORDER BY uptime_ms")
+    assert got == [(140000, 1, 0, 52000, 61000), (200000, 1, None, 112000, 121000)]   # fw 0.11 log columns
+    [(live_on,)] = srv.rdb("SELECT heater_on_time_ms FROM readings WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
+    assert live_on == 4294967295
     st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
     assert j["stored"] == 0 and j["duplicates"] >= 5                  # sending twice is harmless
 

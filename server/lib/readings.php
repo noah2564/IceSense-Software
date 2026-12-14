@@ -23,7 +23,16 @@ const READING_VALUES = [
     'temp_c'          => 'float',
     'chip_temp_c'     => 'float',
     'cap_temp_c'      => 'float',
+    // fw 0.11.0: capacitive PCB heater and relay state (heater_on = main PCB heater), and each heater's total
+    // on-time since boot in ms (exact; the difference of two readings of one boot = on-time between them).
+    'cap_heater_on'         => 'int',
+    'relay_on'              => 'int',
+    'heater_on_time_ms'     => 'int',
+    'cap_heater_on_time_ms' => 'int',
 ];
+
+/** Columns added after the first schema (user_version 2), for rdb_schema(). */
+const READING_COLUMNS_V2 = ['cap_heater_on', 'relay_on', 'heater_on_time_ms', 'cap_heater_on_time_ms'];
 
 /** Device times before this are an unset clock (the board starts at 1970). */
 const TIME_MIN_MS = 1704067200000;   // 2024-01-01T00:00:00Z
@@ -71,8 +80,9 @@ function rdb(): PDO
 
 function rdb_schema(PDO $pdo): void
 {
-    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 1) return;
-    $pdo->exec(<<<'SQL'
+    $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($version >= 2) return;
+    if ($version < 1) $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS devices (
     device_id  TEXT PRIMARY KEY,          -- e.g. esp32-1a2b3c4d5e6f (from the board)
     label      TEXT NOT NULL DEFAULT '',  -- name given on the Devices page
@@ -113,6 +123,23 @@ CREATE INDEX IF NOT EXISTS idx_readings_dev_ts ON readings (device_id, ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 PRAGMA user_version = 1;
 SQL);
+
+    // 2 (fw 0.11.0): READING_COLUMNS_V2 on readings. Existing rows keep NULL there. Under the write lock and
+    // checked again, so two first requests after an update do not both add the columns.
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 2) {
+            $have = array_column($pdo->query('PRAGMA table_info(readings)')->fetchAll(), 'name');
+            foreach (READING_COLUMNS_V2 as $c) {
+                if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE readings ADD COLUMN $c INTEGER");
+            }
+            $pdo->exec('PRAGMA user_version = 2');
+        }
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
 }
 
 function meta_get(string $k): ?string
@@ -316,7 +343,7 @@ function reading_from_row(mixed $r, int $batchBoot, int $batchUptime, int $refMs
         $row[$k] = $v;
     }
     if ($row['state'] !== null && !isset(STATE_NAMES[$row['state']])) return [null, 'bad_value'];
-    foreach (['defrost_request', 'heater_on'] as $k) {
+    foreach (['defrost_request', 'heater_on', 'cap_heater_on', 'relay_on'] as $k) {
         if ($row[$k] !== null && $row[$k] > 1) return [null, 'bad_value'];
     }
     return [$row, null];
@@ -393,7 +420,7 @@ function data_db_bytes(): int
 
 /**
  * Bucketed averages for the charts: at most $points buckets in [from, to).
- * Heater and defrost take the bucket's MAX so a short pulse still shows.
+ * Heaters, relay and defrost take the bucket's MAX so a short pulse still shows.
  * A null row is put into gaps longer than 3 buckets (and 3 min), so lines
  * break where the board sent nothing.
  *
@@ -406,7 +433,8 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
         'SELECT (ts - :f1) / :b AS k, CAST(AVG(ts) AS INTEGER) AS t,
                 AVG(thickness_mm) AS thickness, AVG(cap_delta_pct) AS cap, AVG(cap_counts) AS counts,
                 AVG(res_log10) AS res, AVG(temp_c) AS temp, AVG(chip_temp_c) AS chip, AVG(cap_temp_c) AS captemp,
-                MAX(heater_on) AS heater, MAX(defrost_request) AS defrost, COUNT(*) AS n
+                MAX(heater_on) AS heater, MAX(cap_heater_on) AS capheater, MAX(relay_on) AS relay,
+                MAX(defrost_request) AS defrost, COUNT(*) AS n
            FROM readings WHERE device_id = :d AND ts >= :f2 AND ts < :t
           GROUP BY k ORDER BY k');
     $st->bindValue(':f1', $from, PDO::PARAM_INT);
@@ -416,7 +444,7 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
     $st->bindValue(':d', $dev);
     $st->execute();
 
-    $keys = ['thickness', 'cap', 'counts', 'res', 'temp', 'chip', 'captemp', 'heater', 'defrost'];
+    $keys = ['thickness', 'cap', 'counts', 'res', 'temp', 'chip', 'captemp', 'heater', 'capheater', 'relay', 'defrost'];
     $out  = ['t' => []] + array_fill_keys($keys, []) + ['gaps' => []];
     $gap  = max(3 * $bucket, 180000);
     $prev = null;
@@ -460,6 +488,25 @@ function state_changes(string $dev, int $from, int $to, int $limit = STATE_CHANG
                      $st->fetchAll());
 }
 
+/**
+ * Each heater's on-time in [from, to), ms. The boards count it since boot, exact to the ms, so per boot it is the
+ * newest minus the oldest count in the range, summed over the boots. On-time before a boot's first reading in the
+ * range is left out (at most one row interval). null = no count in the range (heater not fitted, fw before 0.11).
+ *
+ * @return array{heater: ?int, cap_heater: ?int}
+ */
+function heater_on_time(string $dev, int $from, int $to): array
+{
+    $st = rdb()->prepare(
+        'SELECT SUM(h), SUM(c) FROM (
+             SELECT MAX(heater_on_time_ms) - MIN(heater_on_time_ms) AS h,
+                    MAX(cap_heater_on_time_ms) - MIN(cap_heater_on_time_ms) AS c
+               FROM readings WHERE device_id = ? AND ts >= ? AND ts < ? GROUP BY boot)');
+    $st->execute([$dev, $from, $to]);
+    [$h, $c] = $st->fetch(PDO::FETCH_NUM) ?: [null, null];
+    return ['heater' => $h === null ? null : (int)$h, 'cap_heater' => $c === null ? null : (int)$c];
+}
+
 /** Time of the last reading in [from, to), or null. */
 function last_ts_in(string $dev, int $from, int $to): ?int
 {
@@ -474,7 +521,7 @@ function last_ts_in(string $dev, int $from, int $to): ?int
 /** CSV columns: the device data log's (LOG_CSV_HEADER) + where each row came from. */
 const EXPORT_COLUMNS = ['boot', 'uptime_s', 'time_utc', 'trigger', 'state', 'state_name', 'thickness_mm',
     'defrost_request', 'heater_on', 'cap_delta_pct', 'cap_counts', 'res_log10', 'temp_c', 'chip_temp_c',
-    'cap_temp_c', 'device_id', 'time_source'];
+    'cap_temp_c', 'cap_heater_on', 'relay_on', 'heater_on_time_ms', 'cap_heater_on_time_ms', 'device_id', 'time_source'];
 
 /** Rows of a device in [from, to), oldest first, formatted like the board's CSV. */
 function export_rows(string $dev, int $from, int $to): Generator
@@ -499,6 +546,10 @@ function export_rows(string $dev, int $from, int $to): Generator
             $f($r['temp_c'], 2),
             $f($r['chip_temp_c'], 1),
             $f($r['cap_temp_c'], 2),
+            $r['cap_heater_on'] ?? '',
+            $r['relay_on'] ?? '',
+            $r['heater_on_time_ms'] ?? '',
+            $r['cap_heater_on_time_ms'] ?? '',
             $r['device_id'],
             $r['ts_source'],
         ];

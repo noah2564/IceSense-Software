@@ -69,7 +69,8 @@ def test_state_endpoint(dev, api):
     s = json.loads(body)
     assert code == 200 and s["state_name"] == "ice" and s["thickness_calibrated"] is False
     assert s["baseline"]["captured"] and s["relay"] == {"enabled": False, "on": False, "fitted": True}
-    assert s["heater"]["on"] is False and "manual" not in s["heater"]
+    for k in ("heater", "cap_heater"):                                # main PCB and capacitive PCB heater
+        assert s[k]["fitted"] and s[k]["on"] is False and "manual" not in s[k] and s[k]["on_time_ms"] == 0
     assert s["params"]["ice_pct"] == 20.0
     assert isinstance(s["internal_temp_c"], float)
     assert isinstance(s["cap_temp_c"], float)
@@ -96,9 +97,12 @@ def test_history_csv_columns_and_rows(dev, api):
     code, body = call(api + "/api/history.csv")
     lines = body.decode().strip().split("\n")
     assert lines[0] == ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,"
-                        "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c")   # firmware historyCsv()
-    assert len(lines) == 11 and all(len(l.split(",")) == 12 for l in lines)
-    assert lines[1].split(",")[0] == "0.0" and lines[2].split(",")[5] == "0"   # one decimal; heater off
+                        "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,"
+                        "heater_on_time_ms,cap_heater_on_time_ms")   # firmware historyCsv()
+    assert len(lines) == 11 and all(len(l.split(",")) == 16 for l in lines)
+    r = lines[2].split(",")
+    assert lines[1].split(",")[0] == "0.0" and r[5] == r[12] == r[13] == "0"   # one decimal; heaters, relay off
+    assert r[14] == r[15] == "0"                                               # no on-time yet
 
 
 def test_history_csv_since_returns_only_newer_rows(dev, api):
@@ -143,10 +147,18 @@ def test_manual_output_test_forces_outputs_then_returns_to_auto(dev, api):
     ws = run_windows(dev, 10)
     assert all(w["relay_on"] for w in ws)                              # forced on, also without a defrost request
     s = json.loads(call(api + "/api/manual", {"output": "heater", "mode": "on"})[1])
-    assert s["heater"]["on"] and s["heater"]["manual"] == "on"
-    run_windows(dev, 310)                                              # > 600 s later: both automatic again
+    assert s["heater"]["on"] and s["heater"]["manual"] == "on" and not s["cap_heater"]["on"]
+    ws = run_windows(dev, 5)                                           # 2 s windows
+    assert [w["heater_on_time_ms"] for w in ws] == [0, 2000, 4000, 6000, 8000]   # on-time since boot, per window
+    assert all(w["heater_on"] and not w["cap_heater_on"] and w["cap_heater_on_time_ms"] == 0 for w in ws)
+    s = json.loads(call(api + "/api/manual", {"output": "cap_heater", "mode": "on"})[1])
+    assert s["cap_heater"]["on"] and s["cap_heater"]["manual"] == "on" and s["heater"]["on"]
+    run_windows(dev, 305)                                              # > 600 s later: all automatic again
     s = json.loads(call(api + "/api/state")[1])
-    assert "manual" not in s["relay"] and "manual" not in s["heater"] and not s["heater"]["on"]
+    assert "manual" not in s["relay"] and not any("manual" in s[k] or s[k]["on"] for k in ("heater", "cap_heater"))
+    assert s["heater"]["on_time_ms"] == 600000 and s["cap_heater"]["on_time_ms"] == 600000   # 10 min forced on each
+    log = call(api + "/api/log.csv")[1].decode().strip().split("\n")
+    assert log[0].endswith(",cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms")
     code, body = call(api + "/api/restart", {})
     assert code == 200 and json.loads(body) == {"restarting": True}
 

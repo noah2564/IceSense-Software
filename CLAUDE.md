@@ -6,8 +6,9 @@
   console, web/login, WiFi, log, MQTT internals.
 - All GPIOs and connector pinouts are in one block in `firmware/include/config.h`. Change pins only there; README and
   `docs/architecture.md` mirror it.
-- Heater = GPIO36 -> BS107 -> 120 ohm from +5 V. GPIO36 is an octal-PSRAM pin on N8R8. The PCB is already made, so PSRAM
-  must stay disabled. `config.h` has an `#error` if `BOARD_HAS_PSRAM` is set.
+- The current main PCB's heater driver is GPIO36 -> BS107 -> 120 ohm from +5 V, but `PIN_HEATER_MAIN` is -1 for now (user,
+  2026-12-14; see "Two heaters"). GPIO36 is an octal-PSRAM pin on N8R8. The PCB is already made, so PSRAM must stay
+  disabled. `config.h` has an `#error` if `BOARD_HAS_PSRAM` is set (checked for both heater pins).
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
 - I2C pull-ups are fitted on both buses (user, 2026-12-09); I2C_CLOCK_HZ is 400 kHz.
@@ -116,10 +117,11 @@
   with the page in a 390 px iframe.
 
 ## Output test (feat/ui-tabs)
-- `POST /api/manual {"output":"heater"|"relay","mode":"auto"|"on"|"off"}`: RAM only (`relayMan`/`heaterMan`), automatic
-  again after `MANUAL_OUTPUT_MS` (config.h, 10 min) or a restart. Thermostat keeps running underneath; forced-on heater
-  still stops at `HEATER_HARD_MAX_C` or without a valid reading. `heaterOn` = pin as driven (state + data log).
-- Relay: this board has `PIN_RELAY -1`, so the relay is refused with 409 and the page greys it out (`relay.fitted`).
+- `POST /api/manual {"output":"heater"|"cap_heater"|"relay","mode":"auto"|"on"|"off"}`: RAM only (`relayMan`,
+  `heaterMan[HEATERS]`), automatic again after `MANUAL_OUTPUT_MS` (config.h, 10 min) or a restart. Thermostat keeps
+  running underneath; forced-on heater still stops at its `HEATER_*_HARD_MAX_C` or without a valid reading. `on` = pin as
+  driven (state + data log).
+- Any output with pin -1 (now: both heaters and the relay) is refused with 409 and greyed out on the page (`fitted`).
   The simulator reports `fitted: true` so the relay UI can be tried there.
 - `POST /api/restart` reuses `rebootAt` (1.5 s, like the MQTT reboot command).
 
@@ -159,7 +161,8 @@
   `FDC2214_CONFIG_CH0` is built from `FDC2214_USE_EXTERNAL_CLKIN` (`#ifndef`, so `-D` works).
 - `resistive_model.h` inverts the divider in closed form (no bisection); `tests/test_resistive_model.py` compares.
 - Data log: after a partial write the next append first ends the broken line with `\n`.
-- Host check: the output test forces the heater OFF (thermostat has it on below 5 C from ~10 s); Wire stub LM75 is 9-bit.
+- Host check: the output test forces the main heater OFF (thermostat has it on below 5 C from ~10 s); the cap heater
+  stays off on its own sensor (20 C until 60 s) until forced ON at 35 s; Wire stub LM75 is 9-bit.
 
 ## Status LED (feat/status-led, 2026-12-13)
 - The DevKit's WS2812 RGB LED, `PIN_STATUS_LED 38` (user: DevKitC-1 v1.1; the core's PIN_NEOPIXEL default 48 is v1.0).
@@ -191,7 +194,7 @@
 ## Firmware overview (docs/firmware.md, 2026-12-13)
 - Standalone "how it works" for the team: file map, main.cpp section map, Mermaid block flowcharts (big picture,
   setup, sensor task, processWindow, icedetect classify), upload task + phone relay, storage/NVS keys, safety nets, timing, where to change what.
-  Written for FW 0.10.1 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
+  Written for FW 0.11.0 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
   file layout change. Mermaid labels are all quoted (`A["..."]`); never use `end` as a node id.
 
 ## Watchdog / self-restart (feat/watchdog)
@@ -286,9 +289,34 @@
   token never leaked, relay HMAC and rows = log CSV. Events 50-64 are the upload/relay scenario.
 - Simulator: upload only pretends unless `--upload` (`--server-url`/`--token` preset). tests/test_server.py ends with
   two e2e steps: real serverlink bytes (C++ test writes `relay.txt` + live batch) and the simulator, against php -S.
-- Size: flash 1.19 MB of 3 MB (37.8 %). Not yet run on the board: check the "[server] upload task: N bytes stack left,
+- Size (fw 0.11.0): flash 37.9 % of 3 MB, RAM 39.7 % (130 kB). Not yet run on the board: check the "[server] upload task: N bytes stack left,
   heap ..." console line after the first upload (TLS needs ~40-50 kB heap without PSRAM).
 - Open: board test; LED decision (ask the user); MQTT has no server-status fields.
+
+## Two heaters, output state + heater on-time in every row (feat/dual-heater, fw 0.11.0, 2026-12-14)
+- Main PCB heater `PIN_HEATER_MAIN` (thermostat on the main-board LM75A, Wire, `temp_c`) and capacitive PCB heater
+  `PIN_HEATER_CAP` (sensor-board LM75A, Wire1, `cap_temp_c`), each with `HEATER_MAIN_*` / `HEATER_CAP_*` limits (shared
+  min on/off, max on, cooldown). Both pins and `PIN_RELAY` are -1 = "not defined yet" (user): never pinMode/digitalWrite,
+  409 in the output test, empty/null data columns. Pins are `#ifndef`, so `-DPIN_HEATER_MAIN=36` works; `#error` if the
+  two are equal. `TEMP_SOURCE_HEATER` is gone.
+- main.cpp: table `HEATER_DEF[HEATERS]` (key "heater"/"cap_heater", names, pin, level, limits), `heater[]`, `heat[]`
+  (`HeaterNow`), `heaterMan[]`; `heaterApply(i, now)` in the sensor task, `heaterSnapshot()` for loop/web.
+- On-time: `HeaterNow.onMs` = uint32 ms on since boot, added where the pin switches (`now - appliedMs` while on);
+  `heaterSnapshot()` adds the running part, so each row is exact to the ms, independent of the log interval (user asked
+  for "more exact than the log cycle"). Delta of two rows of one boot = on-time between them; energy = x heater power
+  (not known yet, not uploaded). Lost on reboot after the last row (<= one log interval).
+- `CSV_ROW_HEADER` (history + data log) appends `cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms`
+  after `cap_temp_c`; rows before 0.11.0 end at `cap_temp_c`. Hist record +8 B on-times -> RAM +7.2 kB.
+  `/api/state` has `heater` and `cap_heater` objects (`fitted`, `on_time_ms` only when fitted).
+- serverlink: Row gains `capHeater`, `relay`, `heaterOnMs`, `capHeaterOnMs` (-1 = null), `ROW_BYTES_MAX` 512 (was 420),
+  log parser takes 13-19 columns. Server: `READING_COLUMNS_V2`, migration to `PRAGMA user_version` 2 (ALTER ADD COLUMN
+  under BEGIN IMMEDIATE), `heater_on_time()` = per boot MAX-MIN summed (series.php `on_time`), lanes Main htr / Cap htr /
+  Relay, export columns before `device_id`. Schema `$defs/on_time` (0..2^32-1 or null).
+- Simulator reports both heaters fitted (no thermostat model: on only when forced); `send_sample.py` fakes on-times.
+- Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21` (checks per-pin levels, independence,
+  exact on-time vs uptime); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
+  `g_pins[49]` records pinMode/digitalWrite, `g_cap_temperature_c` drives the Wire1 LM75A (NAN = follow `g_temperature_c`).
+- Not done: MQTT has no heater/relay fields; heater wattage not configured.
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`; a new worktree has none, it is

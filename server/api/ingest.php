@@ -10,7 +10,8 @@
  *    "status":{"rssi_dbm":-61,"free_heap":143210},
  *    "rows":[{"uptime_ms":120000,"time_utc":…,"trigger":"periodic","state":3,
  *             "thickness_mm":0.41,"defrost_request":0,"heater_on":1,"cap_delta_pct":1.23,
- *             "cap_counts":1234567.0,"res_log10":6.12,"temp_c":21.5,"chip_temp_c":41.0,"cap_temp_c":22.0}]}
+ *             "cap_counts":1234567.0,"res_log10":6.12,"temp_c":21.5,"chip_temp_c":41.0,"cap_temp_c":22.0,
+ *             "cap_heater_on":0,"relay_on":null,"heater_on_time_ms":81200,"cap_heater_on_time_ms":0}]}
  *
  * 200 {"ok":true,"stored":n,"duplicates":n,"rejected":n,"rejected_reasons":{…},"server_time":"…Z"}
  * 400 malformed (drop the batch) · 401 token · 403 device claimed by another token

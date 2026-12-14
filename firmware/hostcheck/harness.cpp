@@ -16,7 +16,8 @@ const uint8_t srvCaBundle[2] asm("_binary_certs_x509_crt_bundle_bin_start") = {0
 uint32_t g_millis = 0;
 int64_t g_set_time_ms = -1;
 sntp_sync_time_cb_t g_sntp_cb = nullptr;
-double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
+double g_temperature_c = 0, g_cap_temperature_c = NAN, g_cap_delta_pct = 0, g_trace_log10r = 0;
+PinStub g_pins[49];
 bool g_broker_up = false;
 TwoWire Wire(false), Wire1(true);
 std::vector<LedWrite> g_led;
@@ -98,6 +99,7 @@ static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
   const Row& r = trace[i];
   g_temperature_c = r.temp;
+  g_cap_temperature_c = sec < 60 ? 20.0 : NAN;   // sensor board warm at first: its heater must stay off meanwhile
   g_cap_delta_pct = r.cap;
   g_trace_log10r = r.log10r;
 }
@@ -321,9 +323,48 @@ int main() {
     }
     if (at(35, 34)) {                                                               // output test on the Diagnostics tab
       http("POST", "/api/manual", R"({"output":"heater","mode":"off"})");          // thermostat has it on (< 5 C)
+      http("POST", "/api/manual", R"({"output":"cap_heater","mode":"on"})");       // its thermostat: off (board at 20 C)
       http("POST", "/api/manual", R"({"output":"relay","mode":"on"})");            // PIN_RELAY -1: no relay -> 409
       http("POST", "/api/manual", R"({"output":"heater","mode":"maybe"})");
       http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
+    }
+    if (at(20, 66)) {                                                               // each heater on its own LM75A
+#if PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0
+      const PinStub &m = g_pins[PIN_HEATER_MAIN], &c = g_pins[PIN_HEATER_CAP];
+      if (m.mode != OUTPUT || c.mode != OUTPUT || m.level != HEATER_MAIN_ACTIVE_LEVEL || c.level == HEATER_CAP_ACTIVE_LEVEL)
+        { fprintf(stderr, "heater pins at 20 s: main %d/%d (want on: main PCB < 5 C), cap %d/%d (want off: board 20 C)\n",
+                  m.mode, m.level, c.mode, c.level); return 1; }
+#else                                                                               // shipped config: no heater, no relay
+      for (int i = 0; i < 49; i++)                                                  // only the FDC2214 shutdown pin
+        if (i != PIN_FDC2214_SD && (g_pins[i].mode != -1 || g_pins[i].writes))
+          { fprintf(stderr, "GPIO%d set up or written although no heater or relay is fitted\n", i); return 1; }
+      if (consoleText().find("Output: main PCB heater not fitted (PIN_HEATER_MAIN -1)") == std::string::npos ||
+          consoleText().find("Output: capacitive PCB heater not fitted (PIN_HEATER_CAP -1)") == std::string::npos)
+        { fprintf(stderr, "boot lines do not say the heaters are not fitted\n"); return 1; }
+#endif
+    }
+    if (at(37, 67)) {
+#if PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0
+      const PinStub &m = g_pins[PIN_HEATER_MAIN], &c = g_pins[PIN_HEATER_CAP];
+      if (m.level == HEATER_MAIN_ACTIVE_LEVEL || c.level != HEATER_CAP_ACTIVE_LEVEL)
+        { fprintf(stderr, "output test: main heater pin not forced off or cap heater pin not forced on\n"); return 1; }
+#else
+      bool refused = true;
+      for (const char* out : {"heater", "cap_heater"}) {
+        std::string b = std::string(R"({"output":")") + out + R"(","mode":"on"})";
+        http("POST", "/api/manual", b.c_str());
+        refused = refused && web.code == 409 && web.out.find("heater on this board") != std::string::npos;
+      }
+      http("GET", "/api/state");
+      JsonDocument d; deserializeJson(d, web.out);
+      for (const char* k : {"heater", "cap_heater"})
+        refused = refused && d[k]["fitted"] == false && d[k]["on"] == false && !d[k]["on_time_ms"].is<uint32_t>();
+      http("GET", "/api/log.csv");
+      // last record ends ...,<cap_temp_c>,<cap_heater_on>,<relay_on>,<heater_on_time_ms>,<cap_heater_on_time_ms>: all empty
+      const std::string row = web.out.substr(web.out.rfind('\n', web.out.size() - 2) + 1);
+      refused = refused && row.size() > 6 && row.compare(row.size() - 5, 5, ",,,,\n") == 0 && isdigit((unsigned char)row[row.size() - 6]);
+      if (!refused) { fprintf(stderr, "not-fitted heaters: output test not 409, state or log columns wrong (%s)\n", row.c_str()); return 1; }
+#endif
     }
     if (at(36, 35)) http("GET", "/api/state");
     if (at(2, 38)) {                                                                // status LED after boot
@@ -396,9 +437,13 @@ int main() {
         { fprintf(stderr, "lasting low heap did not schedule a restart\n"); return 1; }
       rebootAt = 0; ESP.freeHeap = 180000;                                          // carry on with the run
     }
-    if (at(637, 36)) {                                                              // forced heater ran out after 10 min
+    if (at(637, 36)) {                                                              // forced heaters ran out after 10 min
       http("GET", "/api/state");
-      if (consoleText().find("manual heater test ended") == std::string::npos) { fprintf(stderr, "manual heater test did not end\n"); return 1; }
+#if PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0
+      if (consoleText().find("manual heater test ended: heater automatic") == std::string::npos ||
+          consoleText().find("manual cap_heater test ended: cap_heater automatic") == std::string::npos)
+        { fprintf(stderr, "manual heater tests did not end\n"); return 1; }
+#endif
     }
     if (at(639, 37)) http("POST", "/api/restart");                                  // restarts 1.5 s later = after the run
     if (at(631, 22)) http("GET", "/api/log.csv");

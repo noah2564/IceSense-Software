@@ -5,7 +5,8 @@
  *   GET api/series.php?device=<id>&from=<ms>&to=<ms>&points=<n>
  *
  * Averages into at most `points` buckets (CHART_MAX_POINTS), plus the exact
- * state changes, the device's status and its newest reading.
+ * state changes, each heater's on-time in the range, the device's status and
+ * its newest reading.
  */
 
 require_once __DIR__ . '/../lib/auth.php';
@@ -53,9 +54,12 @@ json_out([
         'cap_temp_c'   => $latest['cap_temp_c'],
         'chip_temp_c'  => $latest['chip_temp_c'],
         'heater_on'    => $latest['heater_on'],
+        'cap_heater_on' => $latest['cap_heater_on'],
+        'relay_on'     => $latest['relay_on'],
         'defrost_request' => $latest['defrost_request'],
     ] : null,
     'series'           => chart_series($dev, $from, $to, $points),
+    'on_time'          => heater_on_time($dev, $from, $to),
     'states'           => $changes,
     'states_truncated' => $truncated,
     'last_ts'          => last_ts_in($dev, $from, $to),
