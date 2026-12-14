@@ -68,7 +68,7 @@ over SSH.
 
 | Page | Who | What |
 |---|---|---|
-| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater lanes, ice thickness, capacitance Δ%, resistance, temperatures), state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
+| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater lanes, ice thickness, capacitance Δ%, resistance, temperatures), state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
 | Import | everyone signed in | Upload a relay file saved on a board's page. |
 | Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete; database size. |
 | Users & tokens | admins | Users, roles (viewer / admin), API tokens, auth log (template admin panel). |

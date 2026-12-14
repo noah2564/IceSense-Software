@@ -12,7 +12,7 @@
     const STATE_NAMES = JSON.parse(root.dataset.states);        // {"0":"unknown", ...}
     const MAX_POINTS = +root.dataset.maxPoints || 1500;
     const RANGES = {
-        '5m': 5 * 60e3, '15m': 15 * 60e3, '1h': 3600e3, '3h': 3 * 3600e3, '6h': 6 * 3600e3,
+        '1m': 60e3, '5m': 5 * 60e3, '15m': 15 * 60e3, '1h': 3600e3, '3h': 3 * 3600e3, '6h': 6 * 3600e3,
         '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3,
     };
     const RANGE_KEY = 'icsRange';  // last preset, per browser (the URL hash wins when it has one)
