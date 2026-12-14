@@ -114,6 +114,7 @@
 .legend button[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
 .legend .sw { width: .75rem; height: .75rem; border-radius: 3px; background: var(--sw); }
 .legend .sw.line { height: 3px; border-radius: 2px; }
+.legend .sw.band { opacity: .45; }   /* shaded spans behind a line (heater on) */
 #chart-meta { margin: .8rem 0 0; }
 
 /* uPlot: let the page theme show through */

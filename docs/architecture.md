@@ -73,7 +73,7 @@ and 10 MOhm resistors for both sensors and tune the input-impedance model only i
 - FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
 - Check that Q1 (BS107, VGS(th) up to 3 V) fully switches the heater with a 3.3 V gate: measure the drain (J7) with the heater on.
 - Define the heater pins (`PIN_HEATER_MAIN`, `PIN_HEATER_CAP`) and `PIN_RELAY` once the boards are fixed; all are -1 now.
-- Note the heater power of each board, so on-time can be turned into energy (W x on-time).
+- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (main is 5 V / 120 ohm = 0.208 W by calculation, cap unknown).
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 
@@ -115,7 +115,8 @@ again after `MANUAL_OUTPUT_MS`; 409 for an output whose pin is < 0, 400 for anyt
 active tick codes `cap`, `web`, `net`, `sensor`, `attention`, `special` = `lamp_test`|`restart`|`identify`|null), `relay` (`enabled`, `on`, `fitted`,
 and `manual`, `manual_left_s` while forced), `heater` (main PCB) and
 `cap_heater` (capacitive PCB), each `fitted`, `on` = pin as driven, `enabled`, `on_below_c`, `off_above_c`, `hard_max_c`,
-`temp_c` (its thermostat's reading), `on_time_ms` (exact on-time since boot, only when fitted), `manual`, `manual_left_s`), `last_restart` (`reason` = ESP-IDF reset reason as in MQTT status,
+`temp_c` (its thermostat's reading), and only when fitted `on_time_ms` (exact on-time since boot), `power_w`
+(`HEATER_*_POWER_W`) and `energy_wh` (= on-time x power, to 1 uWh); `manual`, `manual_left_s`), `last_restart` (`reason` = ESP-IDF reset reason as in MQTT status,
 `note` when known: where a task-watchdog reset hung, or why a software restart was asked for), `internal_temp_c` (ESP32 on-die
 sensor, read every 1 s, raw; the chip runs above ambient, so it is a health value, not a measurement; it is also the column
 `chip_temp_c` of `/api/history.csv` and the data log, and is drawn on the temperature chart), `cap_temp_c` (sensor-board

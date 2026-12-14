@@ -68,7 +68,7 @@ over SSH.
 
 | Page | Who | What |
 |---|---|---|
-| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater / relay lanes and the exact heater on-time for the range, ice thickness, capacitance Δ%, resistance, temperatures), state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
+| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater / relay lanes, ice thickness, capacitance Δ%, resistance, temperatures, heater energy: cumulative over the range with the heater-on spans shaded, plus on-time and energy per heater), a "Heater energy in range" tile, state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
 | Import | everyone signed in | Upload a relay file saved on a board's page. |
 | Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete; database size. |
 | Users & tokens | admins | Users, roles (viewer / admin), API tokens, auth log (template admin panel). |
@@ -88,8 +88,9 @@ Content-Type: application/json
 Body: one batch, described field by field in [`schema/upload.schema.json`](../schema/upload.schema.json):
 
 ```json
-{"schema":1,"device_id":"esp32-3c84279f1a20","fw":"0.8.0","boot":12,"uptime_ms":7230500,
- "time_utc":"2026-12-13T10:15:00Z","clock":"ntp","window_s":2,"status":{"rssi_dbm":-61,"free_heap":143000},
+{"schema":1,"device_id":"esp32-3c84279f1a20","fw":"0.11.0","boot":12,"uptime_ms":7230500,
+ "time_utc":"2026-12-13T10:15:00Z","clock":"ntp","window_s":2,"heater_power_w":0.208,"cap_heater_power_w":null,
+ "status":{"rssi_dbm":-61,"free_heap":143000},
  "rows":[{"uptime_ms":7200000,"time_utc":"2026-12-13T10:14:30Z","trigger":"periodic","state":3,
           "thickness_mm":1.7,"defrost_request":0,"heater_on":1,"cap_delta_pct":17.1,"cap_counts":932709,
           "res_log10":6.4,"temp_c":21.7,"chip_temp_c":41.3,"cap_temp_c":-3.0,"cap_heater_on":0,
@@ -133,14 +134,17 @@ board's data-log columns plus `device_id,time_source`:
 ```
 boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,
 cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,
-cap_heater_on_time_ms,device_id,time_source
+cap_heater_on_time_ms,device_id,time_source,heater_power_w,cap_heater_power_w
 ```
 
 `heater_on` is the main PCB heater; `cap_heater_on`, `relay_on` and the two on-time columns come from firmware 0.11.0
 (empty for older boards and for outputs whose pin is not defined). `*_on_time_ms` = ms the heater was on since the
 board's boot, exact: newest minus oldest value of one boot = on-time in between; times the heater power = energy. The
 dashboard adds that up per boot for the chosen range (time before a boot's first reading in the range is left out).
-An existing database gets the four columns on the first request after the update (`PRAGMA user_version` 2).
+Energy = that on-time x the power (W) the board sent with the batch (`heater_power_w`, `cap_heater_power_w`, stored with
+each reading, last two export columns; 400 outside 0-10000 W). `api/series.php` returns `on_time` (ms), `energy_wh`
+(`heater`, `cap_heater`, `total`) and `series.energy` (Wh used since the range start, per bucket). An existing
+database gets the six new columns on the first request after the update (`PRAGMA user_version` 2).
 
 So `lab/` tools that read the device log read it too. State codes are in `docs/outputs.md`:
 0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting.

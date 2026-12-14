@@ -49,8 +49,15 @@ the hardware is fixed; GPIO36 is the BS107 heater driver on the current main PCB
 
 Each heater counts its exact on-time since boot (milliseconds, added up where the pin is switched, not sampled per log
 row). Every data-log / history row and every upload carries `heater_on_time_ms` and `cap_heater_on_time_ms`, so the
-difference between any two rows of one boot is the on-time between them, whatever the log interval; on-time x heater
-power = energy. The page shows it per heater, the data server sums it for the chosen range.
+difference between any two rows of one boot is the on-time between them, whatever the log interval.
+
+**Energy** = on-time x heater power. Each heater's power while on is `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` in
+`config.h` (main: 5 V over 120 ohm = 0.208 W on the current PCB; capacitive: not known yet). Set it together with the
+pin: the build stops if a fitted heater has no power. The device page shows the energy since boot per heater and in
+total (Overview, Output test) and a **heater energy** chart: the total since boot as a line, with the spans where each
+heater was on shaded behind it (span edges from the on-time counters, so exact). Each upload carries the powers
+(`heater_power_w`, `cap_heater_power_w`); the data server stores them with every reading and shows the energy used in
+the chosen range as a tile, a cumulative chart with the heater-on spans, and a total per heater.
 
 ### Status LED
 The RGB LED on the ESP32 DevKit (GPIO38 on the DevKitC-1 v1.1) shows the device status without a phone. It repeats a

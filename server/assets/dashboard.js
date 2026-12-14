@@ -25,12 +25,14 @@
     const OUT_LANES = [['defrost', '--lane-defrost', 'Defrost'], ['heater', '--lane-heater', 'Main htr'],
         ['capheater', '--lane-heater', 'Cap htr'], ['relay', '--lane-heater', 'Relay']];
     const LANES = ['State', ...OUT_LANES.map((x) => x[2])];
+    // Energy chart: spans where each heater was on, shaded behind the energy line: [series key, colour, label]
+    const ENERGY_BANDS = [['heater', '--series-2', 'Main PCB heater on'], ['capheater', '--series-3', 'Capacitive PCB heater on']];
 
     let device = devices[0].id;
     let range = { preset: RANGES[localStorage.getItem(RANGE_KEY)] ? localStorage.getItem(RANGE_KEY) : '24h' };
     const rangeStack = [];       // ranges to go back to after a zoom (not "history": that hides window.history)
     let data = null;             // last api/series.php reply
-    let charts = null;           // {timeline, thick, cap, res, temp}
+    let charts = null;           // {timeline, thick, cap, res, temp, energy}
     const tempShow = TEMP_SERIES.map(() => true);
     let timer = null;
     let lastZoom = 0;
@@ -64,6 +66,17 @@
         const t = Math.round(ms / 100), h = Math.floor(t / 36000), m = Math.floor((t % 36000) / 600);
         const s = ((t % 600) / 10).toFixed(1);
         return h ? `${h} h ${pad(m)} min ${s.padStart(4, '0')} s` : m ? `${m} min ${s.padStart(4, '0')} s` : `${s} s`;
+    }
+    /** Energy in Wh -> "0.42 mWh", "12.3 mWh", "1.25 Wh", "3.40 kWh"; null = no data. */
+    function fmtEnergy(wh) {
+        if (wh == null) return 'no data';
+        const [v, u] = wh < 1 ? [wh * 1000, 'mWh'] : wh < 1000 ? [wh, 'Wh'] : [wh / 1000, 'kWh'];
+        return v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0) + ' ' + u;
+    }
+    /** Unit for the energy chart, from the range total: [multiplier from Wh, name]. */
+    function energyUnit() {
+        const t = data && data.energy_wh && data.energy_wh.total;
+        return t == null || t < 1 ? [1000, 'mWh'] : t < 1000 ? [1, 'Wh'] : [1e-3, 'kWh'];
     }
     const toLocalInput = (ms) => {
         const t = new Date(ms);
@@ -167,10 +180,9 @@
         $('t-heater').textContent = onOff(l && l.heater_on);
         $('t-capheater').textContent = onOff(l && l.cap_heater_on);
         $('t-relay').textContent = onOff(l && l.relay_on, 'closed', 'open');
-        const ot = data.on_time || {};
-        $('on-time').textContent = ot.heater == null && ot.cap_heater == null ? '' :
-            'Heater on-time in this range: main PCB ' + dur(ot.heater) + ' · capacitive PCB ' + dur(ot.cap_heater) +
-            ' (exact; × heater power = energy)';
+        const en = data.energy_wh || {};
+        $('t-energy').textContent = en.total == null ? '–' : fmtEnergy(en.total);
+        renderEnergyText();
 
         const meta = [];
         if (l) meta.push('Newest reading ' + fmtTime(l.ts, Date.now() - l.ts > 86400e3) + ' (' + ago(l.ts) + ')');
@@ -178,6 +190,20 @@
         if (d.rssi != null) meta.push('Wi-Fi ' + d.rssi + ' dBm');
         meta.push(d.id);
         $('t-meta').textContent = meta.join(' · ');
+    }
+
+    /** Under the energy chart: on-time and energy per heater in the range, and the power each was counted with. */
+    function renderEnergyText() {
+        const ot = data.on_time || {}, en = data.energy_wh || {}, l = data.latest || {};
+        $('energy-unit').textContent = energyUnit()[1] + ', both heaters, from the start of the range';
+        const part = (name, ms, wh, w) => ms == null ? null :
+            name + ' on ' + dur(ms) + (wh == null ? ' (no power sent: firmware before 0.11.0?)' : ' = ' + fmtEnergy(wh) + (w != null ? ' at ' + w + ' W' : ''));
+        const parts = [part('Main PCB heater', ot.heater, en.heater, l.heater_power_w),
+            part('capacitive PCB heater', ot.cap_heater, en.cap_heater, l.cap_heater_power_w)].filter((x) => x);
+        $('energy-total').textContent = !parts.length
+            ? 'No heater on-time in this range (no heater fitted, or firmware before 0.11.0).'
+            : 'In this range: ' + parts.join(' · ') + (en.total != null ? ' · total ' + fmtEnergy(en.total) : '')
+              + '. Energy = exact on-time × heater power.';
     }
 
     function renderMeta() {
@@ -207,6 +233,7 @@
             cap: [s.t, s.cap],
             res: [s.t, s.res],
             temp: [s.t, ...TEMP_SERIES.map((x) => s[x.key])],
+            energy: [s.t, s.energy.map((v) => (v == null ? null : v * energyUnit()[0]))],
         };
     }
 
@@ -293,6 +320,11 @@
             series: [{}, ...TEMP_SERIES.map((x, i) => line(x.label, x.color, tempShow[i]))],
         }), d.temp);
 
+        const energyOpts = baseOpts(190, { series: [{}, line('Heater energy', '--series-1')] });
+        energyOpts.scales.y = { range: (u, min, max) => [0, max > 0 ? max * 1.08 : 1] };   // energy is never negative
+        energyOpts.hooks.drawClear = [drawEnergyBands];
+        charts.energy = make('c-energy', energyOpts, d.energy);
+
         buildLegends();
     }
 
@@ -353,6 +385,36 @@
         LANES.forEach((name, i) => ctx.fillText(name, left - 8 * dpr, laneY(i) + laneH / 2));
     }
 
+    /** Energy chart: shade the buckets where each heater was on (MAX per bucket: a short run still shows). */
+    function drawEnergyBands(u) {
+        if (!data) return;
+        const ctx = u.ctx, dpr = devicePixelRatio || 1;
+        const { left, top, width, height } = u.bbox;
+        const X = (ms) => u.valToPos(ms / 1000, 'x', true);
+        const s = data.series, half = s.bucket_ms / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, width, height);
+        ctx.clip();
+        ctx.globalAlpha = 0.22;
+        ENERGY_BANDS.forEach(([key, color]) => {
+            ctx.fillStyle = css(color);
+            let start = null, last = null;
+            const flush = () => {
+                if (start !== null) ctx.fillRect(X(start), top, Math.max(dpr, X(last) - X(start)), height);
+                start = null;
+            };
+            s.t.forEach((t, i) => {
+                if (s[key][i] === 1) {
+                    if (start === null) start = t * 1000 - half;
+                    last = t * 1000 + half;
+                } else flush();
+            });
+            flush();
+        });
+        ctx.restore();
+    }
+
     function buildLegends() {
         const sl = $('state-legend');
         sl.textContent = '';
@@ -369,6 +431,21 @@
             sw.style.setProperty('--sw', css(v));
             item.append(sw, label);
             sl.append(item);
+        });
+
+        const egl = $('energy-legend');
+        egl.textContent = '';
+        const eLine = el('span');
+        const eSw = el('span', null, 'sw line');
+        eSw.style.setProperty('--sw', css('--series-1'));
+        eLine.append(eSw, 'Energy used');
+        egl.append(eLine);
+        ENERGY_BANDS.forEach(([, v, label]) => {
+            const item = el('span');
+            const sw = el('span', null, 'sw band');
+            sw.style.setProperty('--sw', css(v));
+            item.append(sw, label);
+            egl.append(item);
         });
 
         const tl = $('temp-legend');
@@ -434,6 +511,7 @@
         if (s.heater[i] != null) add(s.heater[i] ? 'on' : 'off', 'main PCB heater');
         if (s.capheater[i] != null) add(s.capheater[i] ? 'on' : 'off', 'capacitive PCB heater');
         if (s.relay[i] != null) add(s.relay[i] ? 'closed' : 'open', 'relay');
+        if (s.energy[i] != null) add(fmtEnergy(s.energy[i]), 'heater energy since range start');
         out.textContent = '';
         out.append(...parts);
     }

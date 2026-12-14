@@ -38,6 +38,9 @@ struct Batch {
   bool status = false;         // adds "status":{"rssi_dbm","free_heap"} (live)
   int rssi = -127;
   uint32_t freeHeap = 0;
+  // Heater power while on (W), for energy = on-time x power on the server; < 0 = null (heater not fitted). The
+  // firmware's current values: a relay line of an earlier boot gets them too.
+  double heaterPowerW = -1, capHeaterPowerW = -1;
 };
 
 // Upper bounds of the JSON text, for sizing buffers.

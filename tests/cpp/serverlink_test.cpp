@@ -89,6 +89,7 @@ static void testWriter() {
   Batch b;
   b.deviceId = "esp32-a4cf12345678"; b.fw = "0.10.0"; b.boot = 7; b.uptimeMs = 123456; b.timeUtc = "";
   b.clock = "none"; b.windowS = 2; b.status = true; b.rssi = -61; b.freeHeap = 150000;
+  b.heaterPowerW = 0.208;   // capacitive PCB heater not fitted: null
   char buf[2048];
   BatchWriter w(buf, sizeof buf);
   w.begin(b);
@@ -105,7 +106,8 @@ static void testWriter() {
     if (f) fclose(f);
   }
   CHECK(s.find("{\"schema\":1,\"device_id\":\"esp32-a4cf12345678\",\"fw\":\"0.10.0\",\"boot\":7,\"uptime_ms\":123456,"
-               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
+               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"heater_power_w\":0.208,\"cap_heater_power_w\":null,"
+               "\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
                "\"rows\":[{\"uptime_ms\":2000,\"time_utc\":null,\"trigger\":\"boot\",\"state\":0,") == 0);
   CHECK(s.find("\"cap_delta_pct\":null,\"cap_counts\":1000000.0,\"res_log10\":6.5000,\"temp_c\":21.50,"
                "\"chip_temp_c\":null,\"cap_temp_c\":null,\"cap_heater_on\":1,\"relay_on\":null,"
@@ -121,6 +123,14 @@ static void testWriter() {
   Batch bb = b; bb.boot = 1; wb.begin(bb);
   const size_t head = wb.length();
   CHECK(wb.add(big) && wb.length() - head <= ROW_BYTES_MAX);
+  // the longest head stays under HEAD_BYTES_MAX
+  Batch hb;
+  hb.deviceId = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl";   // 64, the server's limit
+  hb.fw = "0.11.0-abcdefghijklmnopqrstuvwxyz"; hb.boot = hb.uptimeMs = 4294967295u; hb.timeUtc = "2026-12-13T10:15:00Z";
+  hb.clock = "server_sync"; hb.windowS = 3600.5; hb.relay = hb.status = true; hb.rssi = -127; hb.freeHeap = 4294967295u;
+  hb.heaterPowerW = hb.capHeaterPowerW = 123456.789;
+  BatchWriter wh(one, sizeof one); wh.begin(hb);
+  CHECK(wh.length() <= HEAD_BYTES_MAX);
   CHECK(s.find("\"boot\":7,\"uptime_ms\":123456") != std::string::npos && s.find("\"uptime_ms\":2000,\"boot\"") == std::string::npos);
   // a row that does not fit is left out; the batch still closes
   char small[700];
@@ -145,6 +155,7 @@ static void testRelay(const char* outPath) {
   Batch m;
   m.deviceId = "esp32-a4cf12345678"; m.fw = "0.10.0"; m.boot = 5; m.uptimeMs = 260000;
   m.timeUtc = "2026-12-13T10:04:20Z"; m.clock = "manual"; m.windowS = 60;
+  m.heaterPowerW = 0.208; m.capHeaterPowerW = 0.5;   // tests/test_server.py checks they reach the readings
   // counting pass and writing pass must agree; feed in odd chunk sizes so lines span chunks
   RelayWriter count;
   CHECK(count.begin(m, TOKEN, 3, true, nullptr));

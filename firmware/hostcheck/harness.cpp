@@ -358,7 +358,8 @@ int main() {
       http("GET", "/api/state");
       JsonDocument d; deserializeJson(d, web.out);
       for (const char* k : {"heater", "cap_heater"})
-        refused = refused && d[k]["fitted"] == false && d[k]["on"] == false && !d[k]["on_time_ms"].is<uint32_t>();
+        refused = refused && d[k]["fitted"] == false && d[k]["on"] == false && !d[k]["on_time_ms"].is<uint32_t>() &&
+                  !d[k]["power_w"].is<double>() && !d[k]["energy_wh"].is<double>();
       http("GET", "/api/log.csv");
       // last record ends ...,<cap_temp_c>,<cap_heater_on>,<relay_on>,<heater_on_time_ms>,<cap_heater_on_time_ms>: all empty
       const std::string row = web.out.substr(web.out.rfind('\n', web.out.size() - 2) + 1);

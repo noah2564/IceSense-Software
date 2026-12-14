@@ -171,6 +171,9 @@ check(not h36["on"] and h36["manual"] == "off" and 0 < h36["manual_left_s"] <= 6
       "main PCB heater forced off over the thermostat, with the time left until automatic")
 check(c36["on"] and c36["manual"] == "on" and c36["fitted"] and c36["temp_c"] == 20 and 900 <= c36["on_time_ms"] <= 1100,
       "capacitive PCB heater forced on over its thermostat (its own sensor reads 20 C); on-time counts from the switch")
+def energy_ok(h, w): return h["power_w"] == w and abs(h["energy_wh"] - round(h["on_time_ms"] * w / 3.6e6, 6)) < 1e-9
+check(energy_ok(h36, 0.208) and energy_ok(c36, 0.5) and h36["energy_wh"] > 0,
+      f"each heater reports its power and energy = on-time x power ({h36['energy_wh']} Wh, {c36['energy_wh']} Wh)")
 check(all(r["heater_on"] == "0" and r["cap_heater_on"] == "1" for r in recs if 37 <= float(r["uptime_s"]) <= 630),
       "data log records the forced heaters")
 s637 = state_at(637)
@@ -226,6 +229,8 @@ if bad: print("  invalid upload:", bad[0])
 check(not bad, f"all {len(ingest)} upload bodies valid against schema/upload.schema.json")
 check(all(r["body"]["device_id"] == "esp32-a4cf12345678" and r["body"]["boot"] == 1 and r["body"]["window_s"] == 2 and
           r["body"]["status"]["free_heap"] > 0 for r in ingest), "batch carries device id, boot, window length and board status")
+check(all(r["body"]["heater_power_w"] == 0.208 and r["body"]["cap_heater_power_w"] == 0.5 for r in ingest),
+      "batch carries each heater's power (HEATER_MAIN_POWER_W, HEATER_CAP_POWER_W) for the server's energy")
 rows_all = [row for r in ingest for row in r["body"]["rows"]]
 check(ingest[0]["body"]["rows"][0]["trigger"] == "boot" and {x["trigger"] for x in rows_all} == {"boot", "change", "periodic"}
       and all(x["time_utc"] for x in rows_all), "rows carry trigger boot/change/periodic and time_utc once the clock is set")
@@ -298,8 +303,9 @@ for ln in rl[:-1]:
     lines.append(json.loads(body))
 check(lines and sig_ok, f"every relay line ({len(lines)}) verifies: HMAC-SHA256 keyed with SHA-256(token), over the exact JSON")
 rbad = [e.message[:120] for b in lines for e in up_v.iter_errors(b)]
-check(not rbad and all(b["source"] == "relay" and b["time_utc"] and b["window_s"] == 10 for b in lines),
-      "relay lines valid against the upload schema, source relay, with the board time")
+check(not rbad and all(b["source"] == "relay" and b["time_utc"] and b["window_s"] == 10 and b["heater_power_w"] == 0.208 and
+                       b["cap_heater_power_w"] == 0.5 for b in lines),
+      "relay lines valid against the upload schema, source relay, with the board time and heater power")
 check(all(len({x.get("boot", b["boot"]) for x in b["rows"]}) == 1 and len(b["rows"]) <= 60 for b in lines), "at most 60 rows per line, no mixed boots")
 rrows = [x for b in lines for x in b["rows"]]
 log_now = [dict(zip(header, l.split(","))) for l in log_resp[log_resp.index("boot,uptime_s"):].split(" ")[1:] if l]

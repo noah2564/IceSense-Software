@@ -367,7 +367,9 @@ messages wait in RAM while offline.
   are -1 (not defined yet): the pin is never touched, the page says "not fitted". Each: on at ≤ 5 °C, off at ≥ 8 °C,
   minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
   reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
-  (`heaterApply()` adds `now - last switch` while on) for energy = on-time × heater power.
+  (`heaterApply()` adds `now - last switch` while on). Energy = on-time × `HEATER_*_POWER_W` (W while on; the build
+  stops if a fitted heater has none): `/api/state` `power_w` + `energy_wh`, the page's heater energy chart (since boot,
+  heater-on spans shaded), and every upload batch sends the powers so the server can do the same per range.
 - **Relay** (defrost request): code exists, but this board has none (`PIN_RELAY -1`). Disabled by default even when
   fitted; the technician enables it.
 - **Output test** (Diagnostics): forces either heater or the relay on/off for 10 min, RAM only (409 when the pin is

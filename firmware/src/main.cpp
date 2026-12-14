@@ -157,15 +157,20 @@ struct HeaterDef {
   uint8_t activeLevel;
   bool enabled;
   float onBelowC, offAboveC, hardMaxC;
+  float powerW;           // while on; energy = on-time x power
 };
+static_assert(PIN_HEATER_MAIN < 0 || HEATER_MAIN_POWER_W > 0,
+              "the main PCB heater is fitted: set HEATER_MAIN_POWER_W in config.h (W while on)");
+static_assert(PIN_HEATER_CAP < 0 || HEATER_CAP_POWER_W > 0,
+              "the capacitive PCB heater is fitted: set HEATER_CAP_POWER_W in config.h (W while on)");
 static const HeaterDef HEATER_DEF[HEATERS] = {
     {"heater", "main PCB heater", "no main PCB heater on this board (PIN_HEATER_MAIN in config.h)", "PIN_HEATER_MAIN",
      PIN_HEATER_MAIN,
      HEATER_MAIN_ACTIVE_LEVEL, HEATER_MAIN_ENABLED != 0, HEATER_MAIN_ON_BELOW_C, HEATER_MAIN_OFF_ABOVE_C,
-     HEATER_MAIN_HARD_MAX_C},
+     HEATER_MAIN_HARD_MAX_C, HEATER_MAIN_POWER_W},
     {"cap_heater", "capacitive PCB heater", "no capacitive PCB heater on this board (PIN_HEATER_CAP in config.h)",
      "PIN_HEATER_CAP", PIN_HEATER_CAP, HEATER_CAP_ACTIVE_LEVEL, HEATER_CAP_ENABLED != 0, HEATER_CAP_ON_BELOW_C, HEATER_CAP_OFF_ABOVE_C,
-     HEATER_CAP_HARD_MAX_C}};
+     HEATER_CAP_HARD_MAX_C, HEATER_CAP_POWER_W}};
 static HeaterConfig heaterCfg(const HeaterDef& d) {
   return {d.enabled && d.pin >= 0, d.onBelowC, d.offAboveC, d.hardMaxC,
           HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS};
@@ -1238,6 +1243,7 @@ static void ledJson(JsonObject o) {
 // Retry policy: serverlink::next(). Settings: Settings > Data server (NVS srv_*). Without internet the phone relay
 // (/api/phone-relay, setupServerRoutes()) carries the data log instead.
 #if SERVER_UPLOAD_ENABLED
+static double heaterPowerW(int i) { return heaterFitted(i) ? HEATER_DEF[i].powerW : -1; }   // batch field; -1 = null
 struct SrvCfg {
   bool enabled, insecure; uint32_t intervalS; char url[121], token[65];
   bool fromFw;                     // true = nothing saved on the page: secrets.h defaults (SERVER_URL ...) apply
@@ -1457,6 +1463,7 @@ static void srvRound(const SrvCfg& c) {
       serverlink::Batch b;
       b.deviceId = deviceId; b.fw = FW_VERSION; b.boot = bootCount; b.uptimeMs = nowMs; b.timeUtc = now;
       b.clock = clockSourceName(); b.windowS = cfg.windowMs / 1000.0; b.status = true;
+      b.heaterPowerW = heaterPowerW(HEAT_MAIN); b.capHeaterPowerW = heaterPowerW(HEAT_CAP);
       b.rssi = WiFi.RSSI(); b.freeHeap = ESP.getFreeHeap();
       serverlink::BatchWriter w(body, SERVER_BODY_BYTES);
       w.begin(b);
@@ -1649,7 +1656,11 @@ static void stateJson(String& out) {
     ht["fitted"] = heaterFitted(i); ht["on"] = h.on; ht["enabled"] = hd.enabled;
     ht["on_below_c"] = hd.onBelowC; ht["off_above_c"] = hd.offAboveC; ht["hard_max_c"] = hd.hardMaxC;
     if (h.tempSeen) ht["temp_c"] = rnd(h.tempC, 2);
-    if (heaterFitted(i)) ht["on_time_ms"] = h.onMs;   // total since boot
+    if (heaterFitted(i)) {   // totals since boot; energy = exact on-time x power
+      ht["on_time_ms"] = h.onMs;
+      ht["power_w"] = hd.powerW;
+      ht["energy_wh"] = rnd((double)h.onMs * hd.powerW / 3.6e6, 6);   // to 1 uWh
+    }
     if (hm.mode) { ht["manual"] = hm.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(hm, now); }
   }
   if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
@@ -1932,6 +1943,7 @@ static void relayStream() {
   serverlink::Batch m;
   m.deviceId = deviceId; m.fw = FW_VERSION; m.boot = bootCount; m.uptimeMs = millis(); m.timeUtc = now;
   m.clock = clockSourceName(); m.windowS = cfg.logIntervalS;
+  m.heaterPowerW = heaterPowerW(HEAT_MAIN); m.capHeaterPowerW = heaterPowerW(HEAT_CAP);
   const bool all = web.arg("since") == "all";
   // rly_*: the last row a page has stored (POST /api/phone-relay/ack). A boot counter below it means NVS was erased.
   const bool havePos = !all && prefs.isKey("rly_boot") && prefs.getUInt("rly_boot", 0) <= bootCount;

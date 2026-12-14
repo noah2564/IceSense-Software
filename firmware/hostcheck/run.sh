@@ -20,7 +20,7 @@ build() {   # build <output> <extra -D flags...>
 pids=()
 # .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked; .harness0 keeps
 # config.h's pins (-1: no heater, no relay fitted) and checks that by itself.
-build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 & pids+=($!)
+build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
 build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 & pids+=($!)
 # data-server defaults from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \

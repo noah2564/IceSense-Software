@@ -7,7 +7,7 @@ Nothing is required by Danfoss yet, so this is an **open concept**. What exists 
 | Relay contact "defrost requested" | **implemented**, disabled by default | Closes while the detector's defrost request is latched (hysteresis on the thickness estimate). The technician enables it on the web page (or MQTT `set_output`). Open contact = no request (also when the device is unpowered or the state is unknown). |
 | Status LED on the ESP32 DevKit | **implemented**, on by default | Local indication only: colour = ice state or why there is none, short ticks = device health (README "Status LED"). Can be set to Auto-off or Off on the web page. Not an output towards a controller. |
 | Numeric values (state, thickness, raw values) | **implemented** | Web page, `GET /api/state`, `GET /api/history.csv`, on-device data log `GET /api/log.csv`, optional MQTT. |
-| Heater / relay state and heater on-time | **implemented** (fw 0.11.0) | Each log/history row and upload: `heater_on`, `cap_heater_on`, `relay_on` (empty = pin -1, not fitted) and `heater_on_time_ms`, `cap_heater_on_time_ms` (exact on-time since boot, for energy). Not in MQTT. |
+| Heater / relay state and heater on-time | **implemented** (fw 0.11.0) | Each log/history row and upload: `heater_on`, `cap_heater_on`, `relay_on` (empty = pin -1, not fitted) and `heater_on_time_ms`, `cap_heater_on_time_ms` (exact on-time since boot). Energy = on-time x `HEATER_*_POWER_W`: page (since boot, chart) and data server (per range, chart); uploads carry the powers. Not in MQTT. |
 | Modbus RTU | proposal only | Needs an RS-485 transceiver. Suggested input registers below. |
 | 4-20 mA / 0-10 V | proposal only | Needs a DAC/PWM + driver stage. Suggest thickness 0-15 mm -> 4-20 mA. |
 

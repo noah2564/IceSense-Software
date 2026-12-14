@@ -97,6 +97,8 @@ LED_AWAKE_S, LED_BOOT_SHOW_S, LED_IDENTIFY_S = 600, 15, 10                  # fi
 # fitted, like the relay, so the page can be tried (the firmware has PIN_HEATER_* -1 until they are wired).
 HEATERS = ("heater", "cap_heater")
 HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}
+# Power while on (config.h HEATER_*_POWER_W; the firmware's cap value is still unknown, 0.5 W stands in for it here).
+HEATER_POWER_W = {"heater": 0.208, "cap_heater": 0.5}
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 SERVER_INTERVAL = (10, 300)                                                 # firmware SERVER_INTERVAL_MIN/MAX_S
@@ -300,6 +302,8 @@ class VirtualDevice:
                 "relay": {"enabled": self.relay_enabled, "on": self._relay_on(w["defrost_request"]), "fitted": True,
                           **self._manual_json("relay")},
                 **{k: {"fitted": True, "on": self._heater_on(k), **HEATER, "on_time_ms": self.heater_on_ms[k],
+                       "power_w": HEATER_POWER_W[k],
+                       "energy_wh": round(self.heater_on_ms[k] * HEATER_POWER_W[k] / 3.6e6, 6),
                        **self._manual_json(k)} for k in HEATERS},
                 "params": asdict(self.params),
                 "net": self.net_status(),
@@ -758,7 +762,8 @@ class VirtualDevice:
     def _batch_head(self, source: str | None = None, window_s: float | None = None) -> dict:
         return {"schema": 1, **({"source": source} if source else {}), "device_id": self.device_id, "fw": "sim",
                 "boot": self.boot_count, "uptime_ms": int(self.t * 1000), "time_utc": self._utc() or None,
-                "clock": self.clock_source, "window_s": window_s or self.window_s}
+                "clock": self.clock_source, "window_s": window_s or self.window_s,
+                "heater_power_w": HEATER_POWER_W["heater"], "cap_heater_power_w": HEATER_POWER_W["cap_heater"]}
 
     def upload_step(self) -> None:
         """One pass of the upload task (--upload): test request, then an upload round when due."""

@@ -37,7 +37,7 @@ ADMIN = ("boss", "Sup3r-Long-Pass!")
 EXPORT_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm",
                   "defrost_request", "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c",
                   "chip_temp_c", "cap_temp_c", "cap_heater_on", "relay_on", "heater_on_time_ms",
-                  "cap_heater_on_time_ms", "device_id", "time_source"]
+                  "cap_heater_on_time_ms", "device_id", "time_source", "heater_power_w", "cap_heater_power_w"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -289,6 +289,18 @@ def test_ingest_nulls_and_flags(srv):
     got, = srv.rdb("SELECT cap_heater_on, relay_on, heater_on_time_ms, cap_heater_on_time_ms FROM readings "
                    "WHERE device_id = 'esp32-test000001' AND uptime_ms = 62000")
     assert got == (1, None, 4294967295, 0)
+    # each heater's power (W) is a batch field, stored with every reading of the batch; null = not fitted
+    b = batch("esp32-test000001", [row(70000), row(72000)])
+    b.update(heater_power_w=0.208, cap_heater_power_w=None)
+    st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
+    assert st == 200 and j["stored"] == 2
+    assert srv.rdb("SELECT heater_power_w, cap_heater_power_w FROM readings WHERE device_id = 'esp32-test000001' "
+                   "AND uptime_ms IN (70000, 72000)") == [(0.208, None)] * 2
+    for bad in (-1, "0.2", 10001, True):
+        b = batch("esp32-test000001", [row(74000)])
+        b["cap_heater_power_w"] = bad
+        st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
+        assert st == 400 and "cap_heater_power_w" in j["error"], (bad, j)
 
 
 def test_ingest_refusals(srv):
@@ -449,9 +461,18 @@ def test_series_and_states(srv):
     assert st == 200 and j["ok"]
     s = j["series"]
     assert s["rows"] == 1800 and len(s["t"]) <= 320 and s["bucket_ms"] >= 6000
-    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "capheater", "relay", "defrost", "gaps"):
-        assert k in s
+    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "capheater", "relay", "defrost", "energy",
+              "gaps"):
+        assert k in s and len(s[k]) == len(s["t"]) or k == "gaps"
     assert set(j["on_time"]) == {"heater", "cap_heater"} and j["on_time"]["heater"] > 0   # send_sample.py counts it
+    # energy: on-time x the power each batch sent (send_sample.py: 0.208 W main, 0.5 W capacitive)
+    e, ot = j["energy_wh"], j["on_time"]
+    assert e["heater"] == pytest.approx(ot["heater"] * 0.208 / 3.6e6, abs=1e-6)
+    assert e["cap_heater"] == pytest.approx(ot["cap_heater"] * 0.5 / 3.6e6, abs=1e-6)
+    assert e["total"] == pytest.approx(e["heater"] + e["cap_heater"], abs=1e-6)
+    line = [v for v in s["energy"] if v is not None]
+    assert line == sorted(line) and line[-1] == pytest.approx(e["total"], abs=1e-6)   # cumulative from the range start
+    assert j["latest"]["heater_power_w"] == 0.208 and j["latest"]["cap_heater_power_w"] == 0.5
     assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
     assert j["states"] and all(len(c) == 2 for c in j["states"])
     st, _, j = srv.web.json("GET", "api/series.php?device=nope")
@@ -465,19 +486,28 @@ def test_heater_on_time_in_range(srv):
     b1 = [row(u, heater_on_time_ms=ms) for u, ms in ((2000, 0), (4000, 1500), (6000, 3500), (8000, 3500))]
     b2 = [row(u, heater_on_time_ms=ms, cap_heater_on=0, cap_heater_on_time_ms=0)      # capacitive heater fitted, off
           for u, ms in ((2000, 400), (4000, 2400), (6000, 2401), (8000, 2401))]
-    for rows_, boot in ((b1, 3), (b2, 4)):
-        st, _, j = srv.anon.json("POST", "api/ingest.php", batch(dev, rows_, boot=boot), bearer(tok))
+    for rows_, boot, pw in ((b1, 3, (0.2, None)), (b2, 4, (0.5, 1.0))):              # boot 4: another heater
+        b = batch(dev, rows_, boot=boot)
+        b["heater_power_w"], b["cap_heater_power_w"] = pw
+        st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
         assert j["stored"] == 4, j
     st, _, j = srv.web.json("GET", f"api/series.php?device={dev}")
     # boot 3: 3.5 s; boot 4: 2.001 s (its 0.4 s before the first reading is left out); cap: boot 4 only, 0
     assert j["on_time"] == {"heater": 3500 + 2001, "cap_heater": 0}
+    # energy = each boot's on-time x the power its batches sent: 3.5 s x 0.2 W + 2.001 s x 0.5 W = 1.7005 J
+    assert j["energy_wh"] == {"heater": round(1.7005 / 3600, 7), "cap_heater": 0.0, "total": round(1.7005 / 3600, 7)}
+    s = j["series"]
+    line = [v for v in s["energy"] if v is not None]
+    assert line == sorted(line) and line[-1] == j["energy_wh"]["total"]           # cumulative over the range
     assert j["latest"]["cap_heater_on"] == 0 and j["latest"]["relay_on"] is None
     st, _, j = srv.web.json("GET", f"api/series.php?device={dev}&from=0&to=1")
     assert j["on_time"] == {"heater": None, "cap_heater": None}                     # no readings in the range
+    assert j["energy_wh"] == {"heater": None, "cap_heater": None, "total": None}
     st, _, b = srv.web.req("GET", f"export.php?device={dev}")
     rows_ = list(csv.DictReader(io.StringIO(b.decode())))
     assert [r["heater_on_time_ms"] for r in rows_ if r["boot"] == "3"] == ["0", "1500", "3500", "3500"]
     assert {r["relay_on"] for r in rows_} == {""} and rows_[-1]["cap_heater_on_time_ms"] == "0"
+    assert (rows_[0]["heater_power_w"], rows_[0]["cap_heater_power_w"], rows_[-1]["cap_heater_power_w"]) == ("0.2", "", "1")
 
 
 def test_old_database_gets_the_new_columns(tmp_path):
@@ -499,7 +529,8 @@ def test_old_database_gets_the_new_columns(tmp_path):
     assert out.returncode == 0 and out.stdout.endswith("ok"), out.stdout + out.stderr
     with sqlite3.connect(db) as c:
         cols = [r[1] for r in c.execute("PRAGMA table_info(readings)")]
-        assert cols[-4:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"]
+        assert cols[-6:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms",
+                             "heater_power_w", "cap_heater_power_w"]
         assert c.execute("PRAGMA user_version").fetchone()[0] == 2
         assert c.execute("SELECT heater_on, cap_heater_on, heater_on_time_ms FROM readings").fetchall() == [(1, None, None)]
 
@@ -590,8 +621,11 @@ def test_firmware_batches_are_accepted(srv, tmp_path):
     got = srv.rdb("SELECT uptime_ms, cap_heater_on, relay_on, heater_on_time_ms, cap_heater_on_time_ms FROM readings "
                   "WHERE device_id = 'esp32-a4cf12345678' AND boot = 5 AND uptime_ms >= 140000 ORDER BY uptime_ms")
     assert got == [(140000, 1, 0, 52000, 61000), (200000, 1, None, 112000, 121000)]   # fw 0.11 log columns
-    [(live_on,)] = srv.rdb("SELECT heater_on_time_ms FROM readings WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
-    assert live_on == 4294967295
+    assert set(srv.rdb("SELECT heater_power_w, cap_heater_power_w FROM readings "
+                       "WHERE device_id = 'esp32-a4cf12345678' AND boot IN (4, 5)")) == {(0.208, 0.5)}
+    [(live_on, pw, cpw)] = srv.rdb("SELECT heater_on_time_ms, heater_power_w, cap_heater_power_w FROM readings "
+                                   "WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
+    assert (live_on, pw, cpw) == (4294967295, 0.208, None)
     st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
     assert j["stored"] == 0 and j["duplicates"] >= 5                  # sending twice is harmless
 

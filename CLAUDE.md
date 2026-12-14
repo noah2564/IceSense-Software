@@ -298,7 +298,7 @@
   heap ..." console line after the first upload (TLS needs ~40-50 kB heap without PSRAM).
 - Open: board test; LED decision (ask the user); MQTT has no server-status fields.
 
-## Two heaters, output state + heater on-time in every row (feat/dual-heater, fw 0.11.0, 2026-12-14)
+## Two heaters, output state + heater on-time and energy (feat/dual-heater, fw 0.11.0, 2026-12-14)
 - Main PCB heater `PIN_HEATER_MAIN` (thermostat on the main-board LM75A, Wire, `temp_c`) and capacitive PCB heater
   `PIN_HEATER_CAP` (sensor-board LM75A, Wire1, `cap_temp_c`), each with `HEATER_MAIN_*` / `HEATER_CAP_*` limits (shared
   min on/off, max on, cooldown). Both pins and `PIN_RELAY` are -1 = "not defined yet" (user): never pinMode/digitalWrite,
@@ -308,20 +308,35 @@
   (`HeaterNow`), `heaterMan[]`; `heaterApply(i, now)` in the sensor task, `heaterSnapshot()` for loop/web.
 - On-time: `HeaterNow.onMs` = uint32 ms on since boot, added where the pin switches (`now - appliedMs` while on);
   `heaterSnapshot()` adds the running part, so each row is exact to the ms, independent of the log interval (user asked
-  for "more exact than the log cycle"). Delta of two rows of one boot = on-time between them; energy = x heater power
-  (not known yet, not uploaded). Lost on reboot after the last row (<= one log interval).
+  for "more exact than the log cycle"). Delta of two rows of one boot = on-time between them. Lost on reboot after the
+  last row (<= one log interval).
+- Energy (user asked: show it + a chart of total energy vs time with the heater-on places marked): power while on =
+  `HEATER_MAIN_POWER_W` (0.208 = 5 V / 120 ohm, current PCB) / `HEATER_CAP_POWER_W` (0 = unknown) in config.h,
+  `#ifndef`; `static_assert` in main.cpp stops the build if a fitted heater has power <= 0. `/api/state` heater objects:
+  `power_w`, `energy_wh` (when fitted). Batches (live + relay) carry `heater_power_w` / `cap_heater_power_w` (null = not
+  fitted; serverlink `Batch` fields, -1 = null; relay lines of old boots get the current values).
+- Device page: Overview row "Heater energy since boot", Output test "= X mWh at P W", canvas `c4` = total energy since
+  boot (from the history CSV on-times x `power_w`) with heater-on spans shaded (`spans()`: edges from the on-time deltas,
+  exact; `chart()` got `bands` + `floor0` params; default band = defrost request), legend `#eLeg` (flex-wrap for phones).
+- Server: power stored per reading (REAL columns, in `READING_COLUMNS_V2`, now a name => type map; 400 outside 0-10000 W).
+  `chart_series()` computes per-reading on-time deltas with `LAG() OVER (PARTITION BY boot ORDER BY uptime_ms)`, x power
+  -> `series.energy` (Wh since range start, cumulative per bucket) and totals `on_time` / `energy_wh` (replaced
+  `heater_on_time()`). Dashboard: "Heater energy in range" tile, chart `c-energy` (uPlot, y from 0, `drawEnergyBands`
+  in `drawClear`: main = `--series-2`, cap = `--series-3`, MAX per bucket), totals text `#energy-total`; export appends
+  `heater_power_w,cap_heater_power_w` after `time_source`.
 - `CSV_ROW_HEADER` (history + data log) appends `cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms`
   after `cap_temp_c`; rows before 0.11.0 end at `cap_temp_c`. Hist record +8 B on-times -> RAM +7.2 kB.
   `/api/state` has `heater` and `cap_heater` objects (`fitted`, `on_time_ms` only when fitted).
 - serverlink: Row gains `capHeater`, `relay`, `heaterOnMs`, `capHeaterOnMs` (-1 = null), `ROW_BYTES_MAX` 512 (was 420),
   log parser takes 13-19 columns. Server: `READING_COLUMNS_V2`, migration to `PRAGMA user_version` 2 (ALTER ADD COLUMN
-  under BEGIN IMMEDIATE), `heater_on_time()` = per boot MAX-MIN summed (series.php `on_time`), lanes Main htr / Cap htr /
-  Relay, export columns before `device_id`. Schema `$defs/on_time` (0..2^32-1 or null).
-- Simulator reports both heaters fitted (no thermostat model: on only when forced); `send_sample.py` fakes on-times.
-- Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21` (checks per-pin levels, independence,
-  exact on-time vs uptime); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
+  under BEGIN IMMEDIATE), lanes Main htr / Cap htr / Relay, export columns before `device_id`. Schema `$defs/on_time`
+  (0..2^32-1 or null), `$defs/power`.
+- Simulator reports both heaters fitted (no thermostat model: on only when forced; power 0.208 / 0.5 W);
+  `send_sample.py` fakes on-times and sends the same powers.
+- Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 -DHEATER_CAP_POWER_W=0.5` (checks
+  per-pin levels, independence, exact on-time vs uptime, energy in state, powers in batches); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
   `g_pins[49]` records pinMode/digitalWrite, `g_cap_temperature_c` drives the Wire1 LM75A (NAN = follow `g_temperature_c`).
-- Not done: MQTT has no heater/relay fields; heater wattage not configured.
+- Not done: MQTT has no heater/relay/energy fields; real heater powers not measured (cap heater unknown).
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`; a new worktree has none, it is

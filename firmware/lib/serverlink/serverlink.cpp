@@ -67,6 +67,8 @@ void BatchWriter::begin(const Batch& b) {
   putStr(b.timeUtc);
   put(",\"clock\":"); putStr(b.clock);
   putf(",\"window_s\":%g", b.windowS > 0 ? b.windowS : 2.0);
+  putNum("heater_power_w", b.heaterPowerW >= 0 ? b.heaterPowerW : NAN, "%.6g");
+  putNum("cap_heater_power_w", b.capHeaterPowerW >= 0 ? b.capHeaterPowerW : NAN, "%.6g");
   if (b.status)
     putf(",\"status\":{\"rssi_dbm\":%d,\"free_heap\":%lu}", b.rssi < 0 && b.rssi >= -127 ? b.rssi : -127,
          (unsigned long)b.freeHeap);

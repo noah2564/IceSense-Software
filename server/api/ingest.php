@@ -7,6 +7,7 @@
  *   Content-Type: application/json
  *   {"schema":1,"device_id":"esp32-…","fw":"0.8.0","boot":17,"uptime_ms":123456,
  *    "time_utc":"2026-12-13T10:15:30Z"|null,"clock":"ntp","window_s":2,
+ *    "heater_power_w":0.208|null,"cap_heater_power_w":0.5|null,   (W while on; stored with each row)
  *    "status":{"rssi_dbm":-61,"free_heap":143210},
  *    "rows":[{"uptime_ms":120000,"time_utc":…,"trigger":"periodic","state":3,
  *             "thickness_mm":0.41,"defrost_request":0,"heater_on":1,"cap_delta_pct":1.23,

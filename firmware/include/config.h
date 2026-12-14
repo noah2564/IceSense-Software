@@ -104,6 +104,14 @@
 #define HEATER_CAP_ON_BELOW_C     5.0
 #define HEATER_CAP_OFF_ABOVE_C    8.0
 #define HEATER_CAP_HARD_MAX_C     35.0
+// Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
+// the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
+#ifndef HEATER_MAIN_POWER_W
+#define HEATER_MAIN_POWER_W       0.208   // current main PCB: 5 V over R5 120 ohm (LED D1, ~0.01 W, not counted)
+#endif
+#ifndef HEATER_CAP_POWER_W
+#define HEATER_CAP_POWER_W        0.0     // not known yet
+#endif
 // Timing, the same for both heaters.
 #define HEATER_MIN_ON_MS          30000UL
 #define HEATER_MIN_OFF_MS         30000UL
