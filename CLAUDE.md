@@ -229,6 +229,11 @@
   once with "database is locked" under parallel uploads (SQLite skips busy_timeout when a reader upgrades); 16
   parallel writers lost 397/480 batches. Test: `test_parallel_uploads_all_succeed` (php CLI processes, because
   Herd's `php -S` ignores PHP_CLI_SERVER_WORKERS, so HTTP tests are always serial). DB errors -> JSON 503.
+- Open bug (found 2026-12-14, not fixed): SQLite creates `icesense.sqlite-shm` with the DB file's mode. If the DB is
+  read-only when the `-shm` is (re)created, it stays 0444 and EVERY later write fails ("attempt to write a readonly
+  database" -> 503) until the `-shm` is deleted/chmodded, even after the DB is writable again. Makes
+  `test_database_error_is_503_json` + the next test flaky (~1 in 27 full runs). Fix idea: in `rdb()` make a non-writable
+  `-shm` writable when the DB is writable; in the test also chmod the `-shm` back.
 - `require_api_token()` accepts a valid token before the per-IP block (boards behind one NAT); only failures get 429.
   Same change in the template (`feat/api-tokens`). `rejected_reasons` is always a JSON object (`(object)`).
 - Size: ~203 B per reading = ~8.7 MB per board per day at 2 s windows (measured).
