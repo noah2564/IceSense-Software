@@ -99,7 +99,9 @@ byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `t
 "brightness":"low"|"high"}` (status LED setting, either or both, NVS `led_mode`/`led_bri`), `POST /api/led/identify`
 (rainbow for 10 s), `GET /api/server` (data-server settings + `status`; the token only as `token_set`), `POST /api/server`
 (`enabled`, `url`, `token`, `interval_s` 10-300, `insecure`, partial; `token:""` keeps it; NVS `srv_*`), `POST
-/api/server/test` (GET `<url>/api/ping.php` in the upload task; result in `/api/state.server.test`), `GET
+/api/server/test` (GET `<url>/api/ping.php` in the upload task; result in `/api/state.server.test`), `POST
+/api/server/defaults` ("Use firmware defaults": deletes the saved `srv_*` keys, the `secrets.h` `SERVER_URL` /
+`SERVER_TOKEN` / `SERVER_UPLOAD_ON` defaults apply again; `firmware_defaults: true` in the server block), `GET
 /api/phone-relay?since=last|all` (data log as signed relay lines, `schema/relay-format.md`; headers `X-Relay-Rows`,
 `X-Relay-Lines`, `X-Relay-Last` = `boot:uptime_ms`; 409 without clock, token or log), `POST /api/phone-relay/ack
 {"boot","uptime_ms"}` (NVS `rly_boot`/`rly_up`: `since=last` starts after it). `/api/state.server` = settings plus

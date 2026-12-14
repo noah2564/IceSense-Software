@@ -157,10 +157,19 @@ int main() {
     if (!shown) fprintf(stderr, "defaults: /api/server does not show them (or shows the token): %s\n", web.out.c_str());
     http("POST", "/api/server", R"({"enabled":false})");               // saved on the page: wins from now on
     srvLoad();                                                          // as after a restart
-    const bool pageWins = !srvCfg.enabled && prefs.isKey("srv_url") && !strcmp(srvCfg.token, SERVER_TOKEN);
+    const bool pageWins = !srvCfg.enabled && prefs.isKey("srv_url") && !strcmp(srvCfg.token, SERVER_TOKEN) && !srvCfg.fromFw;
     if (!pageWins) fprintf(stderr, "defaults: the page's saved settings do not win over secrets.h\n");
+    http("POST", "/api/server", R"({"url":"https://other.example.com","interval_s":60,"insecure":true})");
+    http("POST", "/api/server/defaults");                              // "Use firmware defaults" button
+    bool back = web.code == 200 && web.out.find("\"firmware_defaults\":true") != std::string::npos && srvCfg.enabled &&
+                !strcmp(srvCfg.url, "https://data.example.com/icesense") && srvCfg.intervalS == SERVER_INTERVAL_DEFAULT_S &&
+                !srvCfg.insecure && srvCfg.fromFw;
+    for (const char* k : SRV_NVS_KEYS) back = back && !prefs.isKey(k);
+    srvLoad();                                                          // and after a restart
+    back = back && srvCfg.enabled && srvCfg.fromFw && !strcmp(srvCfg.token, SERVER_TOKEN);
+    if (!back) fprintf(stderr, "defaults: \"Use firmware defaults\" does not bring the secrets.h values back\n");
     fclose(httpLog);
-    return ok && sent && shown && pageWins ? 0 : 1;
+    return ok && sent && shown && pageWins && back ? 0 : 1;
   }
 #endif
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
@@ -413,6 +422,7 @@ int main() {
       http("GET", "/api/phone-relay", "", false);                        // login needed
     }
     if (at(632, 64)) http("GET", "/api/server");
+    if (at(633, 65)) http("POST", "/api/server/defaults");            // "Use firmware defaults" (secrets.h has none here)
 #endif
     if (at(634, 23)) { http("POST", "/api/log/clear"); http("GET", "/api/log.csv"); }
     if (at(5, 1))  http("POST", "/api/baseline");

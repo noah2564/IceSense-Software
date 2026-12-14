@@ -257,6 +257,11 @@
 - secrets.h `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` (user, 2026-12-14; `#ifndef` fallbacks in main.cpp, so old
   secrets.h files build) = defaults until NVS has `srv_url` (any page save writes it), like `WIFI_SSID`. Invalid ->
   ignored with a console line; too long -> static_assert. Host check `.harness2` (`-DHC_SRV_DEFAULTS`) tests it.
+- Flashing (`upload`, `uploadfs`) never touches `nvs`, so page-saved server settings outlive a reflash. "Use firmware
+  defaults" button = `POST /api/server/defaults`: removes only the `srv_*` keys (`SRV_NVS_KEYS`; check `isKey` first,
+  ESP32 `Preferences::remove()` logs an error for a missing key), reloads via `srvReadCfg()`, kicks. `SrvCfg.fromFw`
+  -> `firmware_defaults` in the server JSON (page greys the button, shows "settings built into the firmware").
+  Simulator: `--server-url`/`--token` are its built-in defaults (`srv_defaults`, `srv_saved`).
 - Retry: network/5xx back-off 30 s doubling to 300 s; 400/422 drop the batch (counted lost); 413 halve rows (min 10) and
   resend at once; 401/403/429 and a non-JSON 200 (wrong URL) hold 5 min. `srvHold` (.noinit) keeps the back-off over
   software resets, so a boot loop cannot hammer the server.

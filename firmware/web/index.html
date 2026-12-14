@@ -224,9 +224,9 @@ details.help p{margin:8px 0 2px}
     <label>Send every (seconds, 10&ndash;300)<input type="number" id="sInt" min="10" max="300" step="1"></label>
     <label>Server certificate<select id="sIns"><option value="0">checked</option><option value="1">not checked (test server)</option></select></label>
   </div>
-  <div class="btns"><button class="primary" id="bSrvSave">Save</button><button id="bSrvTest">Test connection</button></div>
+  <div class="btns"><button class="primary" id="bSrvSave">Save</button><button id="bSrvTest">Test connection</button><button id="bSrvDef">Use firmware defaults</button></div>
   <div class="msg" id="srvMsg"></div>
-  <details class="help"><summary>How the upload works</summary>The device sends every measurement window to the IceSense data server over HTTPS, collected into one request every few seconds. Create an API token on the server's admin page and paste it here: the device keeps it and never shows it again. Without internet the windows wait on the device for up to 30 minutes; older ones are lost (the phone relay below can carry the data log instead). The certificate check uses the public certificate authorities built into the firmware; switch it off only for a test server with a self-made certificate.</details>
+  <details class="help"><summary>How the upload works</summary>The device sends every measurement window to the IceSense data server over HTTPS, collected into one request every few seconds. Create an API token on the server's admin page and paste it here: the device keeps it and never shows it again. Without internet the windows wait on the device for up to 30 minutes; older ones are lost (the phone relay below can carry the data log instead). The certificate check uses the public certificate authorities built into the firmware; switch it off only for a test server with a self-made certificate.<p>Settings saved here stay on the device, also through firmware updates, and win over the server address and token built into the firmware (if any). <b>Use firmware defaults</b> forgets the saved settings and goes back to the built-in ones; WiFi, baseline and the data log are kept.</p></details>
 </section>
 
 <section class="card">
@@ -451,6 +451,9 @@ function renderSrv(v){
   }
   if(v.lost_rows){t.push(n(v.lost_rows)+" lost (older than 30 min, or refused by the server)");if(cls==="mut")cls="warn";}
   if(v.insecure)t.push("server certificate NOT checked");
+  if(v.firmware_defaults&&(v.url||v.token_set))t.push("settings built into the firmware");
+  $("bSrvDef").disabled=!!v.firmware_defaults;
+  $("bSrvDef").title=v.firmware_defaults?"Nothing saved on this device: the built-in settings already apply":"";
   const i=$("srvInfo");i.textContent=t.join(" · ");i.className=cls;
   if(!srvBuilt){$("sEn").value=v.enabled?"1":"0";$("sUrl").value=v.url;$("sTok").value="";$("sInt").value=v.interval_s;$("sIns").value=v.insecure?"1":"0";srvBuilt=true;}
   $("sTok").placeholder=v.token_set?"set (leave empty to keep it)":"AT-… from the server";
@@ -467,6 +470,12 @@ async function srvSave(test){
   catch(e){say("srvMsg","Rejected: "+e.message,true);return false;}
 }
 $("bSrvSave").onclick=()=>srvSave(false);
+$("bSrvDef").onclick=async()=>{     // POST /api/server/defaults: forget the saved srv_* settings, secrets.h applies again
+  if(!confirm("Forget the data-server settings saved on this device (address, token, interval, on/off) and use the ones built into the firmware? WiFi, baseline and the data log are kept."))return;
+  try{const r=await api("/api/server/defaults",{});srvBuilt=false;render(r);const v=r.server;
+    say("srvMsg",v.url?"Firmware defaults: "+v.url+", upload "+(v.enabled?"on":"off")+".":"Firmware defaults: no server built into this firmware, upload off.");}
+  catch(e){say("srvMsg","Rejected: "+e.message,true);}
+};
 $("bSrvTest").onclick=async()=>{     // tests the saved settings: unsaved changes in the form are saved first
   const v=cur&&cur.server||{};
   const dirty=$("sTok").value.trim()||$("sUrl").value.trim().replace(/\/+$/,"")!==v.url||$("sIns").value!==(v.insecure?"1":"0");

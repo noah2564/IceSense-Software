@@ -242,6 +242,7 @@ check([r[4] for r in srv_post(3)] == ["400", "400", "400", "400", "200", "200"],
       "data server settings validated (on without URL/token, URL scheme, interval range, token format)")
 g3 = json.loads(find(3, "GET", "/api/server")[5])
 check(g3["enabled"] and g3["url"] == "https://data.example.com/icesense" and g3["token_set"] and g3["interval_s"] == 10 and
+      g3["firmware_defaults"] is False and
       g3["status"]["state"] == "ok" and g3["status"]["sent_rows"] == 1, "GET /api/server: settings, token only as token_set, status")
 check(state_at(3)["clock"]["source"] == "server", "clock set from the server reply while nothing else had set it")
 check(json.loads(find(17, "GET", "/api/server")[5])["status"]["state"] == "waiting_wifi", "status 'waiting_wifi' while the WiFi is down")
@@ -286,5 +287,10 @@ check([(r[1], r[2], r[4]) for r in rel] == [("GET", "/api/phone-relay?since=all"
       ("POST", "/api/phone-relay/ack", "200"), ("POST", "/api/phone-relay/ack", "400"), ("GET", "/api/phone-relay?since=last", "200"),
       ("GET", "/api/phone-relay", "401")] and f"X-Relay-Rows: {len(rrows)}" in rel[1][5] and "X-Relay-Rows: 0" in rel[4][5],
       "relay since=last: everything before an ack, nothing new after it; ack validated; login needed")
+fd = find(633, "POST", "/api/server/defaults")
+fds = json.loads(fd[5])["server"] if fd[4] == "200" else {}
+check(fds.get("firmware_defaults") is True and fds.get("enabled") is False and fds.get("url") == "" and
+      fds.get("token_set") is False and fds.get("interval_s") == 30 and fds.get("state") == "off",
+      "\"Use firmware defaults\": saved server settings removed (no secrets.h values here: upload off, no URL or token)")
 print("biggest MQTT message bytes:", max(len(json.dumps(m, separators=(',', ':'))) for _, m, _ in msgs))
 sys.exit(1 if fails else 0)

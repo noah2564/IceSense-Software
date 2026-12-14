@@ -1167,7 +1167,10 @@ static void ledJson(JsonObject o) {
 // Retry policy: serverlink::next(). Settings: Settings > Data server (NVS srv_*). Without internet the phone relay
 // (/api/phone-relay, setupServerRoutes()) carries the data log instead.
 #if SERVER_UPLOAD_ENABLED
-struct SrvCfg { bool enabled, insecure; uint32_t intervalS; char url[121], token[65]; };
+struct SrvCfg {
+  bool enabled, insecure; uint32_t intervalS; char url[121], token[65];
+  bool fromFw;                     // true = nothing saved on the page: secrets.h defaults (SERVER_URL ...) apply
+};
 enum SrvState : uint8_t { SRV_OFF, SRV_STARTING, SRV_OK, SRV_ERROR, SRV_WAITING_WIFI };
 static const char* const SRV_STATE_NAME[] = {"off", "starting", "ok", "error", "waiting_wifi"};
 enum SrvTest : uint8_t { TEST_NONE, TEST_RUNNING, TEST_OK, TEST_FAILED };
@@ -1178,7 +1181,8 @@ struct SrvStatus {
   uint32_t sentRows, lostRows, retryAtMs;
   char lastOkUtc[21], lastError[128], testMsg[128];
 };
-static SrvCfg srvCfg = {false, false, SERVER_INTERVAL_DEFAULT_S, "", ""};
+static SrvCfg srvCfg = {false, false, SERVER_INTERVAL_DEFAULT_S, "", "", true};
+static const char* const SRV_NVS_KEYS[] = {"srv_en", "srv_ins", "srv_int", "srv_url", "srv_tok"};
 static SrvStatus srv = {};
 static SemaphoreHandle_t srvMux;            // srvCfg, srv: web handlers (loop) <-> upload task
 static volatile bool srvKick = false, srvTestReq = false;
@@ -1204,15 +1208,15 @@ static bool validToken(const char* t) {   // AT-... from the server; printable, 
   for (size_t i = 0; i < n; i++) if (t[i] <= ' ' || t[i] > '~' || t[i] == '"' || t[i] == '\\') return false;
   return true;
 }
-static void srvLoad() {
-  srvMux = xSemaphoreCreateMutex();
-  SrvCfg& c = srvCfg;
+// Settings saved on the page (NVS srv_*), else the secrets.h defaults. Also used by "Use firmware defaults".
+static void srvReadCfg(SrvCfg& c) {
   c.insecure = prefs.getUInt("srv_ins", 0) == 1;
   c.intervalS = prefs.getUInt("srv_int", SERVER_INTERVAL_DEFAULT_S);
   if (c.intervalS < SERVER_INTERVAL_MIN_S || c.intervalS > SERVER_INTERVAL_MAX_S) c.intervalS = SERVER_INTERVAL_DEFAULT_S;
   // secrets.h SERVER_URL / SERVER_TOKEN / SERVER_UPLOAD_ON are the default until the page has saved its settings
   // (srvSave() always writes srv_url), like WIFI_SSID for the network.
   const bool saved = prefs.isKey("srv_url");
+  c.fromFw = !saved;
   if (saved) {
     c.enabled = prefs.getUInt("srv_en", 0) == 1;
     snprintf(c.url, sizeof c.url, "%s", prefs.getString("srv_url").c_str());
@@ -1228,6 +1232,11 @@ static void srvLoad() {
     c.enabled = SERVER_UPLOAD_ON && c.url[0] && c.token[0];
     if (SERVER_UPLOAD_ON && !c.enabled) Console.println("[server] secrets.h SERVER_UPLOAD_ON ignored: needs SERVER_URL and SERVER_TOKEN");
   }
+}
+static void srvLoad() {
+  srvMux = xSemaphoreCreateMutex();
+  SrvCfg& c = srvCfg;
+  srvReadCfg(c);
   srv.state = c.enabled ? SRV_STARTING : SRV_OFF;
   srvRetry.rows = SERVER_BATCH_ROWS;
   // First round one interval after boot; after a software reset or crash also not before the last back-off is over.
@@ -1238,7 +1247,7 @@ static void srvLoad() {
   srvHold.magic = SRV_HOLD_MAGIC; srvHold.waitMs = held ? srvHold.waitMs : 0;
   if (c.enabled)
     Console.printf("Data server upload: on, %s, every %lu s%s%s\n", c.url[0] ? c.url : "no URL set",
-                   (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token set", saved ? "" : " (secrets.h defaults)");
+                   (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token set", c.fromFw ? " (secrets.h defaults)" : "");
 }
 static void srvSave(const SrvCfg& c) {   // the token only goes to NVS, never to the console or a reply
   prefs.putUInt("srv_en", c.enabled ? 1 : 0);
@@ -1473,6 +1482,7 @@ static void srvJson(JsonObject o, bool nested) {
   const uint32_t now = millis();
   o["enabled"] = c.enabled; o["url"] = String(c.url); o["token_set"] = c.token[0] != 0;
   o["interval_s"] = c.intervalS; o["insecure"] = c.insecure;
+  o["firmware_defaults"] = c.fromFw;          // nothing saved on the page: the values built into the firmware apply
   JsonObject t = nested ? o["status"].to<JsonObject>() : o;
   t["state"] = SRV_STATE_NAME[s.state];
   if (s.lastOkUtc[0]) t["last_ok_utc"] = String(s.lastOkUtc); else t["last_ok_utc"] = nullptr;
@@ -1912,6 +1922,7 @@ static void handleServerSettings() {
     web.send(400, "text/plain", "enter the server URL and the API token before switching the upload on");
     return;
   }
+  c.fromFw = false;                          // saved on the page: wins over secrets.h until "Use firmware defaults"
   srvLock();
   srvCfg = c;
   srvKick = true;                            // new settings: try now, with a fresh retry policy
@@ -1929,6 +1940,20 @@ static void setupServerRoutes() {
     JsonDocument d; srvJson(d.to<JsonObject>(), true); sendJson(d);
   });
   web.on("/api/server", HTTP_POST, []() { if (authed()) handleServerSettings(); });
+  web.on("/api/server/defaults", HTTP_POST, []() {   // "Use firmware defaults": forget the settings saved on the page
+    if (!authed()) return;
+    for (const char* k : SRV_NVS_KEYS) if (prefs.isKey(k)) prefs.remove(k);   // remove() logs an error for a missing key
+    SrvCfg c;
+    srvReadCfg(c);
+    srvLock();
+    srvCfg = c;
+    srvKick = true;
+    srv.state = c.enabled ? SRV_STARTING : SRV_OFF;
+    srvUnlock();
+    Console.printf("[server] saved settings removed, firmware defaults (secrets.h) apply: upload %s, %s\n",
+                   c.enabled ? "on" : "off", c.url[0] ? c.url : "no URL");
+    sendState();
+  });
   web.on("/api/server/test", HTTP_POST, []() {   // runs in the upload task; the result shows in /api/state
     if (!authed()) return;
     srvLock(); srvTestReq = true; srv.test = TEST_RUNNING; srv.testMsg[0] = 0; srvUnlock();

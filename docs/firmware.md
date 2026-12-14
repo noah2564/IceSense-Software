@@ -311,6 +311,10 @@ Main routes: `GET /api/state`, `GET /api/raw`, `GET /api/history.csv`, `GET /api
 - **Defaults in `secrets.h`**: `SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON 1` make a freshly flashed board upload
   from its first boot. They apply until the page saves its settings once (NVS `srv_url` exists), like `WIFI_SSID`.
   Bad values are ignored with a console line; too long ones stop the build. The token ends up in the firmware image.
+- **Saved settings survive flashing**: `upload` writes the app, `uploadfs` the web pages; neither touches `nvs`. The
+  card's **Use firmware defaults** button (`POST /api/server/defaults`) deletes only the `srv_*` keys, so the
+  `secrets.h` values apply again (WiFi, baseline and the data log stay). `/api/state.server.firmware_defaults` = true
+  while nothing is saved.
 - **Live upload**: each round the upload task POSTs the windows the server has not accepted yet, straight from the
   30-min history, to `<url>/api/ingest.php` (≤ 100 windows per POST, ≤ 20 POSTs per round). HTTPS with the built-in
   CA list; the board must be on a WiFi network with internet.
@@ -430,7 +434,7 @@ The native USB port is unusable on this board (GPIO19/20 are driven by the J3 bu
 | LED colours or meaning | `lib/statusled` | README table, page legend, `docs/manual/` |
 | passwords, default WiFi, MQTT broker | `include/secrets.h` | never commit it |
 | data-server address or token on one device | web page, Settings › Data server | nothing (stored in NVS) |
-| data-server address or token for every board you flash | `include/secrets.h` `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` | only the default: a page save wins |
+| data-server address or token for every board you flash | `include/secrets.h` `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` | only the default: a page save wins until *Use firmware defaults* |
 | upload batch sizes, timeouts, or compile it out | `config_advanced.h` `SERVER_*`, `SERVER_UPLOAD_ENABLED` | `lib/serverlink` tests if the format changes |
 | firmware version | `config.h` `FW_VERSION` | manuals' header |
 

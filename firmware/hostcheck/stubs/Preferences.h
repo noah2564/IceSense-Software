@@ -13,6 +13,7 @@ class Preferences {
   String getString(const char* k, String d = String()) { return str_.count(k) ? String(str_[k]) : d; }
   size_t putString(const char* k, const char* v) { str_[k] = v; return strlen(v); }
   bool isKey(const char* k) { return m_.count(k) || str_.count(k); }
+  bool remove(const char* k) { return (m_.erase(k) + str_.erase(k)) > 0; }
   void putUInt(const char* k, uint32_t v) { m_[k] = v; }
   void putFloat(const char* k, float v) { m_[k] = v; }
   void putULong64(const char* k, uint64_t v) { m_[k] = (double)v; }

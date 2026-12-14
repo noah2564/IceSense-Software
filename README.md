@@ -141,6 +141,8 @@ Boards without internet can send their data log through a phone (phone relay) or
 and troubleshooting: [`server/README.md`](server/README.md). Contract: `schema/upload.schema.json`,
 `schema/relay-format.md`. Board side (firmware 0.10.0, `firmware/lib/serverlink/`): Settings › **Data server** on the
 board's page (server address, API token, interval, Test) and Settings › **Phone relay** (Send via this phone, Save file).
+Defaults for freshly flashed boards: `SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON` in `secrets.h`. Settings saved on
+the page win and survive flashing; the card's **Use firmware defaults** button goes back to the `secrets.h` values.
 ```bash
 python server/tools/send_sample.py --url https://<host>/icesense --token AT-...   # fake board, tests a deployed server
 python -m pytest tests/test_server.py                                            # end-to-end against php -S (needs php)

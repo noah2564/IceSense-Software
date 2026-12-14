@@ -35,6 +35,8 @@ HTTP API (identical on the firmware):
     GET  /api/server            data-server upload settings + status (the token only as "token_set")
     POST /api/server            {"enabled", "url", "token", "interval_s", "insecure"} (partial; "" token = keep)
     POST /api/server/test       connection test (GET <url>/api/ping.php); result in /api/state "server.test"
+    POST /api/server/defaults   "Use firmware defaults": forget the saved settings (simulator: the --server-url /
+                                --token presets are its firmware defaults, like secrets.h SERVER_URL / SERVER_TOKEN)
     GET  /api/phone-relay?since=last|all   data log as signed relay lines (schema/relay-format.md), 409 without
                                 clock or token; headers X-Relay-Rows, X-Relay-Lines, X-Relay-Last ("boot:uptime_ms")
     POST /api/phone-relay/ack {"boot", "uptime_ms"}   the page has stored the lines up to there ("since=last")
@@ -138,7 +140,9 @@ class VirtualDevice:
         self.led_mode, self.led_brightness = "on", "low"   # firmware: NVS led_mode, led_bri
         self._led_identify_until = self._led_wake_until = -1.0   # simulated uptime s
         # data server (firmware: NVS srv_*, status in RAM); upload=True really sends (--upload)
-        self.srv = {"enabled": False, "url": "", "token": "", "interval_s": 30, "insecure": False}
+        self.srv_defaults = {"enabled": False, "url": "", "token": "", "interval_s": 30, "insecure": False}
+        self.srv = dict(self.srv_defaults)
+        self.srv_saved = False                 # firmware: NVS srv_url exists (saved on the page)
         self.srv_status = {"state": "off", "last_ok_utc": None, "last_error": None, "last_http": None,
                            "sent_rows": 0, "lost_rows": 0, "retry_at": 0.0, "test": {"state": "none", "message": None}}
         self.upload = False
@@ -170,7 +174,9 @@ class VirtualDevice:
         self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")
         self.hostname = net.get("hostname", "icesense")
         self.console_save = bool(d.get("console_save", False))
-        self.srv.update({k: v for k, v in d.get("server", {}).items() if k in self.srv})
+        if d.get("server"):
+            self.srv.update({k: v for k, v in d["server"].items() if k in self.srv})
+            self.srv_saved = True
         rp = d.get("relay_pos")
         self.relay_pos = tuple(rp) if rp and rp[0] <= self.boot_count else None
         led = d.get("led", {})
@@ -188,7 +194,7 @@ class VirtualDevice:
                        "net": {"ssid": self.sta_ssid, "pass": self.sta_pass, "hostname": self.hostname},
                        "console_save": self.console_save,
                        "led": {"mode": self.led_mode, "brightness": self.led_brightness},
-                       "server": self.srv, "relay_pos": self.relay_pos}, fh)
+                       "server": self.srv if self.srv_saved else None, "relay_pos": self.relay_pos}, fh)
 
     # ---- data log (same records and triggers as firmware logWindow()) ----
     def _utc(self) -> str:
@@ -613,7 +619,7 @@ class VirtualDevice:
                  "queued_rows": max(0, queued), "lost_rows": s["lost_rows"], "sent_rows": st["sent_rows"],
                  "test": dict(s["test"])}
             o = {"enabled": c["enabled"], "url": c["url"], "token_set": bool(c["token"]),
-                 "interval_s": c["interval_s"], "insecure": c["insecure"]}
+                 "interval_s": c["interval_s"], "insecure": c["insecure"], "firmware_defaults": not self.srv_saved}
             return {**o, "status": t} if nested else {**o, **t}
 
     @staticmethod
@@ -665,6 +671,7 @@ class VirtualDevice:
             if c["enabled"] and not self.srv["enabled"]:
                 self._srv_next_seq = self.history[0]["seq"] if self.history else self.seq
             self.srv = c
+            self.srv_saved = True
             self.srv_status["retry_at"] = 0.0
             self._srv_due = 0.0                            # new settings: send now
             if c["enabled"] and self.srv_status["state"] == "off":
@@ -673,6 +680,19 @@ class VirtualDevice:
         self.con_print(f"[server] settings saved: upload {'on' if c['enabled'] else 'off'}, {c['url'] or 'no URL'}, "
                        f"every {c['interval_s']} s{'' if c['token'] else ', no API token'}"
                        f"{', server certificate NOT checked' if c['insecure'] else ''}\n")
+        return self.state_json()
+
+    def server_defaults(self) -> dict:
+        """firmware POST /api/server/defaults: forget the saved settings, the built-in ones apply again."""
+        with self.lock:
+            self.srv = dict(self.srv_defaults)
+            self.srv_saved = False
+            self.srv_status.update(retry_at=0.0, state="starting" if self.srv["enabled"] else "off")
+            self._srv_due = 0.0
+            self._save_state()
+        c = self.srv
+        self.con_print(f"[server] saved settings removed, firmware defaults (secrets.h) apply: upload "
+                       f"{'on' if c['enabled'] else 'off'}, {c['url'] or 'no URL'}\n")
         return self.state_json()
 
     def _http(self, c: dict, path: str, body: bytes | None = None):
@@ -967,6 +987,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.led_identify())
                 elif self.path == "/api/server":
                     self._json(dev.set_server(body))
+                elif self.path == "/api/server/defaults":
+                    self._json(dev.server_defaults())
                 elif self.path == "/api/server/test":
                     self._json(dev.server_test())
                 elif self.path == "/api/phone-relay/ack":
@@ -999,15 +1021,20 @@ def main() -> None:
     ap.add_argument("--state-file", default=None, help="persist baseline/params/relay like NVS does")
     ap.add_argument("--upload", action="store_true",
                     help="really send to the data server set on the page (else the upload only pretends)")
-    ap.add_argument("--server-url", default=None, help="preset the data server URL (with --token: upload on)")
-    ap.add_argument("--token", default=None, help="preset the data server API token (AT-...)")
+    ap.add_argument("--server-url", default=None, help="built-in data server URL, like secrets.h SERVER_URL (with --token: upload on until the page saves)")
+    ap.add_argument("--token", default=None, help="built-in data server API token (AT-...), like secrets.h SERVER_TOKEN")
     args = ap.parse_args()
     dev = VirtualDevice(args.device_id, args.cycle, 2.0, args.speed, args.seed,
                         not args.no_auto_baseline, args.state_file)
     dev.upload = args.upload
-    if args.server_url or args.token:
-        preset = {k: v for k, v in (("url", args.server_url), ("token", args.token)) if v}
-        dev.set_server({**preset, "enabled": bool(args.server_url and args.token)})
+    if args.server_url or args.token:        # the simulator's "secrets.h": defaults until the page saves settings
+        url, tok = (args.server_url or "").rstrip("/"), args.token or ""
+        err = dev.check_url(url) or (None if not tok or TOKEN_RE.match(tok) else "not an API token (AT-...)")
+        if err:
+            ap.error(f"--server-url / --token: {err}")
+        dev.srv_defaults = {**dev.srv_defaults, "url": url, "token": tok, "enabled": bool(url and tok)}
+        if not dev.srv_saved:
+            dev.server_defaults()
     stop = threading.Event()
     threading.Thread(target=dev.run, args=(stop,), daemon=True).start()
     if args.upload:

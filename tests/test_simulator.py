@@ -314,7 +314,7 @@ def test_data_server_settings(dev, api):
     st, b = call(api + "/api/server")
     j = json.loads(b)
     assert st == 200 and j["enabled"] is False and j["url"] == "" and j["token_set"] is False
-    assert j["interval_s"] == 30 and j["status"]["state"] == "off"
+    assert j["interval_s"] == 30 and j["status"]["state"] == "off" and j["firmware_defaults"] is True
     for bad in ({"enabled": True}, {"url": "ftp://data.example.com"}, {"url": "https://a b"}, {"interval_s": 5},
                 {"interval_s": 301}, {"token": "has space x"}, {"token": "short"}, {"enabled": "yes"},
                 {"insecure": 1}):
@@ -328,6 +328,27 @@ def test_data_server_settings(dev, api):
     assert json.loads(call(api + "/api/server/test", {})[1])["server"]["test"]["state"] == "ok"
     assert SRV_TOKEN.encode() not in call(api + "/api/server")[1]
     assert SRV_TOKEN not in dev.console_json()["text"]
+    assert json.loads(call(api + "/api/server")[1])["firmware_defaults"] is False          # saved on the page
+    st, b = call(api + "/api/server/defaults", {})                                            # "Use firmware defaults"
+    s = json.loads(b)["server"]
+    assert st == 200 and s["firmware_defaults"] and not s["enabled"] and s["url"] == "" and not s["token_set"]
+    assert s["interval_s"] == 30 and s["state"] == "off"
+
+
+def test_firmware_defaults_come_back_after_page_settings(tmp_path):
+    """--server-url/--token play secrets.h: page settings win, also after a restart; the button restores them."""
+    sf = str(tmp_path / "state.json")
+    dev = VirtualDevice(state_file=sf)
+    dev.srv_defaults = {**dev.srv_defaults, "url": "https://built.in/ice", "token": SRV_TOKEN, "enabled": True}
+    dev.server_defaults()
+    assert dev.server_json()["url"] == "https://built.in/ice" and dev.server_json()["enabled"]
+    dev.set_server({"url": "https://other.example", "enabled": False})
+    dev2 = VirtualDevice(state_file=sf)                                     # restart: the saved settings stay
+    assert dev2.server_json()["url"] == "https://other.example" and not dev2.server_json()["firmware_defaults"]
+    dev2.srv_defaults = dict(dev.srv_defaults)
+    s = dev2.server_defaults()["server"]
+    assert s["url"] == "https://built.in/ice" and s["enabled"] and s["token_set"] and s["firmware_defaults"]
+    assert not VirtualDevice(state_file=sf).srv_saved                       # nothing saved any more
 
 
 def test_phone_relay_lines_are_signed_and_follow_the_ack(dev, api):

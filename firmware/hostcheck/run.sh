@@ -24,7 +24,7 @@ build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DS
   '-DSERVER_URL="https://data.example.com/icesense/"' '-DSERVER_TOKEN="AT-defaults0123456789abcdef"' & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 ./.harness0 > /dev/null 2> err0.log      # same firmware with MQTT and the server upload compiled out must also build and run
-if ./.harness2 > /dev/null 2> err2.log; then echo "ok   data server settings from secrets.h: upload on from boot, page settings win"
+if ./.harness2 > /dev/null 2> err2.log; then echo "ok   data server settings from secrets.h: upload on from boot, page settings win, \"Use firmware defaults\" restores them"
 else grep "^defaults" err2.log; echo "FAIL data server settings from secrets.h"; exit 1; fi
 ./.harness1 > out.tsv 2> err.log         # last: its http.tsv, upload.jsonl and relay.txt are the ones checked
 python3 check_out.py
