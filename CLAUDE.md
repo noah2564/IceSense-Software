@@ -191,7 +191,7 @@
 ## Firmware overview (docs/firmware.md, 2026-12-13)
 - Standalone "how it works" for the team: file map, main.cpp section map, Mermaid block flowcharts (big picture,
   setup, sensor task, processWindow, icedetect classify), upload task + phone relay, storage/NVS keys, safety nets, timing, where to change what.
-  Written for FW 0.10.0 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
+  Written for FW 0.10.1 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
   file layout change. Mermaid labels are all quoted (`A["..."]`); never use `end` as a node id.
 
 ## Watchdog / self-restart (feat/watchdog)
@@ -245,7 +245,7 @@
 - Screenshots without the chrome-devtools MCP: headless Chrome via CDP (Node 24 WebSocket) with `Network.setCookie`
   for the session and `Emulation.setDeviceMetricsOverride` (390 px works there, unlike `--screenshot`).
 
-## Data server upload on the board (fw 0.10.0, on main)
+## Data server upload on the board (fw 0.10.0; secrets.h defaults + "Use firmware defaults" 0.10.1)
 - Pure logic in `lib/serverlink` (C++11, PC-tested by tests/test_serverlink.py): batch JSON writer (same number formats as
   the CSV), data-log line parser (13-15 columns), SHA-256/HMAC, `RelayWriter`, retry policy `next()`, ISO time, URL check.
   main.cpp section "data server upload" behind `SERVER_UPLOAD_ENABLED` (config_advanced.h, default 1, `SERVER_*`).
