@@ -40,7 +40,9 @@ The login system is the reusable `loginpage` template; its own documentation is 
    *Create*. Copy the `AT-…` token now (only a hash is stored).
 6. **Board**: on the board's page, open **Settings → Data server**, then enter the address
    (`https://<your-site>/icesense`) and the token. Press *Test connection*, then set *Upload* to on and *Save*. The
-   board shows up on the Dashboard after its first batch. Without internet on site: Settings → *Phone relay* →
+   board shows up on the Dashboard after its first batch. Or set `SERVER_URL`, `SERVER_TOKEN` and
+   `SERVER_UPLOAD_ON 1` in the firmware's `include/secrets.h` before flashing: the board then uploads from its first
+   boot (until the page saves other settings). Without internet on site: Settings → *Phone relay* →
    *Send via this phone* (the page uploads once the phone is online) or *Save file* for the Import page.
 
 Test the host before any board exists, from the repo root (needs Python 3):

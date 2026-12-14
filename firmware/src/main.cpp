@@ -49,6 +49,15 @@
 #ifndef SKIP_LOGIN          // testing switch, set in secrets.h (see secrets.h.example); off unless defined there
 #define SKIP_LOGIN 0
 #endif
+#ifndef SERVER_URL          // data-server defaults from secrets.h (optional); the page's saved settings win
+#define SERVER_URL ""
+#endif
+#ifndef SERVER_TOKEN
+#define SERVER_TOKEN ""
+#endif
+#ifndef SERVER_UPLOAD_ON
+#define SERVER_UPLOAD_ON 0
+#endif
 
 #if MQTT_ENABLED
   #include <PubSubClient.h>
@@ -1184,17 +1193,41 @@ static constexpr uint32_t SRV_HOLD_MAGIC = 0x53524831;   // "SRH1"
 // Mozilla's CA list in the esp_crt_bundle format (firmware/certs/, board_build.embed_files in platformio.ini).
 extern const uint8_t srvCaBundle[] asm("_binary_certs_x509_crt_bundle_bin_start");
 
+static_assert(sizeof(SERVER_URL) <= sizeof(SrvCfg::url), "secrets.h SERVER_URL: at most 120 characters");
+static_assert(sizeof(SERVER_TOKEN) <= sizeof(SrvCfg::token), "secrets.h SERVER_TOKEN: at most 64 characters");
+
 static void srvLock() { xSemaphoreTake(srvMux, portMAX_DELAY); }
 static void srvUnlock() { xSemaphoreGive(srvMux); }
+static bool validToken(const char* t) {   // AT-... from the server; printable, no quotes, spaces or backslashes
+  const size_t n = strlen(t);
+  if (n < 8 || n > 64) return false;
+  for (size_t i = 0; i < n; i++) if (t[i] <= ' ' || t[i] > '~' || t[i] == '"' || t[i] == '\\') return false;
+  return true;
+}
 static void srvLoad() {
   srvMux = xSemaphoreCreateMutex();
   SrvCfg& c = srvCfg;
-  c.enabled = prefs.getUInt("srv_en", 0) == 1;
   c.insecure = prefs.getUInt("srv_ins", 0) == 1;
   c.intervalS = prefs.getUInt("srv_int", SERVER_INTERVAL_DEFAULT_S);
   if (c.intervalS < SERVER_INTERVAL_MIN_S || c.intervalS > SERVER_INTERVAL_MAX_S) c.intervalS = SERVER_INTERVAL_DEFAULT_S;
-  snprintf(c.url, sizeof c.url, "%s", prefs.isKey("srv_url") ? prefs.getString("srv_url").c_str() : "");
-  snprintf(c.token, sizeof c.token, "%s", prefs.isKey("srv_tok") ? prefs.getString("srv_tok").c_str() : "");
+  // secrets.h SERVER_URL / SERVER_TOKEN / SERVER_UPLOAD_ON are the default until the page has saved its settings
+  // (srvSave() always writes srv_url), like WIFI_SSID for the network.
+  const bool saved = prefs.isKey("srv_url");
+  if (saved) {
+    c.enabled = prefs.getUInt("srv_en", 0) == 1;
+    snprintf(c.url, sizeof c.url, "%s", prefs.getString("srv_url").c_str());
+    snprintf(c.token, sizeof c.token, "%s", prefs.isKey("srv_tok") ? prefs.getString("srv_tok").c_str() : "");
+  } else {
+    snprintf(c.url, sizeof c.url, "%s", SERVER_URL);
+    if (const char* e = serverlink::checkUrl(c.url)) {   // also strips a trailing slash
+      Console.printf("[server] secrets.h SERVER_URL ignored: %s\n", e);
+      c.url[0] = 0;
+    }
+    if (validToken(SERVER_TOKEN)) snprintf(c.token, sizeof c.token, "%s", SERVER_TOKEN);
+    else if (SERVER_TOKEN[0]) Console.println("[server] secrets.h SERVER_TOKEN ignored: not an API token (AT-..., 8-64 characters, no spaces)");
+    c.enabled = SERVER_UPLOAD_ON && c.url[0] && c.token[0];
+    if (SERVER_UPLOAD_ON && !c.enabled) Console.println("[server] secrets.h SERVER_UPLOAD_ON ignored: needs SERVER_URL and SERVER_TOKEN");
+  }
   srv.state = c.enabled ? SRV_STARTING : SRV_OFF;
   srvRetry.rows = SERVER_BATCH_ROWS;
   // First round one interval after boot; after a software reset or crash also not before the last back-off is over.
@@ -1204,8 +1237,8 @@ static void srvLoad() {
   srvDueMs = millis() + wait;
   srvHold.magic = SRV_HOLD_MAGIC; srvHold.waitMs = held ? srvHold.waitMs : 0;
   if (c.enabled)
-    Console.printf("Data server upload: on, %s, every %lu s%s\n", c.url[0] ? c.url : "no URL set",
-                   (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token set");
+    Console.printf("Data server upload: on, %s, every %lu s%s%s\n", c.url[0] ? c.url : "no URL set",
+                   (unsigned long)c.intervalS, c.token[0] ? "" : ", no API token set", saved ? "" : " (secrets.h defaults)");
 }
 static void srvSave(const SrvCfg& c) {   // the token only goes to NVS, never to the console or a reply
   prefs.putUInt("srv_en", c.enabled ? 1 : 0);
@@ -1841,12 +1874,6 @@ static void relayStream() {
   web.sendContent("");
   Console.printf("[relay] %lu rows in %lu signed lines for the page (%s)\n", (unsigned long)w.rows,
                  (unsigned long)w.lines, all ? "everything" : "since the last download");
-}
-static bool validToken(const char* t) {   // AT-... from the server; printable, no quotes, spaces or backslashes
-  const size_t n = strlen(t);
-  if (n < 8 || n > 64) return false;
-  for (size_t i = 0; i < n; i++) if (t[i] <= ' ' || t[i] > '~' || t[i] == '"' || t[i] == '\\') return false;
-  return true;
 }
 // POST /api/server {"enabled", "url", "token", "interval_s", "insecure"} (partial). An empty token keeps the stored one.
 static void handleServerSettings() {

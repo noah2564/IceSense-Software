@@ -245,7 +245,7 @@
 - Screenshots without the chrome-devtools MCP: headless Chrome via CDP (Node 24 WebSocket) with `Network.setCookie`
   for the session and `Emulation.setDeviceMetricsOverride` (390 px works there, unlike `--screenshot`).
 
-## Data server upload on the board (feat/server-upload, fw 0.10.0)
+## Data server upload on the board (fw 0.10.0, on main)
 - Pure logic in `lib/serverlink` (C++11, PC-tested by tests/test_serverlink.py): batch JSON writer (same number formats as
   the CSV), data-log line parser (13-15 columns), SHA-256/HMAC, `RelayWriter`, retry policy `next()`, ISO time, URL check.
   main.cpp section "data server upload" behind `SERVER_UPLOAD_ENABLED` (config_advanced.h, default 1, `SERVER_*`).
@@ -254,6 +254,9 @@
   `srvNextSeq` = first window not accepted; windows that leave the 30 min ring = `lost_rows` (not while upload is off).
 - NVS `srv_en`, `srv_ins`, `srv_int`, `srv_url`, `srv_tok` (token never printed or returned: `token_set` only),
   `rly_boot`/`rly_up` (phone-relay position). Saving settings = kick: fresh retry state, send now.
+- secrets.h `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` (user, 2026-12-14; `#ifndef` fallbacks in main.cpp, so old
+  secrets.h files build) = defaults until NVS has `srv_url` (any page save writes it), like `WIFI_SSID`. Invalid ->
+  ignored with a console line; too long -> static_assert. Host check `.harness2` (`-DHC_SRV_DEFAULTS`) tests it.
 - Retry: network/5xx back-off 30 s doubling to 300 s; 400/422 drop the batch (counted lost); 413 halve rows (min 10) and
   resend at once; 401/403/429 and a non-JSON 200 (wrong URL) hold 5 min. `srvHold` (.noinit) keeps the back-off over
   software resets, so a boot loop cannot hammer the server.
@@ -276,8 +279,7 @@
   two e2e steps: real serverlink bytes (C++ test writes `relay.txt` + live batch) and the simulator, against php -S.
 - Size: flash 1.19 MB of 3 MB (37.8 %). Not yet run on the board: check the "[server] upload task: N bytes stack left,
   heap ..." console line after the first upload (TLS needs ~40-50 kB heap without PSRAM).
-- Open: board test; LED decision (ask the user); MQTT has no server-status fields. `feat/server-upload` is stacked on
-  `fix/data-server-review` (4fce70d), so shipping it ships both.
+- Open: board test; LED decision (ask the user); MQTT has no server-status fields.
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`; a new worktree has none, it is

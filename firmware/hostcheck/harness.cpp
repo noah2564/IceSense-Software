@@ -136,6 +136,33 @@ int main() {
 #if SERVER_UPLOAD_ENABLED
   g_http.reply = fakeServer;
 #endif
+#ifdef HC_SRV_DEFAULTS   // run.sh .harness2: secrets.h data-server defaults (-DSERVER_URL/-DSERVER_TOKEN/-DSERVER_UPLOAD_ON=1)
+  {
+    bool ok = srvCfg.enabled && !strcmp(srvCfg.url, "https://data.example.com/icesense") && !strcmp(srvCfg.token, SERVER_TOKEN);
+    if (!ok) fprintf(stderr, "defaults: not loaded from secrets.h (url %s)\n", srvCfg.url);
+    while (g_millis < 40000) {
+      feed(g_millis / 1000.0);
+      if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+      if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }
+      g_millis += 10;
+      loop();
+    }
+    const bool sent = !g_http.log.empty() && g_http.log[0].ms >= SERVER_INTERVAL_DEFAULT_S * 1000UL &&
+                      g_http.log[0].url == "https://data.example.com/icesense/api/ingest.php" &&
+                      g_http.log[0].headers["Authorization"] == std::string("Bearer ") + SERVER_TOKEN;
+    if (!sent) fprintf(stderr, "defaults: no upload one interval after boot with the secrets.h token\n");
+    http("GET", "/api/server");
+    const bool shown = web.out.find("\"enabled\":true") != std::string::npos && web.out.find("\"token_set\":true") != std::string::npos &&
+                       web.out.find(SERVER_TOKEN) == std::string::npos;
+    if (!shown) fprintf(stderr, "defaults: /api/server does not show them (or shows the token): %s\n", web.out.c_str());
+    http("POST", "/api/server", R"({"enabled":false})");               // saved on the page: wins from now on
+    srvLoad();                                                          // as after a restart
+    const bool pageWins = !srvCfg.enabled && prefs.isKey("srv_url") && !strcmp(srvCfg.token, SERVER_TOKEN);
+    if (!pageWins) fprintf(stderr, "defaults: the page's saved settings do not win over secrets.h\n");
+    fclose(httpLog);
+    return ok && sent && shown && pageWins ? 0 : 1;
+  }
+#endif
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);

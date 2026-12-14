@@ -10,3 +10,5 @@ http.tsv
 upload.jsonl
 relay.txt
 relay_headers.txt
+.harness2
+err2.log

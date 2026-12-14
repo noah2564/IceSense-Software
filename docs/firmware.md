@@ -91,7 +91,7 @@ How data crosses between them:
 | `firmware/src/main.cpp` | The whole application (~2500 lines): setup/loop, sensor task, window processing, web API, login, WiFi, MQTT, data-server upload, LED glue, console mirror, watchdog. Map below. |
 | `firmware/include/config.h` | Things you tune: pins, I2C addresses, heater limits, sample rate and window length, MCP3426 front end, FDC2214 registers, `FW_VERSION`. |
 | `firmware/include/config_advanced.h` | Rarely changed: chip constants, buffer sizes, login, WiFi retry timing, data log defaults, console, LED timing, MQTT topic prefix, CSV column list. |
-| `firmware/include/secrets.h` | Git-ignored; copy from `secrets.h.example`. Web login (`UI_USER`/`UI_PASS`), access point password, default WiFi, MQTT on/off and broker, `SKIP_LOGIN` (testing only). |
+| `firmware/include/secrets.h` | Git-ignored; copy from `secrets.h.example`. Web login (`UI_USER`/`UI_PASS`), access point password, default WiFi, default data server (`SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON`), MQTT on/off and broker, `SKIP_LOGIN` (testing only). |
 | `firmware/lib/fdc2214/` | FDC2214 driver: wake, reset, ID check, register setup, read one conversion (polls `STATUS.CH0_UNREADCONV`), code to frequency/pF. |
 | `firmware/lib/mcp3426/` | MCP3426 driver (one-shot 14-bit reads) and `resistive_model.h` (ADC voltage to sensor resistance, closed form). |
 | `firmware/lib/lm75a/` | LM75A temperature driver (9-bit, 0.5 °C steps). |
@@ -304,10 +304,13 @@ Main routes: `GET /api/state`, `GET /api/raw`, `GET /api/history.csv`, `GET /api
 `/api/led/identify`, `/api/restart`, `GET/POST /api/server`, `POST /api/server/test`, `GET /api/phone-relay`,
 `POST /api/phone-relay/ack`. Full field list: `docs/architecture.md` ("HTTP API").
 
-### Data server upload (on by default in the build, `SERVER_UPLOAD_ENABLED`; off until set up on the page)
+### Data server upload (on by default in the build, `SERVER_UPLOAD_ENABLED`; off until set up)
 
 - **Settings › Data server**: server address, API token (from the server's admin page), interval (10-300 s, default
   30 s), Test button. Stored in NVS (`srv_*`).
+- **Defaults in `secrets.h`**: `SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON 1` make a freshly flashed board upload
+  from its first boot. They apply until the page saves its settings once (NVS `srv_url` exists), like `WIFI_SSID`.
+  Bad values are ignored with a console line; too long ones stop the build. The token ends up in the firmware image.
 - **Live upload**: each round the upload task POSTs the windows the server has not accepted yet, straight from the
   30-min history, to `<url>/api/ingest.php` (≤ 100 windows per POST, ≤ 20 POSTs per round). HTTPS with the built-in
   CA list; the board must be on a WiFi network with internet.
@@ -427,6 +430,7 @@ The native USB port is unusable on this board (GPIO19/20 are driven by the J3 bu
 | LED colours or meaning | `lib/statusled` | README table, page legend, `docs/manual/` |
 | passwords, default WiFi, MQTT broker | `include/secrets.h` | never commit it |
 | data-server address or token on one device | web page, Settings › Data server | nothing (stored in NVS) |
+| data-server address or token for every board you flash | `include/secrets.h` `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` | only the default: a page save wins |
 | upload batch sizes, timeouts, or compile it out | `config_advanced.h` `SERVER_*`, `SERVER_UPLOAD_ENABLED` | `lib/serverlink` tests if the format changes |
 | firmware version | `config.h` `FW_VERSION` | manuals' header |
 
