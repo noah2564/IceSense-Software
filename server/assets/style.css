@@ -171,6 +171,7 @@ input:focus, select:focus {
     cursor: pointer;
     padding: 0;
 }
+.theme-toggle svg { width: 1.1rem; height: 1.1rem; display: block; }
 .theme-toggle:hover { background: var(--panel-2); }
 .theme-toggle:empty { display: none; }
 .theme-toggle.floating { position: fixed; top: 1rem; right: 1rem; }

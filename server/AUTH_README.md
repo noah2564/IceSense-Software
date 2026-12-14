@@ -18,8 +18,8 @@ identically on both.
 
 No dependencies — plain PHP 8.1+, HTML, CSS, JS.
 
-The UI has light and dark themes with a switcher on every page (the ☀️/🌙
-button). The choice is saved per browser; until the user picks one, the
+The UI has light and dark themes with a switcher on every page (a sun /
+moon line icon). The choice is saved per browser; until the user picks one, the
 system preference decides. Rebrand or retheme by editing the token blocks
 at the top of `assets/style.css`.
 
