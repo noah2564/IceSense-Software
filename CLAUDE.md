@@ -236,6 +236,10 @@
   Colours in `assets/icesense.css` (dataviz palette, validated light on #fff and dark on #1e293b; dark values twice:
   media query + `[data-theme=dark]`). Lanes for state/defrost/heater are drawn on the canvas (`drawLanes`); x ticks
   one line, 24 h. `.container > * {min-width:0}` keeps phones from scrolling sideways.
+- Range presets (`RANGES` in dashboard.js): 5m 15m 1h 3h 6h 24h 7d 30d, one for all charts, last pick in localStorage
+  `icsRange` (URL hash wins). X axis has its own `X_INCRS` (uPlot's default jumps 1 -> 5 min: a 5 min range on a phone
+  got one label) and `xSpace` (80 px for HH:MM:SS up to 30 min). Refresh 10 s up to 1 h, else 30 s. On a phone the
+  preset bar scrolls sideways (`#ranges` overflow-x).
 - `api/series.php` buckets (AVG, MAX for heater/defrost), null row + `gaps` at holes > max(3 buckets, 180 s);
   states from `LAG()`, exact. Export = data-log columns + `device_id,time_source`.
 - Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 22 steps

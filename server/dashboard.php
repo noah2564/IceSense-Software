@@ -66,7 +66,10 @@ page_start('Dashboard', 'dashboard', $auth,
     <section class="panel">
         <div class="toolbar">
             <div class="seg" role="group" aria-label="Time range" id="ranges">
+                <button type="button" data-range="5m">5 min</button>
+                <button type="button" data-range="15m">15 min</button>
                 <button type="button" data-range="1h">1 h</button>
+                <button type="button" data-range="3h">3 h</button>
                 <button type="button" data-range="6h">6 h</button>
                 <button type="button" data-range="24h">24 h</button>
                 <button type="button" data-range="7d">7 d</button>

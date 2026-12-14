@@ -85,7 +85,9 @@
 /* ---- range toolbar ---- */
 .toolbar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .toolbar-gap { flex: 1; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; max-width: 100%; }
+#ranges { overflow-x: auto; scrollbar-width: none; }   /* 9 presets: scrolls sideways on a phone instead of widening the page */
+#ranges button { flex: none; white-space: nowrap; }
 .seg button { font: inherit; font-size: .85rem; padding: .3rem .7rem; border: 0; background: var(--panel);
     color: var(--text); cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--line); }

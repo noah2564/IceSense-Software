@@ -11,7 +11,11 @@
     const devices = JSON.parse(root.dataset.devices);
     const STATE_NAMES = JSON.parse(root.dataset.states);        // {"0":"unknown", ...}
     const MAX_POINTS = +root.dataset.maxPoints || 1500;
-    const RANGES = { '1h': 3600e3, '6h': 6 * 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+    const RANGES = {
+        '5m': 5 * 60e3, '15m': 15 * 60e3, '1h': 3600e3, '3h': 3 * 3600e3, '6h': 6 * 3600e3,
+        '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3,
+    };
+    const RANGE_KEY = 'icsRange';  // last preset, per browser (the URL hash wins when it has one)
     const TEMP_SERIES = [
         { key: 'temp', label: 'Main PCB', color: '--series-1' },
         { key: 'captemp', label: 'Capacitive', color: '--series-2' },
@@ -20,7 +24,7 @@
     const LANES = ['State', 'Defrost', 'Heater'];
 
     let device = devices[0].id;
-    let range = { preset: '24h' };
+    let range = { preset: RANGES[localStorage.getItem(RANGE_KEY)] ? localStorage.getItem(RANGE_KEY) : '24h' };
     const rangeStack = [];       // ranges to go back to after a zoom (not "history": that hides window.history)
     let data = null;             // last api/series.php reply
     let charts = null;           // {timeline, thick, cap, res, temp}
@@ -111,14 +115,15 @@
         schedule();
     }
 
-    /** Presets that end at "now" refresh every 30 s while the tab is visible. */
+    /** Presets that end at "now" refresh while the tab is visible: every 10 s up to 1 h, else every 30 s. */
+    const refreshMs = () => (RANGES[range.preset] <= 3600e3 ? 10000 : 30000);
     function schedule() {
         clearTimeout(timer);
         if (range.preset === 'custom') return;
-        timer = setTimeout(() => (document.hidden ? schedule() : load()), 30000);
+        timer = setTimeout(() => (document.hidden ? schedule() : load()), refreshMs());
     }
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && range.preset !== 'custom' && data && Date.now() - data.now > 30000) load();
+        if (!document.hidden && range.preset !== 'custom' && data && Date.now() - data.now > refreshMs()) load();
     });
 
     /* ---------------- render ---------------- */
@@ -206,12 +211,19 @@
             },
             scales: { x: { time: true, range: () => [data.from / 1000, data.to / 1000] } },
             axes: [
-                { stroke: ink, font, size: 30, values: xTicks, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1, size: 4 } },
+                { stroke: ink, font, size: 30, values: xTicks, incrs: X_INCRS, space: xSpace,
+                  grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1, size: 4 } },
                 { stroke: ink, font, size: 58, grid: { stroke: grid, width: 1 }, ticks: { show: false } },
             ],
             hooks: { setSelect: [onSelect] },
         }, extra);
     }
+
+    /** X tick steps in seconds: uPlot's default jumps from 1 to 5 min, which leaves a 5 min range on a phone one label. */
+    const X_INCRS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200,
+        86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400];
+    /** Room per label: HH:MM:SS needs more than HH:MM, so short ranges space their ticks wider. */
+    const xSpace = (u, ax, min, max) => (max - min <= 1800 ? 80 : 60);
 
     /** One-line x labels: 24 h clock; the date at midnight or when the ticks are whole days. */
     function xTicks(u, splits, axisIdx, space, incr) {
@@ -220,7 +232,8 @@
             if (incr >= 86400 || (t.getHours() === 0 && t.getMinutes() === 0)) {
                 return t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
             }
-            return pad(t.getHours()) + ':' + pad(t.getMinutes());
+            const hm = pad(t.getHours()) + ':' + pad(t.getMinutes());
+            return incr < 60 ? hm + ':' + pad(t.getSeconds()) : hm;     // seconds only on short ranges
         });
     }
 
@@ -467,6 +480,7 @@
         $('custom').hidden = true;
         rangeStack.length = 0;
         range = { preset: b.dataset.range };
+        localStorage.setItem(RANGE_KEY, range.preset);
         load();
     }));
 
