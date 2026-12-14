@@ -73,6 +73,15 @@ function rdb(): PDO
 
     $dir = dirname(DATA_DB_PATH);
     if (!is_dir($dir)) mkdir($dir, 0775, true);
+    // SQLite creates the -wal and -shm files with the database file's mode. If the database was read-only at that
+    // moment (a permission slip, a backup or FTP tool), they stay read-only and every later write fails with
+    // "attempt to write a readonly database", even after the database is writable again. Give them its mode back.
+    if (is_file(DATA_DB_PATH) && is_writable(DATA_DB_PATH)) {
+        foreach (['-shm', '-wal'] as $sfx) {
+            $f = DATA_DB_PATH . $sfx;
+            if (is_file($f) && !is_writable($f)) @chmod($f, fileperms(DATA_DB_PATH) & 0777);
+        }
+    }
     $pdo = new PDO('sqlite:' . DATA_DB_PATH, null, null, [
         PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,

@@ -385,6 +385,14 @@ def test_database_error_is_503_json(srv):
     finally:
         db.chmod(0o644)
     assert st == 503 and not j["ok"] and "try again" in j["error"]
+    # SQLite made the -shm read-only too if it created it just now; the next request must still be able to write
+    shm = srv.data / "icesense.sqlite-shm"
+    if not shm.exists():
+        shm.write_bytes(b"")
+    shm.chmod(0o444)
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [row(83000)]),
+                             bearer(srv.tokens["Board 1"]))
+    assert st == 200 and j["stored"] == 1, j
 
 
 def test_send_sample_tool_live(srv):
