@@ -21,7 +21,7 @@
         { key: 'captemp', label: 'Capacitive', color: '--series-2' },
         { key: 'chip', label: 'SoC', color: '--series-3' },
     ];
-    // Resistive board (fw 0.12.0): each pull-up's own reading, drawn over the chosen value (a wide band).
+    // Resistive board (fw 0.12.1): each pull-up's own reading, drawn over the chosen value (a wide band).
     const RES_SERIES = [
         { key: 'res10k', label: '10k', ohm: 10000, color: '--series-3' },
         { key: 'res100k', label: '100k', ohm: 100000, color: '--series-1' },

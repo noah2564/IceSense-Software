@@ -62,7 +62,7 @@ class Board:
 
     @staticmethod
     def res_scan(log10_ohm: float) -> tuple:
-        """Like the resistive board (fw 0.12.0): each pull-up's log10 ohm (None at a rail, like the board leaves it
+        """Like the resistive board (fw 0.12.1): each pull-up's log10 ohm (None at a rail, like the board leaves it
         out) and the pull-up whose reading is closest to Vcc/2."""
         vdd, ohm = 3.3, 10 ** log10_ohm
         volts = [vdd * ohm / (ohm + p) for p in (10e3, 100e3, 1e6)]

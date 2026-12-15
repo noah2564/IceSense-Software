@@ -29,7 +29,7 @@ const READING_VALUES = [
     'relay_on'              => 'int',
     'heater_on_time_ms'     => 'int',
     'cap_heater_on_time_ms' => 'int',
-    // fw 0.12.0, live rows only: the resistive board's scan (each pull-up's log10 ohm, null at a rail) and the
+    // fw 0.12.1, live rows only: the resistive board's scan (each pull-up's log10 ohm, null at a rail) and the
     // pull-up behind res_log10 (10000 / 100000 / 1000000 ohm).
     'res_10k_log10'  => 'float',
     'res_100k_log10' => 'float',
@@ -44,7 +44,7 @@ const READING_VALUES = [
 const READING_COLUMNS_V2 = ['cap_heater_on' => 'INTEGER', 'relay_on' => 'INTEGER', 'heater_on_time_ms' => 'INTEGER',
     'cap_heater_on_time_ms' => 'INTEGER', 'heater_power_w' => 'REAL', 'cap_heater_power_w' => 'REAL'];
 
-/** Columns added in user_version 4 (fw 0.12.0): the resistive scan and the chosen pull-up. */
+/** Columns added in user_version 4 (fw 0.12.1): the resistive scan and the chosen pull-up. */
 const READING_COLUMNS_V4 = ['res_10k_log10' => 'REAL', 'res_100k_log10' => 'REAL', 'res_1m_log10' => 'REAL',
     'res_pullup_ohm' => 'INTEGER'];
 const RES_PULLUPS_OHM = [10000, 100000, 1000000];
@@ -210,7 +210,7 @@ SQL);
     // Never lowers the version: a database at 4 that comes back through here stays at 4.
     if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 3) $pdo->exec('PRAGMA user_version = 3');
 
-    // 4 (fw 0.12.0): READING_COLUMNS_V4 on readings, like step 2 (under the write lock, checked again).
+    // 4 (fw 0.12.1): READING_COLUMNS_V4 on readings, like step 2 (under the write lock, checked again).
     $pdo->exec('BEGIN IMMEDIATE');
     try {
         if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 4) {

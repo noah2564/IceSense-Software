@@ -491,7 +491,7 @@ def test_series_and_states(srv):
     assert line == sorted(line) and line[-1] == pytest.approx(e["total"], abs=1e-6)   # cumulative from the range start
     assert j["latest"]["heater_power_w"] == 0.208 and j["latest"]["cap_heater_power_w"] == 0.5
     assert j["latest"]["res_pullup_ohm"] in (10000, 100000, 1000000) and j["latest"]["cap_delta_pct"] is not None
-    assert any(v is not None for v in s["res100k"])                    # send_sample.py sends the scan (fw 0.12.0)
+    assert any(v is not None for v in s["res100k"])                    # send_sample.py sends the scan (fw 0.12.1)
     assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
     assert j["states"] and all(len(c) == 2 for c in j["states"])
     st, _, j = srv.web.json("GET", "api/series.php?device=nope")
@@ -550,7 +550,7 @@ def test_old_database_gets_the_new_columns(tmp_path):
         cols = [r[1] for r in c.execute("PRAGMA table_info(readings)")]
         assert cols[-10:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms",
                               "heater_power_w", "cap_heater_power_w",                       # 2 (fw 0.11.0)
-                              "res_10k_log10", "res_100k_log10", "res_1m_log10", "res_pullup_ohm"]   # 4 (fw 0.12.0)
+                              "res_10k_log10", "res_100k_log10", "res_1m_log10", "res_pullup_ohm"]   # 4 (fw 0.12.1)
         assert c.execute("PRAGMA user_version").fetchone()[0] == 4
         assert c.execute("SELECT heater_on, cap_heater_on, heater_on_time_ms FROM readings").fetchall() == [(1, None, None)]
 
