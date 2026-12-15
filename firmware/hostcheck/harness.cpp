@@ -207,7 +207,7 @@ int main() {
   std::string good = std::string("user=") + UI_USER + "&pass=" + UI_PASS;
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
-  uint32_t nextSensor = 0, nextSrv = 0; bool did[80] = {};
+  uint32_t nextSensor = 0, nextSrv = 0; bool did[96] = {};
   uint32_t rawSesA = 0, rawSesB = 0, rawBLost = 0;                // raw capture scenario
 #if SERVER_UPLOAD_ENABLED
   g_http.reply = fakeServer;
@@ -593,7 +593,7 @@ int main() {
       http("POST", "/api/manual", R"({"output":"heater","mode":"maybe"})");
       http("POST", "/api/manual", R"({"output":"fan","mode":"on"})");
     }
-    if (at(20, 66)) {                                                               // each heater on its own LM75A
+    if (at(20, 79)) {                                                               // each heater on its own LM75A
 #if PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0
       const PinStub &m = g_pins[PIN_HEATER_MAIN], &c = g_pins[PIN_HEATER_CAP];
       if (m.mode != OUTPUT || c.mode != OUTPUT || m.level != HEATER_MAIN_ACTIVE_LEVEL || c.level == HEATER_CAP_ACTIVE_LEVEL)
@@ -608,7 +608,7 @@ int main() {
         { fprintf(stderr, "boot lines do not say the heaters are not fitted\n"); return 1; }
 #endif
     }
-    if (at(37, 67)) {
+    if (at(37, 80)) {
 #if PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0
       const PinStub &m = g_pins[PIN_HEATER_MAIN], &c = g_pins[PIN_HEATER_CAP];
       if (m.level == HEATER_MAIN_ACTIVE_LEVEL || c.level != HEATER_CAP_ACTIVE_LEVEL)

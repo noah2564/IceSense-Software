@@ -213,7 +213,7 @@
 - Low heap: `heapCheck()` restarts after `WDT_LOW_HEAP_MS` below `WDT_MIN_FREE_HEAP` (20 kB; check against the
   real free heap on the board, ~180 kB in the host stub).
 - Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
-  harness `did[]` (one flag per `at()` event) is 80 long, grow it when adding events past index 79.
+  harness `did[]` (one flag per `at()` event) is 96 long, grow it when adding events past index 95; check for a free index (66-78 raw capture, 79-80 dual heater).
 
 ## Data server (server/, on main since 2026-12-13)
 - Merged into main by the user (cd38369); no longer a separate branch. `server/` (PHP app), `schema/upload.schema.json`,
@@ -373,7 +373,7 @@
   codeToVolts and capacitiveDeltaPct (tested against config.h and the C++ header).
 - Simulator mirrors `/api/rawcap*` (FDC code = K/sqrt(counts), own random stream so windows don't change); real POST
   to raw.php only with `--upload`.
-- Host check events 66-78 = raw scenario (did[80]: grow it when adding events). Open: not run on the board (boot scan
+- Host check events 66-78 = raw scenario (did[96]; dual-heater uses 79-80). Open: not run on the board (boot scan
   speed, 32 kB buffer next to TLS without PSRAM, 10 Hz loop timing); no event markers yet; server theme toggle in the
   template top bar is an emoji (pre-existing).
 
