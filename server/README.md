@@ -69,8 +69,9 @@ over SSH.
 | Page | Who | What |
 |---|---|---|
 | Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater / relay lanes, ice thickness, capacitance Δ%, resistance, temperatures, heater energy: cumulative over the range with the heater-on spans shaded, plus on-time and energy per heater), a "Heater energy in range" tile, state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
+| Raw captures | everyone signed in | Raw capture sessions per board: start time, rate, duration, samples, size, missing blocks; *CSV* / *.bin* download. Admins can delete a session. |
 | Import | everyone signed in | Upload a relay file saved on a board's page. |
-| Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete; database size. |
+| Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete (readings and raw captures); database size. |
 | Users & tokens | admins | Users, roles (viewer / admin), API tokens, auth log (template admin panel). |
 
 Roles: **viewer** sees and exports everything; **admin** also manages devices, users and tokens.
@@ -117,6 +118,42 @@ Rules the server applies:
 - **Device claim**: the first token that uploads for a `device_id` owns it, and other tokens get 403. Rotating
   the token keeps the claim, because it is stored by token id.
 
+### `POST api/raw.php` (board → server: raw capture)
+
+On-demand recordings of the single, un-averaged sensor samples (Diagnostics → Raw capture on the board). The binary
+format and the upload contract are in [`schema/rawcapture-format.md`](../schema/rawcapture-format.md).
+
+```
+Authorization: Bearer AT-…      (and X-Api-Token: AT-…)
+Content-Type: application/octet-stream
+X-Ice-Boot: 17                  board's boot counter when sending
+X-Ice-Uptime-Ms: 723000         board's millis() when sending
+body = 1 session record ('S') + 1..N block records ('B') of that session, at most 1 MB (RAW_MAX_BYTES)
+```
+
+| Reply | Meaning |
+|---|---|
+| 200 `{ok, session:"1a2b3c4d", stored, duplicates, server_time}` | Blocks stored; a block already there (device, session, seq) counts as a duplicate |
+| 400 | Malformed: bad CRC, truncated record, no session record first, a block of another session, bad session JSON, broken sample data. Nothing of the body is stored; the board drops these blocks |
+| 401 / 403 / 429 | As for ingest (token, device claimed by another token, rate limit). The claim uses the session JSON's `device_id` |
+| 413 | Body over 1 MB: send fewer blocks |
+| 503 | Database busy: retry later |
+
+Time of a block's first sample: its `utc_ms` if 2024 or later and at most a day ahead (`device`); otherwise, for a
+block of the request's boot (`X-Ice-Boot`), `arrival − (X-Ice-Uptime-Ms − uptime_ms)` (`server`); otherwise taken
+from the nearest block (by uptime) of the same session and boot that has one of those times (`session`; filled in
+later too, when such a block arrives); otherwise none (kept, exported without a time). Stored in
+`raw_sessions` / `raw_blocks` (the exact block records) in `icesense.sqlite`.
+
+### `GET api/raw_export.php?device=<id>&session=<8 hex>&format=csv|bin` (signed in)
+
+- `bin`: a capture file, the session record then every block record in seq order (what `lab/rawcapture.py` reads).
+- `csv`: one row per sample, the same columns and formats as `lab/rawcapture.py`:
+  `session,seq,i,boot,uptime_ms,utc_ms,time_utc,flags,cap_ok,cap_amplitude_warning,cap_code,res0_ok,res0_code,res1_ok,res1_code,t0_ok,t0_c,t1_ok,t1_c,heater_on,res_saturated`.
+  `utc_ms` / `time_utc` are the server-placed times (empty when unknown), invalid values are empty.
+
+Deleting a session (admins): `POST api/raw_sessions.php` `action=delete device=<id> session=<8 hex> csrf=…`.
+
 ### `api/relay.php` (phone or file → server)
 
 Signed lines `<HMAC> <batch-json>`; no login and no token on the phone; CORS open. The full format, signature
@@ -127,6 +164,8 @@ and reply are in [`schema/relay-format.md`](../schema/relay-format.md).
 With the token, it returns `{ok, token: "<label>", server_time}`. The board's *Test* button uses it.
 
 ## Export
+
+Raw captures have their own download (CSV or .bin per session) on the **Raw captures** page; see `api/raw_export.php` above.
 
 **Export CSV** on the dashboard (current range) or **Export all** on the Devices page. The columns are the
 board's data-log columns plus `device_id,time_source`:
@@ -154,6 +193,8 @@ So `lab/` tools that read the device log read it too. State codes are in `docs/o
 | Constant | Default | |
 |---|---|---|
 | `DATA_RETENTION_DAYS` | 0 | 0 = keep everything; otherwise older readings are deleted (at most hourly, during uploads) |
+| `RAW_RETENTION_DAYS` | 0 | 0 = keep; otherwise raw capture sessions whose last new block arrived longer ago are deleted whole (at most hourly, during raw uploads) |
+| `RAW_MAX_BYTES` | 1 MB | per raw capture upload (the board sends ≤ 32 kB) |
 | `INGEST_MAX_ROWS` / `INGEST_MAX_BYTES` | 500 / 512 KB | per upload request |
 | `RELAY_MAX_BYTES` | 2 MB | per relay request (the Import page sends ≤ 1 MB pieces) |
 | `ONLINE_AFTER_S` | 120 | a board counts as online if it uploaded within this time |

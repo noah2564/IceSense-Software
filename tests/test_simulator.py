@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -412,3 +413,129 @@ def test_phone_relay_lines_are_signed_and_follow_the_ack(dev, api):
     st, h, b = get("/api/phone-relay")
     new = [r for line in b.split(b"\n")[:-1] for r in json.loads(line.split(b" ", 1)[1])["rows"]]
     assert new and all(r["uptime_ms"] > up for r in new) and len(new) == int(h["X-Relay-Rows"])
+
+
+def test_raw_capture_api(dev, api):
+    """/api/rawcap mirror (schema/rawcapture-format.md): start/status/stop/download/delete and the error codes."""
+    from lab import rawcapture as rc
+    from lab import replay_raw as rr
+
+    def get(path):
+        try:
+            with urllib.request.urlopen(api + path) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    st, _, b = get("/api/rawcap")
+    j = json.loads(b)
+    assert st == 200 and j["active"] is False and j["sessions"] == [] and j["bytes_max"] == 1572864
+    assert j["upload"] == {"enabled": False, "pending_blocks": 0, "sent_blocks": 0, "lost_blocks": 0,
+                           "last_ok_utc": "", "last_error": ""}
+    for bad in ({"action": "start", "rate_hz": 3}, {"action": "start", "rate_hz": True},
+                {"action": "start", "duration_s": -1}, {"action": "start", "duration_s": 30 * 86400 + 1},
+                {"action": "start", "duration_s": 1.5}, {"action": "jump"}, {}, {"action": "delete"}):
+        assert call(api + "/api/rawcap", bad)[0] == 400, bad
+    st, b = call(api + "/api/rawcap", {"action": "start", "rate_hz": 2, "duration_s": 0})
+    j = json.loads(b)
+    assert st == 200 and j["active"] and re.fullmatch(r"[0-9a-f]{8}", j["session"]) and j["ends_in_s"] is None
+    sid = j["session"]
+    assert call(api + "/api/rawcap", {"action": "start", "rate_hz": 1})[0] == 409
+    run_windows(dev, 400)                                    # 800 s at 2 Hz = 1600 samples, 26 full blocks
+    j = json.loads(get("/api/rawcap")[2])
+    assert j["samples"] == 1600 and j["blocks"] == 26 and j["rate_hz"] == 2 and j["upload"]["pending_blocks"] == 26
+    assert j["sessions"][0]["session"] == sid and j["sessions"][0]["active"] and j["bytes_used"] > 26 * 400
+    assert call(api + "/api/rawcap", {"action": "delete", "session": sid})[0] == 409
+    assert call(api + "/api/rawcap", {"action": "stop"})[0] == 200
+    j = json.loads(get("/api/rawcap")[2])
+    assert not j["active"] and j["sessions"][0]["blocks"] == 27 and not j["sessions"][0]["active"]
+    st, h, data = get("/api/rawcap/download?session=" + sid)
+    assert st == 200 and h["Content-Type"] == "application/octet-stream" and len(data) == j["bytes_used"]
+    c = rc.decode(data)
+    assert c.error is None and [b.seq for b in c.blocks] == list(range(27))
+    assert sum(len(b.samples) for b in c.blocks) == 1600 and len(c.blocks[-1].samples) == 40
+    meta = c.sessions[int(sid, 16)]
+    assert meta["rate_hz"] == 2 and meta["period_ms"] == 500 and meta["device_id"] == "sim-001"
+    assert meta["params"]["ice_pct"] == 20.0 and meta["cap"]["baseline_counts"] > 0 and meta["start_utc"] is None
+    assert all(b.utc_ms == 0 and b.boot == 1 for b in c.blocks)
+    # the simulated codes replay into the scenario's cycle
+    names = {r["state_name"] for r in rr.replay(
+        [rr.Session(int(sid, 16), meta, list(rc.iter_samples(c.blocks)))], rr.Options())}
+    assert {"clear", "condensation", "frost", "ice", "melting"} <= names
+    assert get("/api/rawcap/download?session=00000001")[0] == 404
+    assert get("/api/rawcap/download")[0] == 400
+    assert call(api + "/api/rawcap", {"action": "delete", "session": "00000001"})[0] == 404
+    # a timed capture with the clock set ends by itself
+    call(api + "/api/time", {"epoch_ms": 1765800000000})
+    sid2 = json.loads(call(api + "/api/rawcap", {"action": "start", "duration_s": 100})[1])["session"]
+    assert json.loads(get("/api/rawcap")[2])["ends_in_s"] == 100
+    run_windows(dev, 60)
+    j = json.loads(get("/api/rawcap")[2])
+    assert not j["active"] and [s["session"] for s in j["sessions"]] == [sid, sid2]
+    c2 = rc.decode(get("/api/rawcap/download?session=" + sid2)[2])
+    assert sum(len(b.samples) for b in c2.blocks) == 100 and c2.blocks[0].utc_ms > 0
+    assert c2.sessions[int(sid2, 16)]["start_utc"].endswith("Z")
+    assert call(api + "/api/rawcap", {"action": "delete", "session": sid})[0] == 200
+    j = json.loads(call(api + "/api/rawcap", {"action": "delete", "session": "all"})[1])
+    assert j["sessions"] == [] and j["bytes_used"] == 0
+
+
+def test_raw_capture_upload_pretends_or_posts_to_raw_php(dev):
+    """Without --upload the blocks count as sent; with it they go to <url>/api/raw.php as one binary body."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from lab import rawcapture as rc
+
+    dev.set_server({"enabled": True, "url": "https://data.example.com", "token": SRV_TOKEN})
+    dev.rawcap_post({"action": "start"})
+    run_windows(dev, 70)                                     # 140 s at 1 Hz: 2 blocks
+    u = dev.rawcap_json()["upload"]
+    assert u["enabled"] and u["sent_blocks"] == 2 and u["pending_blocks"] == 0
+    dev.rawcap_post({"action": "stop"})                      # + the short last block (pretend: sent too)
+
+    got = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            got.append((self.path, dict(self.headers), body))
+            if self.path == "/api/raw.php":
+                c = rc.decode(body)
+                reply = {"ok": True, "session": rc.session_hex(c.blocks[0].session), "stored": len(c.blocks),
+                         "duplicates": 0, "server_time": "2026-12-15T12:00:00Z"}
+            else:
+                reply = {"ok": True, "server_time": "2026-12-15T12:00:00Z"}
+            out = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    try:
+        dev.upload = True
+        dev.set_server({"url": "http://127.0.0.1:%d" % fake.server_address[1]})
+        sid = dev.rawcap_post({"action": "start"})["session"]
+        run_windows(dev, 200)                                # 400 s: 6 blocks, fewer than RAW_UPLOAD_MIN_BLOCKS
+        dev.upload_step()
+        assert not [g for g in got if g[0] == "/api/raw.php"]
+        dev.rawcap_post({"action": "stop"})                  # session ended: everything goes
+        dev.upload_step()
+        raw = [g for g in got if g[0] == "/api/raw.php"]
+        assert len(raw) == 1
+        _, hdr, body = raw[0]
+        assert hdr["Content-Type"] == "application/octet-stream" and hdr["Authorization"] == "Bearer " + SRV_TOKEN
+        assert hdr["X-Ice-Boot"] == "1" and int(hdr["X-Ice-Uptime-Ms"]) == int(dev.t * 1000)
+        c = rc.decode(body)
+        assert c.error is None and list(c.sessions) == [int(sid, 16)] and [b.seq for b in c.blocks] == list(range(7))
+        assert body == dev.rawcap_download(sid)
+        u = dev.rawcap_json()["upload"]
+        assert u["sent_blocks"] == 3 + 7 and u["pending_blocks"] == 0 and u["last_ok_utc"] == "2026-12-15T12:00:00Z"
+        dev.upload_step()
+        assert len([g for g in got if g[0] == "/api/raw.php"]) == 1     # nothing left to send
+    finally:
+        fake.shutdown()

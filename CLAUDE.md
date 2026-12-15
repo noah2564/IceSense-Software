@@ -255,7 +255,7 @@
   preset bar scrolls sideways (`#ranges` overflow-x).
 - `api/series.php` buckets (AVG, MAX for heater/defrost), null row + `gaps` at holes > max(3 buckets, 180 s);
   states from `LAG()`, exact. Export = data-log columns + `device_id,time_source`.
-- Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 22 steps
+- Tests: `tests/test_server.py` runs `php -S` on a temp copy (skipped without php; `PHP=` env picks one), 31 steps
   in file order sharing one server. On this Mac: `PATH="$HOME/.config/herd-lite/bin:$PATH"` (PHP 8.4) or
   `PHP=/Applications/XAMPP/xamppfiles/bin/php` (8.2): both pass. `server/tools/send_sample.py` fakes a board
   (live, `--live`, `--no-clock`, `--relay-file`, `--relay-post`); it logs to stderr.
@@ -342,6 +342,40 @@
   per-pin levels, independence, exact on-time vs uptime, energy in state, powers in batches); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
   `g_pins[49]` records pinMode/digitalWrite, `g_cap_temperature_c` drives the Wire1 LM75A (NAN = follow `g_temperature_c`).
 - Not done: MQTT has no heater/relay/energy fields; real heater powers not measured (cap heater unknown).
+
+## Raw data capture (feat/raw-capture, fw 0.11.0, 2026-12-15)
+- User asked: on-demand raw logging, difference "compression" with a full value every so often, 1 Hz, uploaded to the
+  server in bigger chunks. Contract = `schema/rawcapture-format.md` (binary records + CRC-32, session JSON record,
+  blocks of 60 samples: keyframe + zigzag LEB128 deltas; board API `/api/rawcap*`; upload `/api/raw.php`). Keep the
+  three implementations in step: `firmware/lib/rawcapture` (C++11), `lab/rawcapture.py` (reference), `server/lib/rawcapture.php`.
+- "1 Hz" = one single un-averaged sample per second (every 10th sensor tick), my assumption, user not asked; 2/5/10 Hz
+  selectable. Fields: FDC code, both MCP3426 codes, both LM75A (1/256 C, latest read), heater (either one) + ok flags.
+- Golden files `tests/data/rawcapture_golden.{bin,csv}` (`python -m lab.rawcapture --make-golden`): C++ decodes AND
+  re-encodes them byte for byte (tests/test_rawcapture.py), PHP export matches the CSV byte for byte (test_server).
+  CSV t*_c: 4 decimals, trailing zeros cut, ties half-to-even (golden temps are 1/16 C steps so all languages agree).
+- Board: sensor task fills the block under `sensorMux`, queue (4 blocks) -> loop() `rawService()` writes
+  `/raw/<session>-<part>.bin` (64 kB parts, each starts with the session record) on logfs. Budget `RAW_MAX_BYTES`
+  1.5 MB; raw keeps `RAW_FS_RESERVE_BYTES` 256 kB free so the data log always wins. NVS `raw_on/raw_rate/raw_end`
+  (resume after restart as a new session; timed ones only once the clock is set; started without clock = `raw_end` 1,
+  never resumes), `rawup_ses/rawup_seq` upload cursor (0xFFFFFFFF = all sent). Session id = esp_random mixed with
+  boot + uptime (RNG is pseudo before WiFi). Session record numbers written as text (ArduinoJson printed 6 digits).
+- Upload: in `srvRound` after the windows went through, own `serverlink::Retry` (404 from a server without raw.php
+  never delays windows), <= 8 bodies per round, one part file per body (<= 32 kB, 413 halves down to 4 kB), sends at
+  >= 10 waiting blocks or session end. 400 drops (lost). Lost counts only while upload is on. Not in the phone relay.
+- Server: schema v2 (`raw_sessions`, `raw_blocks` with the exact block bytes; `CREATE TABLE IF NOT EXISTS` upgrade),
+  `api/raw.php` (whole body decoded first, any error = 400 and nothing stored), `api/raw_export.php?format=csv|bin`
+  (any logged-in user), `api/raw_sessions.php` (admin delete), page `raw.php` "Raw captures" in the nav. Device delete
+  removes raw data. Block time: device utc, else arrival - uptime diff (same boot, headers X-Ice-Boot/X-Ice-Uptime-Ms),
+  else 'session'-derived from a timed block of the same session. `RAW_RETENTION_DAYS` (0 = keep) deletes whole
+  sessions. SQLite: a correlated subquery cannot ORDER BY an outer column (derived table in raw_fill_session_times).
+- Lab: `lab/replay_raw.py` rebuilds windows of any length (mean/median/trimmed, decimate, baseline from session or
+  auto) and runs `algorithm/icedetect` with `--set`/`--sweep`; `lab/sensor_model.py` mirrors resistive_model.h,
+  codeToVolts and capacitiveDeltaPct (tested against config.h and the C++ header).
+- Simulator mirrors `/api/rawcap*` (FDC code = K/sqrt(counts), own random stream so windows don't change); real POST
+  to raw.php only with `--upload`.
+- Host check events 66-78 = raw scenario (did[80]: grow it when adding events). Open: not run on the board (boot scan
+  speed, 32 kB buffer next to TLS without PSRAM, 10 Hz loop timing); no event markers yet; server theme toggle in the
+  template top bar is an emoji (pre-existing).
 
 ## Build / test
 - Firmware: `~/.platformio/penv/bin/pio run` in `firmware/` (needs `include/secrets.h`; a new worktree has none, it is

@@ -35,6 +35,8 @@ const DATA_RETENTION_DAYS = 0;            // readings older than this are delete
 const INGEST_MAX_ROWS     = 500;          // rows per upload request (more -> 413, the device splits)
 const INGEST_MAX_BYTES    = 512 * 1024;   // body limit of api/ingest.php
 const RELAY_MAX_BYTES     = 2 * 1024 * 1024;  // body limit of api/relay.php (one or more signed lines)
+const RAW_RETENTION_DAYS  = 0;            // raw capture sessions whose last upload is older are deleted; 0 = keep
+const RAW_MAX_BYTES       = 1024 * 1024;  // body limit of api/raw.php (the board sends <= 32 kB)
 const ONLINE_AFTER_S      = 120;          // a device counts as online if it uploaded within this time
 const CHART_MAX_POINTS    = 1500;         // the chart API averages into at most this many buckets
 const STATE_CHANGES_MAX   = 5000;         // state changes returned per chart request

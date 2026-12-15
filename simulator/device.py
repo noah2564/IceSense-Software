@@ -41,11 +41,20 @@ HTTP API (identical on the firmware):
     GET  /api/phone-relay?since=last|all   data log as signed relay lines (schema/relay-format.md), 409 without
                                 clock or token; headers X-Relay-Rows, X-Relay-Lines, X-Relay-Last ("boot:uptime_ms")
     POST /api/phone-relay/ack {"boot", "uptime_ms"}   the page has stored the lines up to there ("since=last")
+    GET  /api/rawcap            raw capture status, sessions, upload (schema/rawcapture-format.md)
+    POST /api/rawcap            {"action": "start", "rate_hz": 1|2|5|10, "duration_s": 0..2592000} (400; 409 if
+                                running), {"action": "stop"}, {"action": "delete", "session": "<hex>"|"all"}
+                                (409 for the running session, 404 unknown)
+    GET  /api/rawcap/download?session=<hex>   the capture file (session record + blocks, lab/rawcapture.py)
 
 The simulator pretends to join any network from its fixed scan list (any password); other SSIDs are
 "network not found". The simulator keeps the data log in memory and counts uptime in simulated seconds.
 The data-server upload only pretends to succeed unless started with --upload (then it really POSTs the windows
 to <url>/api/ingest.php, e.g. a local `php -S` copy of server/); --server-url/--token preset the settings.
+Raw capture: samples come from the same scenario (own random stream) turned into plausible chip codes
+(FDC2214 code ~ 1/sqrt(capacitance), so the firmware's capacitiveDeltaPct() gives the scenario's change; MCP3426
+codes from the resistive model; LM75A in 0.5 C steps). Its upload also pretends unless --upload (then
+<url>/api/raw.php gets the binary blocks).
 """
 from __future__ import annotations
 
@@ -69,6 +78,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from algorithm.icedetect import ALGORITHM_NAME, ALGORITHM_VERSION, Detector, Params, validate_params
+from lab import rawcapture as rc
+from lab import sensor_model as sm
 from simulator import scenario
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -104,6 +115,25 @@ HEATER_POWER_W = {"heater": 0.208, "cap_heater": 0.5}
 SERVER_INTERVAL = (10, 300)                                                 # firmware SERVER_INTERVAL_MIN/MAX_S
 SERVER_BATCH_ROWS, RELAY_ROWS_PER_LINE = 100, 60                            # firmware config_advanced.h
 TOKEN_RE = re.compile(r'^[!#-\[\]-~]{8,64}$')                                # firmware validToken(): printable, no " \\ space
+# raw capture (firmware config_advanced.h RAW_*; schema/rawcapture-format.md)
+RAW_RATES = (1, 2, 5, 10)
+RAW_BLOCK_SAMPLES = 60
+RAW_MAX_BYTES = 1572864
+RAW_MAX_DURATION_S = 30 * 86400
+RAW_UPLOAD_MIN_BLOCKS = 10
+RAW_UPLOAD_MAX_BYTES = 32 * 1024
+RAW_CLEAN_CODE = round(2 ** 28 * 10.26e6 / 43.4e6)     # FDC2214 code of the clean sensor (10.26 MHz, fREF 43.4 MHz)
+RAW_CODE_K = RAW_CLEAN_CODE * math.sqrt(CLEAN_COUNTS)  # code = K / sqrt(counts): capacitiveDeltaPct() = counts change
+RAW_RES1_OFFSET_LOG10 = 0.05                           # back channel reads a little higher than the front
+
+
+class ApiError(Exception):
+    """An API error with its HTTP status (ValueError is 400)."""
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 # /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
@@ -160,6 +190,13 @@ class VirtualDevice:
         self._srv_next_seq = 0                 # first window not yet sent
         self._srv_due = 0.0                    # time.monotonic() of the next upload round
         self.relay_pos = None                  # (boot, uptime_ms) of the last row a page stored (NVS rly_boot/rly_up)
+        # raw capture (firmware: /raw/*.bin on logfs, NVS raw_*/rawup_*); in memory here
+        self.raw_sessions = collections.OrderedDict()   # session hex -> dict, oldest first
+        self.raw_active = None                 # session hex of the running capture
+        self.raw_rate = 1
+        self._raw_rng = random.Random(seed + 1000)   # own stream: the windows stay as without a capture
+        self.raw_up = {"sent_blocks": 0, "lost_blocks": 0, "last_ok_utc": "", "last_error": "", "retry_at": 0.0,
+                       "max_blocks": 1000}
         self._load_state()
         self._con_boot_start = 0
         self.con_print(f"\n{device_id} fw sim boot #{self.boot_count} (simulator: no sensors, no WiFi)\n")
@@ -269,6 +306,7 @@ class VirtualDevice:
             w["time_utc"] = self._utc() or None
             self.history.append(w)
             self.last = w
+            self._raw_tick()
             self._log_window(w, changed)
             cap = "nan" if w["cap_delta_pct"] is None else f"{w['cap_delta_pct']:.2f}"
             self.con_print(f"{w['state_name']} thick={w['thickness_mm']:.2f} mm defrost={int(w['defrost_request'])} "
@@ -726,11 +764,11 @@ class VirtualDevice:
                        f"{'on' if c['enabled'] else 'off'}, {c['url'] or 'no URL'}\n")
         return self.state_json()
 
-    def _http(self, c: dict, path: str, body: bytes | None = None):
+    def _http(self, c: dict, path: str, body: bytes | None = None, ctype="application/json", headers=None):
         """-> (status, reply dict or None, error text); status <= 0 = network error (firmware srvRequest())."""
         req = urllib.request.Request(c["url"] + path, data=body, method="POST" if body is not None else "GET",
                                      headers={"Authorization": "Bearer " + c["token"], "X-Api-Token": c["token"],
-                                              "User-Agent": "IceSense/sim", "Content-Type": "application/json"})
+                                              "User-Agent": "IceSense/sim", "Content-Type": ctype, **(headers or {})})
         ctx = ssl._create_unverified_context() if c["insecure"] else None
         try:
             with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
@@ -780,6 +818,8 @@ class VirtualDevice:
             with self.lock:
                 self.srv_status["test"] = {"state": st, "message": msg}
             self.con_print(f"[server] test: {msg}\n")
+        if c["enabled"] and c["url"] and c["token"]:
+            self.raw_upload_step(c)
         if not (c["enabled"] and c["url"] and c["token"]) or time.monotonic() < self._srv_due:
             return
         with self.lock:
@@ -877,6 +917,218 @@ class VirtualDevice:
             self._save_state()
         return {"boot": b, "uptime_ms": u}
 
+    # ---- raw capture (firmware: lib/rawcapture, /api/rawcap*; schema/rawcapture-format.md) ----
+    def _raw_wall_ms(self, ts_s: float) -> int:
+        """Unix ms of simulated uptime ts_s, 0 while the clock is not set."""
+        if self.clock_source == "none":
+            return 0
+        return int((time.time() + self.clock_offset_s - (self.t - ts_s)) * 1000)
+
+    def _raw_meta(self, hexid: str, rate: int) -> dict:
+        base = RAW_CODE_K / math.sqrt(self.baseline_counts) if self.baseline_counts else None
+        return {"format": rc.FORMAT, "device_id": self.device_id, "session": hexid, "fw": "sim",
+                "boot": self.boot_count, "start_uptime_ms": int(round(self.t * 1000)),
+                "start_utc": self._utc() or None, "clock": self.clock_source, "rate_hz": rate,
+                "period_ms": 1000 // rate, "block_samples": RAW_BLOCK_SAMPLES, "window_s": self.window_s,
+                "cap": {"chip": "FDC2214", "rcount": 24748, "settlecount": 10, "clock_dividers": 4097,
+                        "fref_hz": 43400000, "tank_l_uh": 18.5, "tank_c_pf": 39.0,
+                        "baseline_counts": None if base is None else round(base, 1)},
+                "res": {"chip": "MCP3426", "bits": sm.ADC_BITS, "gain": sm.ADC_GAIN, "vref_v": sm.ADC_VREF_V},
+                "temp": {"chip": "LM75A", "lsb_c": 1 / 256},
+                "params": asdict(self.params)}
+
+    def _raw_sample(self, ts_s: float) -> rc.Sample:
+        v = scenario.at(ts_s, self.cycle_s, self._raw_rng)
+        counts = CLEAN_COUNTS * (1.0 + v["cap_delta_pct"] / 100.0)
+        cap = max(1, min(0x0FFFFFFF, round(RAW_CODE_K / math.sqrt(counts))))
+        res, sat = [], False
+        for off in (0.0, RAW_RES1_OFFSET_LOG10):
+            code, s = sm.volts_to_code(sm.volts_for_resistance(10 ** (v["log10_ohm"] + off), sm.ADC_GAIN))
+            res.append(code)
+            sat = sat or s
+        t = round(v["temp_c"] * 2) * 128                    # LM75A 9 bit: 0.5 C steps, stored in 1/256 C
+        flags = rc.FLAGS_ALL_OK | (rc.FLAG_HEATER_ON if self._heater_on() else 0) | (rc.FLAG_RES_SATURATED if sat else 0)
+        return rc.Sample(flags, cap, res[0], res[1], t, t)
+
+    def _raw_flush(self, ses: dict) -> None:
+        """Write the pending samples as one block (firmware: when 60 are in, or at the end of the session)."""
+        if not ses["pending"]:
+            return
+        blk = rc.Block(int(ses["session"], 16), ses["next_seq"], self.boot_count, ses["pend_uptime_ms"],
+                       ses["pend_utc_ms"], ses["period_ms"], ses["pending"])
+        ses["blocks"].append((ses["next_seq"], rc.encode_block(blk)))
+        ses["next_seq"] += 1
+        ses["pending"] = []
+        self._raw_pretend()
+        self._raw_budget()
+
+    def _raw_pretend(self) -> None:
+        """Without --upload an enabled upload "sends" every written block at once (like the window upload)."""
+        if not (self.srv["enabled"] and not self.upload and self.srv["url"] and self.srv["token"]):
+            return
+        for ses in self.raw_sessions.values():
+            n = sum(1 for q, _ in ses["blocks"] if q >= ses["sent_seq"])
+            if n:
+                ses["sent_seq"] = ses["next_seq"]
+                self.raw_up["sent_blocks"] += n
+                self.raw_up["last_ok_utc"] = self._utc()
+
+    def _raw_bytes(self, ses: dict) -> int:
+        return len(ses["record"]) + sum(len(b) for _, b in ses["blocks"])
+
+    def _raw_budget(self) -> None:
+        """Over RAW_MAX_BYTES: drop the oldest blocks (not uploaded = lost), like the firmware deletes old parts."""
+        while sum(self._raw_bytes(x) for x in self.raw_sessions.values()) > RAW_MAX_BYTES:
+            ses = next((x for x in self.raw_sessions.values() if x["blocks"]), None)
+            if ses is None:
+                return
+            seq, _ = ses["blocks"].pop(0)
+            if seq >= ses["sent_seq"]:
+                self.raw_up["lost_blocks"] += 1
+                ses["sent_seq"] = seq + 1
+            if not ses["blocks"] and ses["session"] != self.raw_active:
+                del self.raw_sessions[ses["session"]]
+
+    def _raw_tick(self) -> None:
+        """Called by tick() (lock held): the samples of this window, [t, t + window_s)."""
+        ses = self.raw_sessions.get(self.raw_active) if self.raw_active else None
+        if ses is None:
+            return
+        end_ms = round((self.t + self.window_s) * 1000)
+        while ses["next_ms"] < end_ms:
+            if ses["end_t"] is not None and ses["next_ms"] >= ses["end_t"] * 1000:
+                self._raw_stop("duration reached")
+                return
+            ts = ses["next_ms"] / 1000.0
+            if not ses["pending"]:
+                ses["pend_uptime_ms"], ses["pend_utc_ms"] = ses["next_ms"], self._raw_wall_ms(ts)
+            ses["pending"].append(self._raw_sample(ts))
+            ses["samples"] += 1
+            ses["next_ms"] += ses["period_ms"]
+            if len(ses["pending"]) >= RAW_BLOCK_SAMPLES:
+                self._raw_flush(ses)
+
+    def _raw_stop(self, why: str) -> None:
+        ses = self.raw_sessions[self.raw_active]
+        self._raw_flush(ses)
+        self.raw_active = None
+        ses["active"] = False
+        self.con_print(f"[raw] capture {ses['session']} stopped ({why}): {ses['samples']} samples, "
+                       f"{len(ses['blocks'])} blocks\n")
+
+    def rawcap_json(self) -> dict:
+        with self.lock:
+            self._raw_pretend()
+            ses = self.raw_sessions.get(self.raw_active) if self.raw_active else None
+            c = self.srv
+            pending = sum(1 for x in self.raw_sessions.values() for q, _ in x["blocks"] if q >= x["sent_seq"])
+            return {"active": ses is not None, "session": ses["session"] if ses else None,
+                    "rate_hz": ses["rate_hz"] if ses else self.raw_rate,
+                    "started_uptime_s": round(ses["started_t"], 1) if ses else None,
+                    "ends_in_s": max(0, math.ceil(ses["end_t"] - self.t)) if ses and ses["end_t"] is not None else None,
+                    "samples": ses["samples"] if ses else 0, "blocks": len(ses["blocks"]) if ses else 0,
+                    "bytes_used": sum(self._raw_bytes(x) for x in self.raw_sessions.values()),
+                    "bytes_max": RAW_MAX_BYTES,
+                    "sessions": [{"session": x["session"], "boot": x["boot"], "start_utc": x["start_utc"],
+                                  "rate_hz": x["rate_hz"], "blocks": len(x["blocks"]), "bytes": self._raw_bytes(x),
+                                  "active": x["session"] == self.raw_active} for x in self.raw_sessions.values()],
+                    "upload": {"enabled": bool(c["enabled"]), "pending_blocks": pending,
+                               "sent_blocks": self.raw_up["sent_blocks"], "lost_blocks": self.raw_up["lost_blocks"],
+                               "last_ok_utc": self.raw_up["last_ok_utc"] or "",
+                               "last_error": self.raw_up["last_error"] or ""}}
+
+    def rawcap_post(self, d: dict) -> dict:
+        """POST /api/rawcap. ValueError = 400, ApiError for 404 / 409."""
+        act = d.get("action")
+        with self.lock:
+            if act == "start":
+                rate, dur = d.get("rate_hz", 1), d.get("duration_s", 0)
+                if isinstance(rate, bool) or rate not in RAW_RATES:
+                    raise ValueError("'rate_hz' must be 1, 2, 5 or 10")
+                if isinstance(dur, bool) or not isinstance(dur, int) or not 0 <= dur <= RAW_MAX_DURATION_S:
+                    raise ValueError("'duration_s' must be a whole number 0..%d (0 = until stopped)" % RAW_MAX_DURATION_S)
+                if self.raw_active:
+                    raise ApiError(409, "a raw capture is already running")
+                while True:
+                    num = self._raw_rng.getrandbits(32)
+                    if num and "%08x" % num not in self.raw_sessions:
+                        break
+                hexid = "%08x" % num
+                meta = self._raw_meta(hexid, rate)
+                self.raw_sessions[hexid] = {
+                    "session": hexid, "boot": self.boot_count, "start_utc": meta["start_utc"], "rate_hz": rate,
+                    "period_ms": 1000 // rate, "record": rc.encode_session(meta), "blocks": [], "next_seq": 0,
+                    "sent_seq": 0, "pending": [], "pend_uptime_ms": 0, "pend_utc_ms": 0, "started_t": self.t,
+                    "end_t": self.t + dur if dur else None, "next_ms": round(self.t * 1000), "samples": 0,
+                    "active": True}
+                self.raw_active, self.raw_rate = hexid, rate
+                self.con_print(f"[raw] capture {hexid} started: {rate} Hz, "
+                               f"{'until stopped' if not dur else '%d s' % dur}\n")
+            elif act == "stop":
+                if self.raw_active:
+                    self._raw_stop("stopped on the page")
+            elif act == "delete":
+                which = d.get("session")
+                if not isinstance(which, str):
+                    raise ValueError("'session' must be a session id or \"all\"")
+                if which == "all":
+                    for k in [k for k in self.raw_sessions if k != self.raw_active]:
+                        del self.raw_sessions[k]
+                elif which == self.raw_active:
+                    raise ApiError(409, "the running capture cannot be deleted: stop it first")
+                elif which not in self.raw_sessions:
+                    raise ApiError(404, "no such session")
+                else:
+                    del self.raw_sessions[which]
+            else:
+                raise ValueError("'action' must be start, stop or delete")
+        return self.rawcap_json()
+
+    def rawcap_download(self, hexid: str) -> bytes | None:
+        """All written blocks of a session after its session record (the running block is not in the file yet)."""
+        with self.lock:
+            ses = self.raw_sessions.get(hexid)
+            return None if ses is None else ses["record"] + b"".join(b for _, b in ses["blocks"])
+
+    def raw_upload_step(self, c: dict) -> None:
+        """--upload: send waiting blocks to <url>/api/raw.php (>= RAW_UPLOAD_MIN_BLOCKS or the session ended)."""
+        with self.lock:
+            if time.monotonic() < self.raw_up["retry_at"]:
+                return
+            for ses in self.raw_sessions.values():
+                todo = [(q, b) for q, b in ses["blocks"] if q >= ses["sent_seq"]]
+                if todo and (len(todo) >= RAW_UPLOAD_MIN_BLOCKS or ses["session"] != self.raw_active):
+                    break
+            else:
+                return
+            body, sent = bytearray(ses["record"]), []
+            for q, b in todo[:self.raw_up["max_blocks"]]:
+                if sent and len(body) + len(b) > RAW_UPLOAD_MAX_BYTES:
+                    break
+                body += b
+                sent.append(q)
+            hdr = {"X-Ice-Boot": str(self.boot_count), "X-Ice-Uptime-Ms": str(int(self.t * 1000))}
+        code, r, err = self._http(c, "/api/raw.php", bytes(body), "application/octet-stream", hdr)
+        with self.lock:
+            u = self.raw_up
+            if 200 <= code < 300 or code == 400:
+                ses["sent_seq"] = max(ses["sent_seq"], sent[-1] + 1)
+                if code < 300:
+                    u["sent_blocks"] += len(sent)
+                    u.update(last_ok_utc=(r or {}).get("server_time") or self._utc(), last_error="")
+                else:
+                    u["lost_blocks"] += len(sent)
+                    u["last_error"] = err or "HTTP 400"
+                u["max_blocks"] = 1000
+            elif code == 413:
+                u["max_blocks"] = max(1, len(sent) // 2)
+                u["last_error"] = err
+            else:
+                u["last_error"] = err
+                u["retry_at"] = time.monotonic() + (300 if code in (401, 403, 429) or code == 0 else 30) / self.speed
+        if err:
+            self.con_print(f"[raw] upload failed: {err}\n")
+
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
             self.tick()
@@ -959,6 +1211,18 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._json(dev.wifi_scan())
             elif self.path == "/api/server":
                 self._json(dev.server_json(nested=True))
+            elif self.path == "/api/rawcap":
+                self._json(dev.rawcap_json())
+            elif urlsplit(self.path).path == "/api/rawcap/download":
+                hexid = parse_qs(urlsplit(self.path).query).get("session", [""])[0]
+                data = dev.rawcap_download(hexid) if hexid else None
+                if not hexid:
+                    self._send(400, b"'session' missing", "text/plain")
+                elif data is None:
+                    self._send(404, b"no such session", "text/plain")
+                else:
+                    self._send(200, data, "application/octet-stream",
+                               {"Content-Disposition": f'attachment; filename="rawcap-{hexid}.bin"'})
             elif urlsplit(self.path).path == "/api/phone-relay":
                 since = parse_qs(urlsplit(self.path).query).get("since", ["last"])[0]
                 try:
@@ -1027,8 +1291,12 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.server_test())
                 elif self.path == "/api/phone-relay/ack":
                     self._json(dev.phone_relay_ack(body))
+                elif self.path == "/api/rawcap":
+                    self._json(dev.rawcap_post(body))
                 else:
                     self._send(404, b"not found", "text/plain")
+            except ApiError as e:
+                self._send(e.code, str(e).encode(), "text/plain")
             except (ValueError, json.JSONDecodeError) as e:
                 self._send(400, str(e).encode(), "text/plain")
 

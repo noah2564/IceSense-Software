@@ -72,6 +72,8 @@ details.help{margin-top:6px;font-size:13px;color:var(--mut)}details.help summary
 .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;opacity:.6}
 #eLeg{display:flex;flex-wrap:wrap;gap:2px 14px}
 details.help p{margin:8px 0 2px}
+.rcRow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:8px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.rcRow .grow{flex:1 1 200px;min-width:0}.rcRow button,.rcRow a.btn{padding:4px 10px;font-size:13px}
 </style>
 </head>
 <body>
@@ -174,6 +176,20 @@ details.help p{margin:8px 0 2px}
   <div class="mut" style="margin-top:4px">The latest single sample from every sensor, as read: not averaged, no baseline, no detection. Refreshed twice a second.</div>
   <table class="raw"><thead><tr><th>Sensor</th><th>Reading</th><th>Status</th></tr></thead><tbody id="rawBody"></tbody></table>
   <details class="help"><summary>How to read this</summary>When a read fails, the error is shown and the last good values are greyed out. Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h.</details>
+</section>
+
+<section class="card">
+  <div class="head"><h2>Raw data capture</h2><span class="mut" id="rcState">&ndash;</span></div>
+  <div class="mut" style="margin-top:4px">Records every single sensor sample, not averaged, on the device: for replaying the detection on a PC with other settings. Sent to the data server in chunks when the upload is on.</div>
+  <div class="params">
+    <label>Samples per second<select id="rcRate"><option value="1">1</option><option value="2">2</option><option value="5">5</option><option value="10">10</option></select></label>
+    <label>Duration<select id="rcDur"><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>24 hours</option><option value="604800">7 days</option><option value="0">until stopped</option></select></label>
+  </div>
+  <div class="btns"><button class="primary" id="bRcStart">Start</button><button id="bRcStop" disabled>Stop</button></div>
+  <div class="kv" id="rcInfo" style="margin-top:10px"></div>
+  <div id="rcList" style="margin-top:8px"></div>
+  <div class="msg" id="rcMsg"></div>
+  <details class="help"><summary>How raw capture works</summary>Every 1/rate seconds the device stores that moment's raw readings (capacitance code, both ADC codes, both temperatures, heater) in its flash, compressed to a few bytes per sample (about 0.75 MB per day at 1 per second). Storage is shared with the data log, which always wins: when the space for raw data is full, the oldest recording is deleted first. A restart starts a new session that continues the capture (timed captures once the clock is set again). <b>Download</b> gives one .bin file per session; <i>lab/rawcapture.py</i> turns it into CSV.</details>
 </section>
 
 <section class="card">
@@ -883,7 +899,7 @@ function showTab(t){
   tab=t;
   for(const x of TABS){$("p-"+x).hidden=x!==t;$("t-"+x).className=x===t?"on":"";}
   history.replaceState(null,"",t==="overview"?location.pathname:"#"+t);
-  if(t==="diag"){pollRaw();pollCon();requestAnimationFrame(()=>{if(conFollow)conEnd();});}else if(t==="overview")drawCharts(true);
+  if(t==="diag"){pollRaw();pollCon();pollRc();requestAnimationFrame(()=>{if(conFollow)conEnd();});}else if(t==="overview")drawCharts(true);
 }
 for(const x of TABS)$("t-"+x).onclick=()=>showTab(x);
 
@@ -934,6 +950,51 @@ async function pollRaw(){
   try{renderRaw(await api("/api/raw"));}catch(e){$("rawInfo").textContent="no connection";}
   rawBusy=false;
 }
+// ---- raw data capture: GET/POST /api/rawcap, every 2 s while Diagnostics is open
+let rcBusy=false,rcSeen=false;
+const kB=b=>b>=1048576?(b/1048576).toFixed(2)+" MB":(b/1024).toFixed(1)+" kB";
+function renderRc(r){
+  const run=r.active,u=r.upload;
+  $("rcState").textContent=run?"recording":"stopped";$("rcState").className=run?"ok":"mut";
+  $("bRcStart").disabled=run;$("bRcStop").disabled=!run;$("rcRate").disabled=run;$("rcDur").disabled=run;
+  if(run||!rcSeen)$("rcRate").value=String(r.rate_hz);
+  rcSeen=true;
+  const kv=[];
+  if(run){
+    kv.push(["session",r.session+", "+r.rate_hz+" per second"]);
+    kv.push(["recorded",r.samples.toLocaleString("en-US")+" samples, "+r.blocks+" blocks on flash"]);
+    kv.push(["ends",r.ends_in_s==null?"when stopped":"in "+hms(r.ends_in_s)]);
+  }
+  kv.push(["storage",kB(r.bytes_used)+" of "+kB(r.bytes_max)]);
+  kv.push(["upload",u.enabled?`${u.pending_blocks} blocks waiting, ${u.sent_blocks} sent, ${u.lost_blocks} lost`+(u.last_ok_utc?", last "+utcText(u.last_ok_utc):"")
+                    :`off (Settings > Data server): ${u.pending_blocks} blocks stay on the device`]);
+  if(u.last_error)kv.push(["upload error",u.last_error,"err"]);
+  $("rcInfo").replaceChildren(...kv.flatMap(([k,v,c])=>[el("span",null,k),el("b",c||null,v)]));
+  $("rcList").replaceChildren(...(r.sessions.length?r.sessions.slice().reverse().map(x=>{
+    const row=el("div","rcRow"),info=el("div","grow");
+    info.append(el("b",null,x.session),el("div","mut",(utcText(x.start_utc)||"boot "+x.boot+", clock not set")+" · "+x.rate_hz+" per second"));
+    const len=el("span","mut",x.blocks?"about "+hms(x.blocks*60/x.rate_hz)+", "+kB(x.bytes):"nothing on flash yet");
+    row.append(info,len);
+    if(x.active)row.append(el("b","ok","recording"));
+    if(x.blocks){const a=el("a","btn","Download");a.href="/api/rawcap/download?session="+x.session;a.download="";row.append(a);}
+    const del=el("button",null,"Delete");del.disabled=x.active;del.onclick=()=>rcDelete(x.session);row.append(del);
+    return row;
+  }):[el("div","mut","No recordings on the device.")]));
+}
+async function pollRc(){
+  if(rcBusy||tab!=="diag")return;rcBusy=true;
+  try{renderRc(await api("/api/rawcap"));}catch(e){}
+  rcBusy=false;
+}
+async function rcPost(body,ok){
+  try{renderRc(await api("/api/rawcap",body));say("rcMsg",ok);}catch(e){say("rcMsg",e.message,true);}
+}
+$("bRcStart").onclick=()=>{const d=+$("rcDur").value;
+  rcPost({action:"start",rate_hz:+$("rcRate").value,duration_s:d},"Recording "+$("rcRate").value+" samples per second"+(d?" for "+hms(d):" until stopped")+".");};
+$("bRcStop").onclick=()=>rcPost({action:"stop"},"Stopped; the last samples are saved.");
+function rcDelete(id){if(confirm("Delete the raw recording "+id+" from the device?"))rcPost({action:"delete",session:id},"Recording "+id+" deleted.");}
+setInterval(pollRc,2000);
+
 $("bRawPause").onclick=()=>{rawPaused=!rawPaused;$("bRawPause").textContent=rawPaused?"Resume":"Pause";pollRaw();};
 setInterval(pollRaw,500);
 

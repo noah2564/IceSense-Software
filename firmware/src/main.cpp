@@ -2,7 +2,7 @@
 //
 //   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 + LM75A on Wire1 -> aggregate one window;
 //                         two heater thermostats (main PCB, capacitive PCB), each on its own LM75A
-//   main loop           : web server, optional MQTT, detection (icedetect), relay, history
+//   main loop           : web server, optional MQTT, detection (icedetect), relay, history, raw-capture files
 //
 // The device detects ice by itself and works without any server. The technician reaches it at
 // http://<ip>/ (access point "icesense-xxxx" is always on). MQTT is optional (research phase).
@@ -42,6 +42,7 @@
 #include "lfsguard.h"
 #include "lm75a.h"
 #include "mcp3426.h"
+#include "rawcapture.h"
 #include "resistive_model.h"
 #include "secrets.h"
 #include "serverlink.h"
@@ -219,7 +220,7 @@ static size_t fsFreeBytes() {
   return total > used ? total - used : 0;
 }
 static DataLog dataLog(LogFS, LOG_DIR, LOG_FS_RESERVE_BYTES, fsFreeBytes);
-static bool logReady = false, logBootPending = true;
+static bool logReady = false, logBootPending = true, logFsMounted = false;
 // Manual = set from the technician's browser, Server = from a data-server reply (only while nothing else set it)
 enum class ClockSource : uint8_t { None, Manual, Ntp, Server };
 static volatile ClockSource clockSource = ClockSource::None;
@@ -339,7 +340,7 @@ static uint32_t rebootAt = 0;   // millis() of a requested restart, 0 = none
 // What loop() was doing, when each task last checked in with the watchdog and why a software restart was asked
 // for. In .noinit RAM: it survives the reset, so the next boot can say how the previous run ended.
 enum LoopStep : uint8_t { STEP_PASS, STEP_CHIP_TEMP, STEP_CONSOLE, STEP_DNS, STEP_WEB, STEP_NETWORK, STEP_WINDOWS,
-                          STEP_MQTT, STEP_LED, STEP_COUNT };
+                          STEP_MQTT, STEP_LED, STEP_RAW, STEP_COUNT };
 struct WdtTrace { uint32_t magic, loopMs, sensorMs; uint8_t loopStep; char note[39]; };
 static __NOINIT_ATTR WdtTrace wdtTrace;
 static constexpr uint32_t WDT_TRACE_MAGIC = 0x57445431;   // "WDT1"; anything else = power-on garbage
@@ -417,7 +418,8 @@ static void consoleBegin() {
 // watchdog: loop() and the sensor task each check in at least every WDT_TIMEOUT_S, else the IDF prints the
 // hung task ("task_wdt: ... - loopTask (CPU 1)", lands in the console ring) and resets the chip.
 static const char* const LOOP_STEP_NAME[STEP_COUNT] = {"between passes", "chip temperature", "console", "DNS",
-                                                       "web request", "WiFi", "sensor windows", "MQTT", "status LED"};
+                                                       "web request", "WiFi", "sensor windows", "MQTT", "status LED",
+                                                       "raw capture"};
 static char lastRestart[96] = "";   // how the previous run ended, if known ("" = nothing to add to the reason)
 
 static void loopStep(LoopStep s) { wdtTrace.loopStep = s; }
@@ -698,6 +700,51 @@ static bool heaterApply(int i, uint32_t now) {
   return ended;
 }
 
+// ---- raw data capture, sensor side (lib/rawcapture, schema/rawcapture-format.md). While a capture runs, the single
+// readings of every (SAMPLE_RATE_HZ / rate)-th tick go into the block being filled; a full block goes to rawQueue and
+// loop() writes it to flash (rawService()), so a slow flash write never holds up the heater. rawRun, rawOut and
+// rawEnc are under sensorMux: the sensor task adds samples, loop() starts, stops and flushes.
+static_assert(SAMPLE_RATE_HZ % 10 == 0, "raw capture rates 1, 2, 5 and 10 Hz must divide SAMPLE_RATE_HZ");
+struct RawRun {
+  bool on; uint8_t rate, div, tick;
+  uint32_t session, seq;               // seq = number of the block being filled
+  uint32_t samples, lostSamples;       // this session: samples taken; samples lost because rawQueue was full
+};
+static RawRun rawRun = {};
+struct RawMsg { uint16_t len; uint8_t rec[rawcapture::blockRecordMax(RAW_BLOCK_SAMPLES)]; };
+static RawMsg rawOut;                  // the block being filled
+static rawcapture::BlockEncoder rawEnc(rawOut.rec, sizeof rawOut.rec, RAW_BLOCK_SAMPLES);
+static QueueHandle_t rawQueue = nullptr;   // full blocks -> loop(); created at the first start
+// Closes the block being filled and queues it. Caller holds sensorMux. A block that does not fit into the queue
+// (loop() blocked for minutes) is lost and its seq number is used again, so the blocks on flash have no gaps.
+static void rawQueueBlock() {
+  rawOut.len = (uint16_t)rawEnc.finish();
+  if (!rawOut.len) return;
+  if (rawQueue && xQueueSend(rawQueue, &rawOut, 0) == pdTRUE) rawRun.seq++;
+  else rawRun.lostSamples += rawEnc.count();
+}
+static int16_t clamp16(int32_t v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v; }
+// This tick's readings into the block. Caller holds sensorMux; rawNow and heat[] are already updated.
+// F_HEATER = either heater driven (the format has one heater bit; both disturb the readings).
+static void rawSample(uint32_t now, bool capOk, bool capAmp, uint32_t capCode, const bool* resOk, const bool* resSat,
+                      const int32_t* resCode) {
+  using namespace rawcapture;
+  if (!rawEnc.open()) {
+    BlockHead h;
+    h.session = rawRun.session; h.seq = rawRun.seq; h.boot = bootCount; h.uptimeMs = now;
+    h.utcMs = timeSynced() ? epochMs() : 0; h.periodMs = (uint16_t)(1000 / rawRun.rate); h.n = 0;
+    rawEnc.begin(h);
+  }
+  Sample x;   // temperatures: the latest LM75A readings (every TEMP_READ_INTERVAL_MS), ok = latest attempt ok
+  x.flags = (uint8_t)((capOk ? F_CAP_OK : 0) | (capOk && capAmp ? F_CAP_AMP : 0) | (resOk[0] ? F_RES0_OK : 0) |
+                      (resOk[1] ? F_RES1_OK : 0) | (rawNow.tOk[0] ? F_T0_OK : 0) | (rawNow.tOk[1] ? F_T1_OK : 0) |
+                      (heat[0].on || heat[1].on ? F_HEATER : 0) | ((resOk[0] && resSat[0]) || (resOk[1] && resSat[1]) ? F_RES_SAT : 0));
+  x.cap = capCode; x.res0 = clamp16(resCode[0]); x.res1 = clamp16(resCode[1]);
+  x.t0 = tempQ8(rawNow.tC[0]); x.t1 = tempQ8(rawNow.tC[1]);
+  if (rawEnc.add(x)) rawRun.samples++;
+  if (rawEnc.full()) rawQueueBlock();
+}
+
 // One sample of every sensor, then the heaters; closes the window when its time is up.
 // Called by the sensor task (or by the host test).
 static void sensorTick() {
@@ -752,6 +799,10 @@ static void sensorTick() {
   for (int i = 0; i < HEATERS; i++) {   // heater i <- LM75A i (main PCB / sensor board)
     if (tempRead && tOk[i]) { heat[i].tempC = tC[i]; heat[i].tempMs = now; heat[i].tempSeen = true; }
     heaterTestEnded[i] = heaterApply(i, now);
+  }
+  if (rawRun.on && ++rawRun.tick >= rawRun.div) {
+    rawRun.tick = 0;
+    rawSample(now, capOk, capAmp, capCode, resOk, resSat, resCode);
   }
   xSemaphoreGive(sensorMux);
   for (int i = 0; i < HEATERS; i++)
@@ -908,6 +959,423 @@ static size_t histCopy(uint32_t from, Hist* out, size_t max, uint32_t& first) {
   return n;
 }
 #endif
+
+// ============================================================================ raw data capture: files (main loop)
+// On-demand recording of the single, un-averaged samples (Diagnostics > Raw data capture; schema/rawcapture-format.md).
+// One session per start, files RAW_DIR/<session>-<part>.bin on the log partition, each starting with the session
+// record. Over rawBudget, or when the data log needs the room (raw capture keeps RAW_FS_RESERVE_BYTES free, the data
+// log trims only below LOG_FS_RESERVE_BYTES, so the log always wins), the oldest part is deleted. The upload task sends
+// the blocks to <url>/api/raw.php (rawRound()). The table, the capture's identity and the upload cursor are shared
+// with the upload task under rawMux; only loop() writes or deletes files and changes the table.
+struct RawPart {                      // one part file
+  uint32_t session, boot, startUp, startUtc;   // session: boot, start uptime (ms), start UTC (s, 0 = clock not set)
+  uint32_t firstSeq, bytes;           // first block in it; bytes of complete records (the file may be longer)
+  uint16_t part, blocks, sesBytes;    // part number; blocks in it; size of its session record
+  uint8_t rate;
+};
+static RawPart rawParts[RAW_MAX_PARTS];   // oldest first: (boot, start uptime, session, part)
+static int rawNParts = 0;
+struct RawCap {                       // the running (or last) capture of this boot
+  bool active, partOpen, noRoom;      // partOpen: the last part takes more blocks; noRoom: flash full, stop
+  uint8_t rate;
+  uint32_t session, startMs, endMs;   // endMs = millis() at the end, 0 = until stopped
+  uint32_t startUtc, blocks, writeErrors;
+  uint16_t nextPart, sesLen;
+};
+static RawCap rawCap = {};
+static uint8_t rawSesRec[RAW_SESSION_BYTES];   // the active session's record, written at the head of every part
+static const uint32_t RAW_CAUGHT_UP = 0xFFFFFFFFu;   // upload cursor: every session on the board is sent
+struct RawUp {                        // upload cursor (NVS rawup_ses / rawup_seq) and counters since boot
+  uint32_t ses, seq, sent, lost;
+  bool dirty;                         // cursor changed: loop() writes it to NVS
+  char lastOk[21], lastErr[96];
+};
+static RawUp rawUp = {};
+static SemaphoreHandle_t rawMux;
+static RawMsg rawIn;                  // loop(): block taken from rawQueue
+static uint32_t rawResumeEnd = 0;     // timed capture to resume once the clock is set (UTC end s), 0 = none
+static uint8_t rawResumeRate = 0;
+// Budget and part size as variables only so the host check can make them small.
+static uint32_t rawBudget = RAW_MAX_BYTES, rawPartMax = RAW_PART_BYTES;
+static bool rawUploadEnabled();       // data server section
+
+static void rawLock() { xSemaphoreTake(rawMux, portMAX_DELAY); }
+static void rawUnlock() { xSemaphoreGive(rawMux); }
+static void rawHex(char* out, uint32_t ses) { snprintf(out, 9, "%08lx", (unsigned long)ses); }
+static void rawPath(char* out, size_t n, uint32_t ses, uint16_t part) {
+  snprintf(out, n, RAW_DIR "/%08lx-%04u.bin", (unsigned long)ses, (unsigned)part);
+}
+static bool rawParseSes(const char* s, uint32_t& v) {   // exactly 8 hex digits
+  if (strlen(s) != 8) return false;
+  char* end;
+  v = (uint32_t)strtoul(s, &end, 16);
+  return *end == 0 && strspn(s, "0123456789abcdefABCDEF") == 8;
+}
+static uint32_t rawGet32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
+static int rawFind(uint32_t ses) {    // first part of a session, -1 = none
+  for (int i = 0; i < rawNParts; i++) if (rawParts[i].session == ses) return i;
+  return -1;
+}
+static uint32_t rawBytesUsed() {
+  uint32_t b = 0;
+  for (int i = 0; i < rawNParts; i++) b += rawParts[i].bytes;
+  return b;
+}
+// Blocks of part i the server has not accepted yet. Under rawMux.
+static uint32_t rawPendingIn(int i) {
+  const RawPart& p = rawParts[i];
+  const int c = rawFind(rawUp.ses);
+  if (c < 0)   // nothing older than the cursor is left: all sent, or a new session that has no part yet; else unknown
+    return rawUp.ses == RAW_CAUGHT_UP || (rawCap.active && rawUp.ses == rawCap.session) ? 0 : p.blocks;
+  if (i < c) return 0;
+  if (p.session != rawUp.ses) return p.blocks;
+  const uint32_t end = p.firstSeq + p.blocks, from = rawUp.seq > p.firstSeq ? rawUp.seq : p.firstSeq;
+  return end > from ? end - from : 0;
+}
+static uint32_t rawPending() {
+  uint32_t n = 0;
+  for (int i = 0; i < rawNParts; i++) n += rawPendingIn(i);
+  return n;
+}
+// Moves the upload cursor past sessions that have ended and are completely sent. Under rawMux.
+static void rawNormalize() {
+  for (;;) {
+    const int c = rawFind(rawUp.ses);
+    if (c < 0 || (rawCap.active && rawUp.ses == rawCap.session)) return;
+    uint32_t end = 0;
+    int last = c;
+    for (int i = c; i < rawNParts && rawParts[i].session == rawUp.ses; i++) {
+      last = i;
+      if (rawParts[i].firstSeq + rawParts[i].blocks > end) end = rawParts[i].firstSeq + rawParts[i].blocks;
+    }
+    if (rawUp.seq < end) return;
+    rawUp.ses = last + 1 < rawNParts ? rawParts[last + 1].session : RAW_CAUGHT_UP;
+    rawUp.seq = 0;
+    rawUp.dirty = true;
+  }
+}
+// Deletes part i (file and table entry). lostCounts: blocks not uploaded yet count as lost. Under rawMux.
+static void rawDropPart(int i, bool lostCounts) {
+  const RawPart p = rawParts[i];
+  if (lostCounts) rawUp.lost += rawPendingIn(i);
+  char path[40];
+  rawPath(path, sizeof path, p.session, p.part);
+  LogFS.remove(path);
+  for (int k = i; k + 1 < rawNParts; k++) rawParts[k] = rawParts[k + 1];
+  rawNParts--;
+  if (p.session == rawUp.ses) {
+    if (rawUp.seq < p.firstSeq + p.blocks) rawUp.seq = p.firstSeq + p.blocks;
+    if (rawFind(p.session) < 0 && !(rawCap.active && p.session == rawCap.session)) {   // the whole session is gone
+      rawUp.ses = i < rawNParts ? rawParts[i].session : RAW_CAUGHT_UP;
+      rawUp.seq = 0;
+    }
+    rawUp.dirty = true;
+  }
+  if (rawCap.active && p.session == rawCap.session && i == rawNParts) rawCap.partOpen = false;   // was the last part
+}
+
+// A number as exact JSON text: ArduinoJson 7 keeps a double that fits a float as a float and prints ~6 digits
+// (12345678.0 -> 1.23457e7), too few for a baseline or 1/256.
+static void rawNum(JsonObject o, const char* key, double x, const char* fmt = "%.10g") {
+  char b[32];
+  snprintf(b, sizeof b, fmt, x);
+  o[key] = serialized(String(b));
+}
+// The session record: what the blocks need to be read and replayed on a PC (sensor settings, baseline, parameters).
+static size_t rawSessionRecord(uint32_t ses, uint8_t rate, uint8_t* out, size_t cap) {
+  JsonDocument d;
+  char hex[9], iso[24];
+  rawHex(hex, ses);
+  utcIso(iso, sizeof iso);
+  d["format"] = rawcapture::FORMAT; d["device_id"] = deviceId; d["session"] = hex; d["fw"] = FW_VERSION;
+  d["boot"] = bootCount; d["start_uptime_ms"] = millis();
+  if (iso[0]) d["start_utc"] = iso; else d["start_utc"] = nullptr;
+  d["clock"] = clockSourceName();
+  d["rate_hz"] = rate; d["period_ms"] = 1000 / rate; d["block_samples"] = RAW_BLOCK_SAMPLES;
+  d["window_s"] = cfg.windowMs / 1000.0;
+  JsonObject c = d["cap"].to<JsonObject>();
+  c["chip"] = "FDC2214"; c["rcount"] = FDC2214_RCOUNT_CH0; c["settlecount"] = FDC2214_SETTLECOUNT_CH0;
+  c["clock_dividers"] = FDC2214_CLOCK_DIVIDERS_CH0; c["fref_hz"] = FDC2214_REFERENCE_CLOCK_HZ;
+  c["drive_current"] = FDC2214_DRIVE_CURRENT_CH0;
+  rawNum(c, "tank_l_uh", FDC_TANK_L_UH); rawNum(c, "tank_c_pf", FDC_TANK_C_PF, "%.1f");
+  if (haveBaseline()) rawNum(c, "baseline_counts", cfg.capBase, "%.1f"); else c["baseline_counts"] = nullptr;
+  JsonObject r = d["res"].to<JsonObject>();
+  r["chip"] = "MCP3426"; r["bits"] = MCP3426_RESOLUTION_BITS; r["gain"] = MCP3426_GAIN; rawNum(r, "vref_v", MCP3426_REFERENCE_V);
+  r["channel_front"] = MCP3426_CHANNEL_FRONT; r["channel_back"] = MCP3426_CHANNEL_BACK;
+  JsonObject m = r["model"].to<JsonObject>();   // resistive_model.h divider, to turn codes into ohms
+  rawNum(m, "vdd_v", RES_VDD_V); rawNum(m, "r_fixed_ohm", RES_R_FIXED_OHM); rawNum(m, "r_ref_top_ohm", RES_R_REF_TOP_OHM);
+  rawNum(m, "r_ref_bottom_ohm", RES_R_REF_BOTTOM_OHM); rawNum(m, "zin_diff_ohm_x1", MCP3426_ZIN_DIFF_OHM_X1);
+  rawNum(m, "zin_cm_ohm", MCP3426_ZIN_CM_OHM); rawNum(m, "vdiff_offset_v", RES_VDIFF_OFFSET_V);
+  JsonObject t = d["temp"].to<JsonObject>();
+  t["chip"] = "LM75A"; rawNum(t, "lsb_c", 1.0 / 256);
+  JsonObject pr = d["params"].to<JsonObject>();
+  for (int i = 0; i < NPARAMS; i++) rawNum(pr, PARAMS[i].name, paramGet(det.params(), PARAMS[i]), "%.6g");   // NVS floats
+  const size_t n = measureJson(d);
+  if (d.overflowed() || n > rawcapture::SESSION_JSON_MAX || n + rawcapture::REC_OVERHEAD + 1 > cap) return 0;
+  serializeJson(d, (char*)out + rawcapture::REC_HEAD_BYTES, cap - rawcapture::REC_HEAD_BYTES);
+  return rawcapture::frame(rawcapture::TYPE_SESSION, out + rawcapture::REC_HEAD_BYTES, n, out, cap);
+}
+
+static bool rawWrite(const char* path, const char* mode, const uint8_t* b, size_t n) {
+  File f = LogFS.open(path, mode);
+  if (!f) return false;
+  const size_t w = f.write(b, n);
+  f.close();
+  return w == n;
+}
+// Writes one block record of the active session (loop()). Opens a new part when the last one is full; makes room
+// first by deleting the oldest parts. Returns false when there is no room at all (the capture is then stopped).
+static bool rawAppend(const uint8_t* rec, size_t len) {
+  rawcapture::BlockHead h;
+  if (len < rawcapture::REC_OVERHEAD + rawcapture::BLOCK_HEAD_BYTES ||
+      !rawcapture::parseBlockHead(rec + rawcapture::REC_HEAD_BYTES, len - rawcapture::REC_OVERHEAD, h)) return true;
+  const bool lostCounts = rawUploadEnabled();   // before rawMux: never take srvMux while holding rawMux
+  char path[40];
+  bool ok = true;
+  rawLock();
+  RawPart* cur = rawCap.partOpen && rawNParts ? &rawParts[rawNParts - 1] : nullptr;
+  const bool newPart = !cur || cur->bytes + len > rawPartMax;
+  const size_t need = len + (newPart ? rawCap.sesLen : 0);
+  for (;;) {                                    // room: own budget, the data log's free space, table size
+    const bool fits = rawBytesUsed() + need <= rawBudget && fsFreeBytes() >= need + RAW_FS_RESERVE_BYTES &&
+                      (!newPart || rawNParts < RAW_MAX_PARTS);
+    if (fits) break;
+    if (!rawNParts || (!newPart && rawNParts == 1)) { ok = false; break; }   // only the part being written is left
+    const RawPart old = rawParts[0];
+    const uint32_t notSent = rawPendingIn(0);
+    rawDropPart(0, lostCounts);
+    char hex[9]; rawHex(hex, old.session);
+    Console.printf("[raw] storage full: oldest part %s-%04u deleted (%u blocks, %lu not uploaded%s)\n", hex,
+                   (unsigned)old.part, (unsigned)old.blocks, (unsigned long)notSent,
+                   notSent && lostCounts ? ", counted as lost" : "");
+    cur = rawCap.partOpen && rawNParts ? &rawParts[rawNParts - 1] : nullptr;
+  }
+  if (ok && newPart) {
+    rawPath(path, sizeof path, rawCap.session, rawCap.nextPart);
+    if (rawWrite(path, "w", rawSesRec, rawCap.sesLen)) {
+      RawPart p = {rawCap.session, bootCount, rawCap.startMs, rawCap.startUtc, h.seq, rawCap.sesLen, rawCap.nextPart, 0,
+                   rawCap.sesLen, rawCap.rate};
+      rawParts[rawNParts++] = p;
+      rawCap.nextPart++;
+      rawCap.partOpen = true;
+      cur = &rawParts[rawNParts - 1];
+    } else {
+      LogFS.remove(path);
+      cur = nullptr;
+    }
+  }
+  if (ok && cur) {
+    rawPath(path, sizeof path, cur->session, cur->part);
+    if (rawWrite(path, "a", rec, len)) { cur->bytes += len; cur->blocks++; rawCap.blocks++; }
+    else { cur = nullptr; rawCap.partOpen = false; }   // a broken record may end the file: next block in a new part
+  }
+  const bool failed = ok && !cur;
+  if (failed) rawCap.writeErrors++;
+  const uint32_t errors = rawCap.writeErrors;
+  rawUnlock();
+  if (failed && (errors == 1 || errors % 100 == 0))
+    Console.printf("[raw] write to the log partition failed (%lu blocks lost so far)\n", (unsigned long)errors);
+  return ok;
+}
+// Writes the blocks waiting in rawQueue (loop()).
+static void rawDrain() {
+  if (!rawQueue) return;
+  while (xQueueReceive(rawQueue, &rawIn, 0) == pdTRUE)
+    if (!rawAppend(rawIn.rec, rawIn.len)) rawCap.noRoom = true;
+}
+
+// Starts a session. duration 0 = until stopped. Returns an error text or nullptr.
+static const char* rawStart(uint8_t rate, uint32_t durationS, bool resumed) {
+  if (rawCap.active) return "a capture is already running";
+  if (!logFsMounted) return "no log partition (flash filesystem failed)";
+  if (!rawQueue) rawQueue = xQueueCreate(RAW_QUEUE_BLOCKS, sizeof(RawMsg));
+  if (!rawQueue) return "not enough memory";
+  if (!LogFS.exists(RAW_DIR) && !LogFS.mkdir(RAW_DIR)) return "cannot create " RAW_DIR " on the log partition";
+  // Unique per device: the server keys blocks by (device, session, seq). Before WiFi runs (a resume in setup())
+  // esp_random() is only pseudo-random, so the boot counter and the uptime are mixed in.
+  uint32_t ses = 0;
+  for (uint32_t k = 0; !ses || ses == RAW_CAUGHT_UP || rawFind(ses) >= 0 || ses == rawCap.session; k++)
+    ses = esp_random() ^ (bootCount * 0x9E3779B1u) ^ ((millis() + k) * 0x85EBCA6Bu);
+  const size_t n = rawSessionRecord(ses, rate, rawSesRec, sizeof rawSesRec);
+  if (!n) return "session record too big (RAW_SESSION_BYTES)";
+  const uint32_t now = millis();
+  rawLock();
+  rawCap = {};
+  rawCap.active = true; rawCap.rate = rate; rawCap.session = ses; rawCap.sesLen = (uint16_t)n;
+  rawCap.startMs = now; rawCap.endMs = durationS ? (now + durationS * 1000UL) | 1 : 0;
+  rawCap.startUtc = timeSynced() ? (uint32_t)time(nullptr) : 0;
+  if (rawFind(rawUp.ses) < 0) { rawUp.ses = ses; rawUp.seq = 0; rawUp.dirty = true; }   // nothing older waits
+  rawUnlock();
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  rawEnc.reset();
+  rawRun = {};
+  rawRun.on = true; rawRun.rate = rate; rawRun.div = (uint8_t)(SAMPLE_RATE_HZ / rate); rawRun.tick = rawRun.div - 1;
+  rawRun.session = ses;
+  xSemaphoreGive(sensorMux);
+  // Resume after a restart: no end time, or (clock set) an end in the future. A timed capture without a clock
+  // stores an end in the past (1), so it does not resume.
+  rawResumeEnd = 0;
+  prefs.putUInt("raw_on", 1);
+  prefs.putUInt("raw_rate", rate);
+  prefs.putUInt("raw_end", !durationS ? 0 : timeSynced() ? (uint32_t)time(nullptr) + durationS : 1);
+  char hex[9]; rawHex(hex, ses);
+  char dur[32] = "until stopped";
+  if (durationS) snprintf(dur, sizeof dur, "for %lu s", (unsigned long)durationS);
+  Console.printf("[raw] capture %s: session %s, %u per second, %s\n", resumed ? "resumed after the restart" : "started",
+                 hex, (unsigned)rate, dur);
+  return nullptr;
+}
+// Ends the session: the block being filled is written too. keepResume: a restart follows (raw_on stays set).
+static void rawStop(const char* why, bool keepResume) {
+  if (!rawCap.active) return;
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  rawRun.on = false;
+  xSemaphoreGive(sensorMux);
+  rawDrain();                                   // full blocks first, so the partial one stays last
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  rawQueueBlock();
+  const RawRun run = rawRun;
+  xSemaphoreGive(sensorMux);
+  rawDrain();
+  rawLock();
+  rawCap.active = false;
+  rawNormalize();
+  const uint32_t blocks = rawCap.blocks;
+  uint32_t bytes = 0;
+  for (int i = 0; i < rawNParts; i++) if (rawParts[i].session == rawCap.session) bytes += rawParts[i].bytes;
+  rawUnlock();
+  if (!keepResume) { prefs.putUInt("raw_on", 0); rawResumeEnd = 0; }
+  char hex[9]; rawHex(hex, rawCap.session);
+  Console.printf("[raw] capture stopped (%s): session %s, %lu samples in %lu blocks, %lu bytes%s\n", why, hex,
+                 (unsigned long)run.samples, (unsigned long)blocks, (unsigned long)bytes,
+                 run.lostSamples ? " (some samples lost: the main loop was blocked)" : "");
+}
+// Deletes one session ("all": every session but the active one). Returns the number of sessions deleted, -1 if the
+// session is the active one.
+static int rawDelete(uint32_t ses, bool all) {
+  if (!all && rawCap.active && ses == rawCap.session) return -1;
+  int n = 0;
+  rawLock();
+  for (int i = rawNParts - 1; i >= 0; i--) {
+    const uint32_t s = rawParts[i].session;
+    if ((all && !(rawCap.active && s == rawCap.session)) || (!all && s == ses)) {
+      rawDropPart(i, false);
+      if (rawFind(s) < 0) n++;
+    }
+  }
+  rawNormalize();
+  rawUnlock();
+  return n;
+}
+
+// Boot: the part files on the log partition into the table (session record parsed, records walked by their headers;
+// CRCs are checked when the data is read for an upload or a download).
+static void rawScan() {
+  if (!LogFS.exists(RAW_DIR)) return;
+  File d = LogFS.open(RAW_DIR);
+  if (!d || !d.isDirectory()) return;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    const char* nm = strrchr(f.name(), '/'); nm = nm ? nm + 1 : f.name();
+    char hexs[9] = ""; unsigned part = 0; char tail[8] = "";
+    uint32_t ses;
+    const bool named = sscanf(nm, "%8[0-9a-f]-%4u%7s", hexs, &part, tail) == 3 && !strcmp(tail, ".bin") &&
+                       rawParseSes(hexs, ses);
+    const size_t size = f.size();
+    uint8_t* b = rawSesRec;                     // scratch: no session is active yet
+    size_t sl = 0;
+    uint8_t type = 0, ver = 0; const uint8_t* pl = nullptr; uint16_t plen = 0;
+    if (named && f.read(b, 4) == 4) {
+      sl = rawcapture::recordSize(b);
+      if (sl > sizeof rawSesRec || sl > size || f.read(b + 4, sl - 4) != sl - 4 ||
+          !rawcapture::readRecord(b, sl, type, ver, pl, plen) || type != rawcapture::TYPE_SESSION) sl = 0;
+    }
+    JsonDocument js;
+    if (!sl || deserializeJson(js, (const char*)pl, plen) || strcmp(js["session"] | "", hexs) ||
+        rawNParts >= RAW_MAX_PARTS) {
+      char path[48]; snprintf(path, sizeof path, RAW_DIR "/%s", nm);
+      f.close();
+      Console.printf("[raw] %s: not a raw capture part (or too many parts), deleted\n", nm);
+      LogFS.remove(path);
+      continue;
+    }
+    RawPart p = {};
+    p.session = ses; p.part = (uint16_t)part; p.sesBytes = (uint16_t)sl;
+    p.boot = js["boot"] | 0u; p.startUp = js["start_uptime_ms"] | 0u; p.rate = js["rate_hz"] | 1;
+    int64_t t;
+    if (serverlink::parseIsoUtc(js["start_utc"] | "", t) && t > 0) p.startUtc = (uint32_t)t;
+    uint32_t pos = sl;
+    uint8_t h[12];
+    while (pos + 12 <= size) {
+      f.seek(pos);
+      if (f.read(h, 12) != 12) break;
+      const uint32_t rs = rawcapture::recordSize(h);
+      if (pos + rs > size) break;
+      if (h[0] == rawcapture::TYPE_BLOCK) { if (!p.blocks) p.firstSeq = rawGet32(h + 8); p.blocks++; }
+      pos += rs;
+    }
+    p.bytes = pos;
+    f.close();
+    int i = rawNParts++;                        // keep the table ordered
+    auto before = [](const RawPart& a, const RawPart& b) {
+      if (a.boot != b.boot) return a.boot < b.boot;
+      if (a.startUp != b.startUp) return a.startUp < b.startUp;
+      if (a.session != b.session) return a.session < b.session;
+      return a.part < b.part;
+    };
+    for (; i > 0 && before(p, rawParts[i - 1]); i--) rawParts[i] = rawParts[i - 1];
+    rawParts[i] = p;
+  }
+}
+// setup(), after the log partition is mounted: table, upload cursor, resume an interrupted capture.
+static void rawBegin() {
+  rawMux = xSemaphoreCreateMutex();
+  rawUp.ses = prefs.getUInt("rawup_ses", 0);
+  rawUp.seq = prefs.getUInt("rawup_seq", 0);
+  if (!logFsMounted) return;
+  rawScan();
+  if (rawUp.ses != RAW_CAUGHT_UP && rawFind(rawUp.ses) < 0 && rawNParts) {   // cursor unknown: from the oldest
+    rawUp.ses = rawParts[0].session; rawUp.seq = 0; rawUp.dirty = true;
+  }
+  rawNormalize();
+  if (rawNParts) {
+    int sessions = 0;
+    for (int i = 0; i < rawNParts; i++) sessions += !i || rawParts[i].session != rawParts[i - 1].session;
+    Console.printf("Raw capture: %d session(s) on flash, %lu bytes, %lu blocks not uploaded\n", sessions,
+                   (unsigned long)rawBytesUsed(), (unsigned long)rawPending());
+  }
+  if (prefs.getUInt("raw_on", 0) != 1) return;
+  uint32_t rate = prefs.getUInt("raw_rate", RAW_DEFAULT_RATE_HZ);
+  if (rate != 1 && rate != 2 && rate != 5 && rate != 10) rate = RAW_DEFAULT_RATE_HZ;
+  const uint32_t end = prefs.getUInt("raw_end", 0);
+  if (!end) rawStart((uint8_t)rate, 0, true);
+  else { rawResumeEnd = end; rawResumeRate = (uint8_t)rate; }   // decided by rawService() once the clock is set
+}
+// loop(): write queued blocks, end timed captures, resume a timed capture, save the upload cursor.
+static void rawService(uint32_t now) {
+  rawDrain();
+  if (rawCap.active && rawCap.noRoom) rawStop("no room on the log partition", false);
+  if (rawCap.active && rawCap.endMs && (int32_t)(now - rawCap.endMs) >= 0) rawStop("duration over", false);
+  if (rawResumeEnd && timeSynced()) {
+    const uint32_t t = (uint32_t)time(nullptr), end = rawResumeEnd;
+    rawResumeEnd = 0;
+    if (!rawCap.active && end > t + 1) rawStart(rawResumeRate, end - t, true);
+    else if (!rawCap.active) { prefs.putUInt("raw_on", 0); Console.println("[raw] capture not resumed: its end time has passed"); }
+  }
+  static uint32_t lostShown = 0;
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  const uint32_t lost = rawRun.lostSamples;
+  xSemaphoreGive(sensorMux);
+  if (lost != lostShown && (!lostShown || lost < lostShown)) {   // first loss of a session only
+    if (lost) Console.printf("[raw] %lu samples lost: the main loop was blocked too long (RAW_QUEUE_BLOCKS)\n", (unsigned long)lost);
+    lostShown = lost;
+  }
+  rawLock();
+  const bool dirty = rawUp.dirty;
+  const uint32_t ses = rawUp.ses, seq = rawUp.seq;
+  rawUp.dirty = false;
+  rawUnlock();
+  if (dirty) { prefs.putUInt("rawup_ses", ses); prefs.putUInt("rawup_seq", seq); }
+}
 
 // ============================================================================ messages (optional MQTT)
 #if MQTT_ENABLED
@@ -1360,8 +1828,9 @@ static serverlink::Row srvRow(const Hist& h, uint32_t nowMs, uint64_t nowEpochMs
 // One HTTPS request to <url><path> with the token headers. The server answers small JSON; anything else (an HTML
 // page = wrong URL) is not read into RAM.
 struct SrvReply { int code; serverlink::Kind kind; char msg[128], serverTime[32], label[48]; };
+// extra: more request headers as name, value, ..., nullptr.
 static void srvRequest(HTTPClient& http, WiFiClient& client, const SrvCfg& c, const char* path, const char* body,
-                       size_t n, SrvReply& r) {
+                       size_t n, SrvReply& r, const char* ctype = "application/json", const char* const* extra = nullptr) {
   memset(&r, 0, sizeof r);
   char url[160], auth[80];
   snprintf(url, sizeof url, "%s%s", c.url, path);
@@ -1376,7 +1845,8 @@ static void srvRequest(HTTPClient& http, WiFiClient& client, const SrvCfg& c, co
     http.addHeader("Authorization", auth);
     http.addHeader("X-Api-Token", c.token);   // some shared hosts drop Authorization
     http.addHeader("User-Agent", "IceSense/" FW_VERSION);
-    if (body) { http.addHeader("Content-Type", "application/json"); r.code = http.POST((uint8_t*)body, n); }
+    for (; extra && extra[0]; extra += 2) http.addHeader(extra[0], extra[1]);
+    if (body) { http.addHeader("Content-Type", ctype); r.code = http.POST((uint8_t*)body, n); }
     else r.code = http.GET();
   }
   r.kind = serverlink::classify(r.code);
@@ -1442,17 +1912,146 @@ static void srvShow(SrvState s, serverlink::Kind k, const char* err, uint32_t wa
   } else if (s == SRV_WAITING_WIFI) Console.println("[server] upload waiting for the WiFi network");
   else if (s == SRV_OFF) Console.println("[server] upload off");
 }
-// One round: all windows the server has not accepted yet, in batches of up to srvRetry.rows, one connection.
+// ---- raw capture upload: blocks of the raw-capture files (raw data capture section) to <url>/api/raw.php, after the
+// windows of the same round, on the same connection. Own back-off (rawRetry, serverlink::next() like the windows), so
+// a server without raw.php or a bad raw batch never delays the windows.
+static bool rawUploadEnabled() { srvLock(); const bool e = srvCfg.enabled; srvUnlock(); return e; }
+static serverlink::Retry rawRetry;            // upload task only
+static uint32_t rawRetryAtMs = 0;             // no raw upload before this millis(), 0 = any time
+static uint32_t rawUpBytes = RAW_UPLOAD_MAX_BYTES;   // body limit, halved after a 413
+// The part the next upload reads from, -1 = nothing to send now (a session still recording waits for
+// RAW_UPLOAD_MIN_BLOCKS). Under rawMux.
+static int rawUploadPart() {
+  rawNormalize();
+  int c = rawFind(rawUp.ses);
+  if (c < 0) {
+    if (rawUp.ses == RAW_CAUGHT_UP || (rawCap.active && rawUp.ses == rawCap.session) || !rawNParts) return -1;
+    rawUp.ses = rawParts[0].session; rawUp.seq = 0; rawUp.dirty = true; c = 0;   // cursor lost: from the oldest
+  }
+  uint32_t pending = 0;
+  int j = -1;
+  for (int i = c; i < rawNParts && rawParts[i].session == rawUp.ses; i++) {
+    const uint32_t p = rawPendingIn(i);
+    pending += p;
+    if (p && j < 0) j = i;
+  }
+  const bool recording = rawCap.active && rawUp.ses == rawCap.session;
+  return j < 0 || (recording && pending < RAW_UPLOAD_MIN_BLOCKS) ? -1 : j;
+}
+// One upload body: the part's session record, then its blocks from the cursor on, at most `cap` bytes (a session
+// record and one block always). Returns the length, 0 = nothing to send. A record that cannot be read at the cursor
+// (bad CRC) skips the rest of its part, counted as lost. Upload task, under rawMux (loop() cannot delete the file).
+static size_t rawReadBody(uint8_t* buf, size_t cap, uint32_t& ses, uint32_t& k, uint32_t& lastSeq) {
+  for (int guard = 0; guard <= RAW_MAX_PARTS; guard++) {
+    const int j = rawUploadPart();
+    if (j < 0) return 0;
+    const RawPart pt = rawParts[j];
+    ses = pt.session; k = 0; lastSeq = 0;
+    char path[40];
+    rawPath(path, sizeof path, pt.session, pt.part);
+    File f = LogFS.open(path, "r");
+    size_t len = 0;
+    if (f && pt.sesBytes <= cap && f.read(buf, pt.sesBytes) == pt.sesBytes) {
+      len = pt.sesBytes;
+      uint32_t pos = pt.sesBytes;
+      uint8_t h[12];
+      while (pos + 12 <= pt.bytes) {
+        f.seek(pos);
+        if (f.read(h, 12) != 12) break;
+        const uint32_t rs = rawcapture::recordSize(h);
+        if (pos + rs > pt.bytes) break;
+        const uint32_t seq = rawGet32(h + 8);
+        if (h[0] == rawcapture::TYPE_BLOCK && seq >= rawUp.seq) {
+          if (len + rs > cap && k) break;
+          uint8_t t, v; const uint8_t* pl; uint16_t pll;
+          if (len + rs > cap || !f.seek(pos) || f.read(buf + len, rs) != rs || !rawcapture::readRecord(buf + len, rs, t, v, pl, pll)) break;
+          len += rs; k++; lastSeq = seq;
+        }
+        pos += rs;
+      }
+      f.close();
+    }
+    if (k) return len;
+    const uint32_t end = pt.firstSeq + pt.blocks, from = rawUp.seq > pt.firstSeq ? rawUp.seq : pt.firstSeq;
+    rawUp.lost += end > from ? end - from : 0;
+    rawUp.seq = end; rawUp.dirty = true;
+    snprintf(rawUp.lastErr, sizeof rawUp.lastErr, "unreadable data in %s, %lu blocks skipped", path,
+             (unsigned long)(end > from ? end - from : 0));
+    Console.printf("[raw] %s\n", rawUp.lastErr);
+  }
+  return 0;
+}
+// After the windows of a round: up to RAW_POSTS_PER_ROUND bodies of raw blocks.
+static void rawRound(const SrvCfg& c, HTTPClient& http, WiFiClient& client) {
+  if (rawRetryAtMs && (int32_t)(millis() - rawRetryAtMs) < 0) return;
+  rawRetryAtMs = 0;
+  uint8_t* body = nullptr;
+  size_t cap = 0;
+  for (int i = 0; i < RAW_POSTS_PER_ROUND; i++) {
+    rawLock();
+    const bool work = rawUploadPart() >= 0;
+    rawUnlock();
+    if (!work) break;
+    if (!body) {
+      for (cap = rawUpBytes; cap >= RAW_UPLOAD_MIN_BYTES && !(body = (uint8_t*)malloc(cap)); cap /= 2) {}
+      if (!body) {
+        rawLock(); snprintf(rawUp.lastErr, sizeof rawUp.lastErr, "not enough free memory"); rawUnlock();
+        rawRetryAtMs = (millis() + serverlink::BACKOFF_MIN_MS) | 1;
+        break;
+      }
+    }
+    uint32_t ses = 0, k = 0, lastSeq = 0;
+    rawLock();
+    const size_t len = rawReadBody(body, cap < rawUpBytes ? cap : rawUpBytes, ses, k, lastSeq);
+    rawUnlock();
+    if (!len) break;
+    char bootH[12], upH[12];
+    snprintf(bootH, sizeof bootH, "%lu", (unsigned long)bootCount);
+    snprintf(upH, sizeof upH, "%lu", (unsigned long)millis());
+    const char* const hdrs[] = {"X-Ice-Boot", bootH, "X-Ice-Uptime-Ms", upH, nullptr};
+    SrvReply r;
+    srvRequest(http, client, c, "/api/raw.php", (const char*)body, len, r, "application/octet-stream", hdrs);
+    char now[24];
+    utcIso(now, sizeof now);
+    const bool shrink = r.kind == serverlink::Kind::TooLarge && rawUpBytes > RAW_UPLOAD_MIN_BYTES;
+    const bool drop = !shrink && (r.kind == serverlink::Kind::BadRequest || r.kind == serverlink::Kind::TooLarge);
+    if (shrink) {
+      rawUpBytes = rawUpBytes / 2 > RAW_UPLOAD_MIN_BYTES ? rawUpBytes / 2 : RAW_UPLOAD_MIN_BYTES;
+      Console.printf("[raw] %s (at most %lu bytes per upload from now on)\n", r.msg, (unsigned long)rawUpBytes);
+      continue;
+    }
+    rawLock();
+    if (r.kind == serverlink::Kind::Ok || drop) {
+      if (rawUp.ses == ses && rawUp.seq <= lastSeq) { rawUp.seq = lastSeq + 1; rawUp.dirty = true; }
+      if (drop) rawUp.lost += k; else rawUp.sent += k;
+      rawNormalize();
+    }
+    if (r.kind == serverlink::Kind::Ok) { snprintf(rawUp.lastOk, sizeof rawUp.lastOk, "%s", now); rawUp.lastErr[0] = 0; }
+    else snprintf(rawUp.lastErr, sizeof rawUp.lastErr, "%s", r.msg);
+    rawUnlock();
+    if (r.kind == serverlink::Kind::Ok) { serverlink::next(rawRetry, r.kind); srvClockFrom(r.serverTime); continue; }
+    if (drop) { Console.printf("[raw] %lu blocks dropped: %s\n", (unsigned long)k, r.msg); continue; }
+    const serverlink::Next nx = serverlink::next(rawRetry, r.kind);
+    const uint32_t wait = nx.waitMs > c.intervalS * 1000UL ? nx.waitMs : c.intervalS * 1000UL;
+    rawRetryAtMs = (millis() + wait) | 1;
+    Console.printf("[raw] upload failed: %s; next try in %lu s\n", r.msg, (unsigned long)(wait / 1000));
+    break;
+  }
+  free(body);
+}
+
+// One round: all windows the server has not accepted yet, in batches of up to srvRetry.rows, then raw-capture blocks;
+// one connection.
 static void srvRound(const SrvCfg& c) {
   char* body = (char*)malloc(SERVER_BODY_BYTES);
   Hist* rows = (Hist*)malloc(sizeof(Hist) * SERVER_BATCH_ROWS);
   uint32_t wait = 0;
+  SrvConn conn(c);
+  HTTPClient http;
   if (!body || !rows) {
     wait = serverlink::BACKOFF_MIN_MS;
     srvShow(SRV_ERROR, serverlink::Kind::Network, "not enough free memory for a batch", wait);
   } else {
-    SrvConn conn(c);
-    HTTPClient http;
     for (int i = 0; i < SERVER_POSTS_PER_ROUND; i++) {
       uint32_t first;
       const size_t n = histCopy(srvNextSeq, rows, srvRetry.rows, first);
@@ -1497,6 +2096,7 @@ static void srvRound(const SrvCfg& c) {
   }
   free(body);
   free(rows);
+  if (!wait) rawRound(c, http, conn.client());   // windows first; the raw blocks only while the server takes windows
   srvHold.waitMs = wait;
   srvDueMs = millis() + (wait > c.intervalS * 1000UL ? wait : c.intervalS * 1000UL);
 }
@@ -1529,7 +2129,10 @@ static void srvStep(uint32_t now) {
   srvKick = srvTestReq = false;
   srvUnlock();
   if (test) srvTestNow(c);
-  if (kick) { srvRetry = serverlink::Retry(); srvRetry.rows = SERVER_BATCH_ROWS; srvDueMs = now; }
+  if (kick) {
+    srvRetry = serverlink::Retry(); srvRetry.rows = SERVER_BATCH_ROWS; srvDueMs = now;
+    rawRetry = serverlink::Retry(); rawRetryAtMs = 0; rawUpBytes = RAW_UPLOAD_MAX_BYTES;
+  }
   if (!c.enabled) {                                  // off: windows that leave the ring now are not "lost"
     uint32_t first; Hist none;
     histCopy(srvNextSeq, &none, 0, first);
@@ -1578,6 +2181,7 @@ static void srvJson(JsonObject o, bool nested) {
 #else
 static void srvLoad() {}
 static void srvStart() {}
+static bool rawUploadEnabled() { return false; }
 #endif
 
 // ============================================================================ operations shared by web and MQTT
@@ -1754,7 +2358,7 @@ static void servePage(const char* gzPath) {
 }
 // ---- console saving (opt-in, NVS "con_save"): one text file per boot in CONSOLE_DIR on the log partition,
 // appended every CONSOLE_FLUSH_MS; the newest CONSOLE_KEEP_FILES boots are kept, each up to CONSOLE_FILE_MAX.
-static bool conSave = false, logFsMounted = false, conFileFull = false, conRotated = false;
+static bool conSave = false, conFileFull = false, conRotated = false;
 static uint32_t conNextFlush = 0;
 static void conPath(char* p, size_t n, uint32_t boot) { snprintf(p, n, CONSOLE_DIR "/%lu.txt", (unsigned long)boot); }
 static void conMarkSaved(uint32_t pos) { portENTER_CRITICAL(&conMux); conRing.markSaved(pos); portEXIT_CRITICAL(&conMux); }
@@ -2067,6 +2671,132 @@ static void setupServerRoutes() {
 #else
 static void setupServerRoutes() {}
 #endif
+// ---- raw data capture API (Diagnostics > Raw data capture; schema/rawcapture-format.md "Board web API")
+static void rawStatusJson(JsonDocument& d) {
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  const uint32_t samples = rawRun.samples;
+  xSemaphoreGive(sensorMux);
+  const bool upOn = rawUploadEnabled();
+  const uint32_t now = millis();
+  char hex[9], iso[21];
+  rawLock();
+  const RawCap c = rawCap;
+  d["active"] = c.active;
+  if (c.active) {
+    rawHex(hex, c.session);
+    d["session"] = String(hex);
+    d["started_uptime_s"] = rnd(c.startMs / 1000.0, 1);
+    if (c.endMs) d["ends_in_s"] = (int32_t)(c.endMs - now) > 0 ? (c.endMs - now + 999) / 1000 : 0;
+    else d["ends_in_s"] = nullptr;
+  } else { d["session"] = nullptr; d["started_uptime_s"] = nullptr; d["ends_in_s"] = nullptr; }
+  d["rate_hz"] = c.rate ? c.rate : RAW_DEFAULT_RATE_HZ;   // idle: the last one used
+  d["samples"] = c.active ? samples : 0; d["blocks"] = c.active ? c.blocks : 0;
+  d["bytes_used"] = rawBytesUsed(); d["bytes_max"] = rawBudget;
+  JsonArray a = d["sessions"].to<JsonArray>();
+  for (int i = 0; i < rawNParts;) {
+    const RawPart& p = rawParts[i];
+    uint32_t blocks = 0, bytes = 0;
+    int k = i;
+    for (; k < rawNParts && rawParts[k].session == p.session; k++) { blocks += rawParts[k].blocks; bytes += rawParts[k].bytes; }
+    JsonObject o = a.add<JsonObject>();
+    rawHex(hex, p.session);
+    o["session"] = String(hex); o["boot"] = p.boot;
+    if (p.startUtc) { serverlink::formatIsoUtc(p.startUtc, iso); o["start_utc"] = String(iso); } else o["start_utc"] = nullptr;
+    o["rate_hz"] = p.rate; o["blocks"] = blocks; o["bytes"] = bytes; o["active"] = c.active && p.session == c.session;
+    i = k;
+  }
+  if (c.active && rawFind(c.session) < 0) {    // recording, nothing on flash yet
+    JsonObject o = a.add<JsonObject>();
+    rawHex(hex, c.session);
+    o["session"] = String(hex); o["boot"] = bootCount;
+    if (c.startUtc) { serverlink::formatIsoUtc(c.startUtc, iso); o["start_utc"] = String(iso); } else o["start_utc"] = nullptr;
+    o["rate_hz"] = c.rate; o["blocks"] = 0; o["bytes"] = 0; o["active"] = true;
+  }
+  JsonObject u = d["upload"].to<JsonObject>();
+  u["enabled"] = upOn; u["pending_blocks"] = rawPending(); u["sent_blocks"] = rawUp.sent; u["lost_blocks"] = rawUp.lost;
+  u["last_ok_utc"] = String(rawUp.lastOk); u["last_error"] = String(rawUp.lastErr);
+  rawUnlock();
+}
+static void rawSendStatus(int code = 200) { JsonDocument r; rawStatusJson(r); sendJson(r, code); }
+// POST /api/rawcap {"action": "start" | "stop" | "delete", ...}
+static void rawHandlePost() {
+  JsonDocument d;
+  if (!bodyJson(d)) return;
+  if (!d.is<JsonObject>()) { web.send(400, "text/plain", "JSON object expected"); return; }
+  const char* act = d["action"] | "";
+  if (!strcmp(act, "start")) {
+    JsonVariantConst r = d["rate_hz"], du = d["duration_s"];
+    uint32_t rate = RAW_DEFAULT_RATE_HZ, dur = 0;
+    if (!r.isNull()) {
+      rate = r.is<uint32_t>() ? r.as<uint32_t>() : 0;
+      if (rate != 1 && rate != 2 && rate != 5 && rate != 10) { web.send(400, "text/plain", "'rate_hz' must be 1, 2, 5 or 10"); return; }
+    }
+    if (!du.isNull()) {
+      if (!du.is<uint32_t>() || du.as<uint32_t>() > RAW_MAX_DURATION_S) {
+        web.send(400, "text/plain", "'duration_s' must be a whole number of seconds, 0 (until stopped) to 2592000 (30 days)");
+        return;
+      }
+      dur = du.as<uint32_t>();
+    }
+    if (rawCap.active) { web.send(409, "text/plain", "a capture is already running: stop it first"); return; }
+    if (const char* err = rawStart((uint8_t)rate, dur, false)) { web.send(logFsMounted ? 500 : 409, "text/plain", err); return; }
+  } else if (!strcmp(act, "stop")) {
+    rawStop("stopped from the web page", false);   // idle: nothing to do
+  } else if (!strcmp(act, "delete")) {
+    const char* sv = d["session"] | "";
+    uint32_t ses = 0;
+    const bool all = !strcmp(sv, "all");
+    if (!all && !rawParseSes(sv, ses)) { web.send(400, "text/plain", "'session' must be a session id (8 hex digits) or \"all\""); return; }
+    if (!all && rawCap.active && ses == rawCap.session) { web.send(409, "text/plain", "this session is recording: stop it first"); return; }
+    if (!all && rawFind(ses) < 0) { web.send(404, "text/plain", "no such session on the device"); return; }
+    const int n = rawDelete(ses, all);
+    Console.printf("[raw] %d session(s) deleted from the web page\n", n);
+  } else { web.send(400, "text/plain", "'action' must be start, stop or delete"); return; }
+  rawSendStatus();
+}
+// GET /api/rawcap/download?session=<id>: all parts of the session in order, one session record, as one .bin file.
+// Blocks loop() while it streams (checks in with the watchdog per chunk), like /api/log.csv.
+static void rawDownload() {
+  if (!web.hasArg("session")) { web.send(400, "text/plain", "'session' is missing"); return; }
+  uint32_t ses;
+  if (!rawParseSes(web.arg("session").c_str(), ses)) { web.send(400, "text/plain", "'session' must be 8 hex digits"); return; }
+  if (rawCap.active && ses == rawCap.session) rawDrain();   // queued blocks too
+  const int first = rawFind(ses);                // only loop() changes the table: no lock needed to read it here
+  if (first < 0) { web.send(404, "text/plain", "no such session on the device"); return; }
+  size_t total = 0;
+  for (int i = first; i < rawNParts && rawParts[i].session == ses; i++)
+    total += rawParts[i].bytes - (i == first ? 0 : rawParts[i].sesBytes);
+  char hex[9], disp[96];
+  rawHex(hex, ses);
+  snprintf(disp, sizeof disp, "attachment; filename=\"%s-raw-%s.bin\"", deviceId, hex);
+  web.sendHeader("Content-Disposition", disp);
+  web.sendHeader("Cache-Control", "no-store");
+  web.setContentLength(total);
+  web.send(200, "application/octet-stream", "");
+  uint8_t b[1024];
+  for (int i = first; i < rawNParts && rawParts[i].session == ses; i++) {
+    const RawPart& p = rawParts[i];
+    char path[40];
+    rawPath(path, sizeof path, p.session, p.part);
+    File f = LogFS.open(path, "r");
+    uint32_t pos = i == first ? 0 : p.sesBytes;  // later parts: without their copy of the session record
+    if (!f || !f.seek(pos)) break;
+    while (pos < p.bytes) {
+      const size_t want = p.bytes - pos < sizeof b ? p.bytes - pos : sizeof b;
+      const size_t n = f.read(b, want);
+      if (!n) break;
+      web.sendContent((const char*)b, n);
+      pos += n;
+      wdtLoopAlive();
+    }
+    f.close();
+  }
+}
+static void setupRawRoutes() {
+  web.on("/api/rawcap", HTTP_GET, []() { if (authed()) rawSendStatus(); });
+  web.on("/api/rawcap", HTTP_POST, []() { if (authed()) rawHandlePost(); });
+  web.on("/api/rawcap/download", HTTP_GET, []() { if (authed()) rawDownload(); });
+}
 static void setupWeb() {
   static const char* cookieHeader[] = {"Cookie"};
   web.collectHeaders(cookieHeader, 1);
@@ -2358,6 +3088,7 @@ static void setupWeb() {
     sendState();
   });
   setupServerRoutes();
+  setupRawRoutes();
   web.onNotFound([]() { web.send(404, "text/plain", "not found"); });
   web.begin();
   if (SKIP_LOGIN) Console.println("[web] WARNING: SKIP_LOGIN=1, no login required (testing build only)");
@@ -2562,6 +3293,7 @@ void setup() {
                    (unsigned long)dataLog.records(), (unsigned long)dataLog.bytes(), cfg.logEnabled ? "on" : "off",
                    (unsigned long)cfg.logIntervalS, (unsigned long)cfg.logRetentionH,
                    (unsigned long)LogFS.usedBytes(), (unsigned long)LogFS.totalBytes());
+  rawBegin();                          // raw-capture files; resumes a capture a restart interrupted
 
   loadNet();
   WiFi.persistent(false);              // credentials live in our NVS keys only, not in the WiFi driver's
@@ -2617,7 +3349,11 @@ void loop() {
   while (xQueueReceive(winQueue, &w, 0) == pdTRUE) processWindow(w);
   loopStep(STEP_MQTT);      mqttService(now);
   loopStep(STEP_LED);       ledService(millis());
+  loopStep(STEP_RAW);       rawService(millis());
   loopStep(STEP_PASS);
-  if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
+  if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) {
+    rawStop("restart", true);          // the block being filled goes to flash; the capture resumes after boot
+    ESP.restart();
+  }
   delay(2);
 }

@@ -3,7 +3,7 @@
  * Devices: list (any signed-in user), and admin actions (POST + CSRF):
  *   action=rename  device=<id> label=<text>   name shown instead of the id ('' = id again)
  *   action=release device=<id>                forget which token may write for it
- *   action=delete  device=<id> confirm=<id>   delete the device and ALL its readings
+ *   action=delete  device=<id> confirm=<id>   delete the device, ALL its readings and raw captures
  */
 
 require_once __DIR__ . '/../lib/auth.php';
@@ -50,10 +50,15 @@ switch ($_POST['action'] ?? '') {
         $st = $pdo->prepare('DELETE FROM readings WHERE device_id = ?');
         $st->execute([$dev]);
         $rows = $st->rowCount();
+        $st = $pdo->prepare('DELETE FROM raw_blocks WHERE device_id = ?');
+        $st->execute([$dev]);
+        $rawBlocks = $st->rowCount();
+        $pdo->prepare('DELETE FROM raw_sessions WHERE device_id = ?')->execute([$dev]);
         $pdo->prepare('DELETE FROM devices WHERE device_id = ?')->execute([$dev]);
         $pdo->commit();
-        log_event('device_delete', 'system', $dev, "$rows readings deleted by " . $admin['username']);
-        json_out(['ok' => true, 'deleted' => $rows]);
+        log_event('device_delete', 'system', $dev, "$rows readings and $rawBlocks raw capture blocks deleted by "
+                  . $admin['username']);
+        json_out(['ok' => true, 'deleted' => $rows, 'deleted_raw_blocks' => $rawBlocks]);
 
     default:
         json_out(['ok' => false, 'error' => 'Unknown action.'], 400);

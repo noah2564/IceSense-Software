@@ -26,6 +26,23 @@
 #define RELAY_ROWS_PER_LINE       60      // phone relay: data-log rows per signed line (~17 KB of JSON at most)
 #define RELAY_HEAP_RESERVE        40000   // /api/phone-relay answers 503 unless this much heap stays free beside its buffer
 
+// ---- Raw data capture (lib/rawcapture, schema/rawcapture-format.md). Files /raw/<session>-<part>.bin on the log
+// partition. The data log wins the space: raw capture keeps RAW_FS_RESERVE_BYTES free on the partition and deletes
+// its own oldest part first, while the data log only trims below LOG_FS_RESERVE_BYTES, so the two never fight.
+#define RAW_DIR                   "/raw"
+#define RAW_BLOCK_SAMPLES         60      // samples per block; each block starts with full values (1 min at 1 Hz)
+#define RAW_MAX_BYTES             (1536UL * 1024UL)  // all raw files together; over it the oldest part is deleted
+#define RAW_PART_BYTES            (64UL * 1024UL)    // one file; each starts with the session record
+#define RAW_FS_RESERVE_BYTES      (256UL * 1024UL)   // free space on the log partition that raw capture never uses
+#define RAW_MAX_PARTS             64      // parts known at once (RAM table, ~40 B each); more = oldest deleted
+#define RAW_QUEUE_BLOCKS          4       // full blocks waiting for loop() to write them (~1.1 kB each)
+#define RAW_SESSION_BYTES         1536    // session record (JSON) buffer
+#define RAW_MAX_DURATION_S        (30UL * 86400UL)
+#define RAW_UPLOAD_MAX_BYTES      32768   // body of one POST to <url>/api/raw.php (halved after a 413)
+#define RAW_UPLOAD_MIN_BYTES      4096    // smallest body limit: a session record plus one block always fit
+#define RAW_UPLOAD_MIN_BLOCKS     10      // upload while recording once this many blocks wait (10 min at 1 Hz)
+#define RAW_POSTS_PER_ROUND       8       // raw POSTs per upload round, after the windows
+
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10

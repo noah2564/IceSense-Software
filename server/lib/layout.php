@@ -2,12 +2,13 @@
 /** Shared page frame for the IceSense pages: head, top bar with navigation, footer. */
 
 /**
- * @param string $active  'dashboard' | 'import' | 'devices' | 'admin' | 'account'
+ * @param string $active  'dashboard' | 'raw' | 'import' | 'devices' | 'admin' | 'account'
  * @param string[] $scripts  extra scripts under assets/ (loaded with defer)
  */
 function page_start(string $title, string $active, array $auth, array $scripts = [], array $styles = []): void
 {
-    $nav = ['dashboard' => ['dashboard.php', 'Dashboard'], 'import' => ['import.php', 'Import']];
+    $nav = ['dashboard' => ['dashboard.php', 'Dashboard'], 'raw' => ['raw.php', 'Raw captures'],
+            'import' => ['import.php', 'Import']];
     if (is_admin($auth)) {
         $nav['devices'] = ['devices.php', 'Devices'];
         $nav['admin']   = ['admin.php', 'Users & tokens'];

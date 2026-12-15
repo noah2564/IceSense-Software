@@ -331,5 +331,19 @@ fds = json.loads(fd[5])["server"] if fd[4] == "200" else {}
 check(fds.get("firmware_defaults") is True and fds.get("enabled") is False and fds.get("url") == "" and
       fds.get("token_set") is False and fds.get("interval_s") == 30 and fds.get("state") == "off",
       "\"Use firmware defaults\": saved server settings removed (no secrets.h values here: upload off, no URL or token)")
+# ---- raw data capture (the harness checks the files, uploads, downloads and the resume itself; see harness.cpp)
+check([r[4] for r in posts("/api/rawcap", 41)] == ["400", "400", "200", "200", "409"],
+      "raw capture API: bad rate / duration rejected, stop while idle is a no-op, start, second start refused (409)")
+check(find(41, "GET", "/api/rawcap", "noauth")[4] == "401" and find(216, "GET", "/api/rawcap/download?session=00000001", "noauth")[4] == "401",
+      "raw capture status and download need login")
+dl = [r for r in rows if r[2].startswith("/api/rawcap/download") and r[3] == "auth"]
+check([r[4] for r in dl] == ["404", "400", "200", "200"] and "application/octet-stream" not in dl[0][5],
+      "raw download: unknown session 404, no session 400, sessions as .bin files")
+dels = [r[4] for r in posts("/api/rawcap", 597)]
+check(dels == ["200", "409", "404", "200", "200"], "raw delete: the recording session refused (409), unknown 404, one and 'all'")
+raw_up = [r for r in reqs if r["url"].endswith("/api/raw.php")]
+check(raw_up and all(r["headers"].get("Content-Type") == "application/octet-stream" and r["headers"].get("X-Ice-Boot") == "1"
+      for r in raw_up) and max(r["body_bytes"] for r in raw_up) <= 32768,
+      f"raw blocks uploaded to <url>/api/raw.php as binary bodies of at most 32 kB ({len(raw_up)} requests)")
 print("biggest MQTT message bytes:", max(len(json.dumps(m, separators=(',', ':'))) for _, m, _ in msgs))
 sys.exit(1 if fails else 0)

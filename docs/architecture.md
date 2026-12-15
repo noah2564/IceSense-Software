@@ -128,6 +128,8 @@ MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `cl
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
 reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
 register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; MCP3426 `adc_code`, `volts`, `ohm` (divider model), `saturated`, `open`, `short`.
+`GET/POST /api/rawcap`, `GET /api/rawcap/download?session=` (on-demand raw capture, Diagnostics tab, polled every 2 s while
+open): fields, actions and error codes in `schema/rawcapture-format.md` ("Board web API"); uploaded to `<url>/api/raw.php`.
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 
 ## MQTT commands (optional)

@@ -145,6 +145,9 @@
 #endif
 #define MIN_WINDOW_S              1
 #define MAX_WINDOW_S              60
+// Raw data capture (Diagnostics > Raw data capture, schema/rawcapture-format.md): single, un-averaged samples
+// recorded on demand, 1, 2, 5 or 10 per second; internals (budget, part size, upload) in config_advanced.h (RAW_*).
+#define RAW_DEFAULT_RATE_HZ       1
 
 // =====================================================================================================
 // Resistive channel: MCP3426 + front end 3V3 -> 1M -> sensor node -> sensor -> GND, shared 40k/40k reference

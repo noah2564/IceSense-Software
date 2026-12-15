@@ -178,4 +178,11 @@ python -m simulator.device --upload --server-url http://127.0.0.1:8080 --token A
 ## Research phase
 `docker compose -f lab/docker-compose.yml up -d`, set `MQTT_ENABLED 1`, then `python lab/logger.py`, later `python lab/replay.py data/windows.csv`.
 
+Raw captures (single samples, `schema/rawcapture-format.md`) replay with other windows, aggregations and parameters:
+```bash
+python lab/rawcapture.py capture.bin -o samples.csv                          # decode to CSV (--info: summary)
+python lab/replay_raw.py capture.bin --window 10 --agg median --set confirm_windows=3 -o timeline.csv
+python lab/replay_raw.py capture.bin --sweep window=1,2,5 --sweep confirm_windows=1,3,5
+```
+
 Docs: `docs/firmware.md` (firmware overview), `docs/architecture.md`, `docs/outputs.md`. Status: thresholds are placeholders, thickness uncalibrated, not yet run on hardware.
