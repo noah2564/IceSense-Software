@@ -7,7 +7,7 @@ The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid 
 ## 1. What it does, in one paragraph
 
 The board measures a sensing electrode on the evaporator coil ten times a second: **capacitance** (FDC2214) and
-**resistance** (auto-ranging 10k/100k/1M board on an ESP32 ADC pin), plus two **temperatures** (LM75A). Every 2 s it averages
+**resistance** (10k/100k/1M board on an ESP32 ADC pin: all three read, the best one averaged), plus two **temperatures** (LM75A). Every 2 s it averages
 those samples into one **window**, compares the capacitance with a **baseline** captured while the sensor was clean,
 and decides the coil state: *clear, condensation, frost, ice, melting* (or *unknown* without a baseline). From the
 capacitance change it estimates a deposit **thickness** and latches a **defrost request** when that stays high.
@@ -22,7 +22,7 @@ the technician's phone, which forwards it later), and can optionally publish ove
 flowchart LR
   subgraph HW["Hardware"]
     FDC["FDC2214<br/>capacitance<br/>Wire1 0x2B"]
-    RES["Resistive board<br/>10k / 100k / 1M auto-range<br/>ESP32 ADC + 3 range pins"]
+    RES["Resistive board<br/>10k / 100k / 1M scan<br/>ESP32 ADC + 3 range pins"]
     TM["LM75A main PCB<br/>Wire 0x48"]
     TS["LM75A sensor board<br/>Wire1 0x48"]
   end
@@ -93,7 +93,7 @@ How data crosses between them:
 | `firmware/include/config_advanced.h` | Rarely changed: chip constants, buffer sizes, login, WiFi retry timing, data log defaults, console, LED timing, MQTT topic prefix, CSV column list. |
 | `firmware/include/secrets.h` | Git-ignored; copy from `secrets.h.example`. Web login (`UI_USER`/`UI_PASS`), access point password, default WiFi, default data server (`SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON`), MQTT on/off and broker, `SKIP_LOGIN` (testing only). |
 | `firmware/lib/fdc2214/` | FDC2214 driver: wake, reset, ID check, register setup, read one conversion (polls `STATUS.CH0_UNREADCONV`), code to frequency/pF. |
-| `firmware/lib/resrange/` | `resrange.h`: auto-ranging resistance (divider inversion, range choice with hysteresis, open/short limits). Header only, C++11. |
+| `firmware/lib/resrange/` | `resrange.h`: multi-range resistance (divider inversion, best range = reading closest to Vcc/2, rails, open/short limits). Header only, C++11. |
 | `firmware/lib/lm75a/` | LM75A temperature driver (9-bit, 0.5 °C steps). |
 | `firmware/lib/icedetect/` | The detection algorithm. A line-by-line C++ port of `algorithm/icedetect.py`; no Arduino code, tested on the PC. |
 | `firmware/lib/heater/` | Heater thermostat (hysteresis, min on/off, max on-time, hard max), header-only. |
@@ -165,7 +165,7 @@ Things worth knowing:
 flowchart TD
   A["Start: both I2C buses at 400 kHz,<br/>check each sensor, configure FDC2214"] --> B
   B["Check in with the watchdog"] --> C["FDC2214: wait for a conversion<br/>max 20 ms, read the 28-bit code"]
-  C --> D["Resistance, every 2 s only: pull-up on, wait 10 ms, read<br/>(switch range + re-read if needed), all pull-ups off"]
+  C --> D["Resistance, every 2 s only: 10k, 100k, 1M each on + 10 ms + read;<br/>best = closest to 1.65 V, 4 reads averaged; all off"]
   D --> E{"300 ms since the<br/>last temperature read?"}
   E -- yes --> F["Read both LM75A"]
   E -- no --> G

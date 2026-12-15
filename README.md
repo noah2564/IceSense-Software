@@ -129,13 +129,15 @@ for open hardware items.
 The FDC2214 returns LC-tank frequency code, not capacitance. The existing code-delta feature is retained unchanged;
 `deposit_pct`, `ice_pct`, and `mm_per_pct` must be recalibrated using real sensor data.
 
-Resistance comes from the auto-ranging resistive board (`lib/resrange`): the sensor sits between Sens and GND, and
+Resistance comes from the multi-range resistive board (`lib/resrange`): the sensor sits between Sens and GND, and
 one of three pull-ups (10k / 100k / 1M) ties Sens to +3.3 V. The pull-ups are BS250 P-MOSFETs driven by LM339s, so
 a Signal pin LOW switches that pull-up ON. An MCP6002 follower drives Sens into an ESP32 ADC pin, and
-`R = Rpullup * V / (3.3 V - V)`. It switches up above 2.5 V and down below 0.5 V (hysteresis). After a switch the
-same sample measures again, so each sample uses a fitting range. To spare the plating (DC corrodes it in a moist
-environment) the sensor is powered only while it is measured: one reading every 2 s (`RES_MEASURE_INTERVAL_MS`),
-~10-30 ms on, all pull-ups off in between. The window value is the mean of log10 R. The
+`R = Rpullup * V / (3.3 V - V)`. Every reading first scans all three pull-ups (one value each, kept for the chart).
+It then picks the one whose voltage is closest to 1.65 V (best resolution; the choice changes at 31.6 k and 316 k)
+and averages `RES_FINAL_READS` more reads on it: that is the value used. To spare the plating (DC corrodes it in a
+moist environment) the sensor is powered only during this: one reading every 2 s (`RES_MEASURE_INTERVAL_MS`),
+~35-45 ms on, all pull-ups off in between. The window value is the mean of log10 R. The page's resistance chart
+shows the chosen value as a grey band with the three range lines over it. The
 range is about 150 ohm to 12 MOhm (the ESP32 ADC saturates near 3.1 V). Above that is "open" (dry, not a fault).
 The four pins are placeholders (-1) until the wiring is decided; until then resistance reports "not configured".
 

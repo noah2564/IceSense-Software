@@ -108,7 +108,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <li><b>Diagnostics &rsaquo; Serial console</b>: everything the UART prints, kept over a crash or software reset. Boot shows one
       <i>ok</i>/<i>failed: reason</i> line per sensor. Opt-in saving to flash for runs you cannot watch.</li>
     <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
-      (green ok, red watchdog, orange amplitude), resistance volts / pull-up / ohm / range switches.</li>
+      (green ok, red watchdog, orange amplitude), resistance volts / range / ohm / 3-range scan.</li>
     <li><b>Output test</b> forces the heater on/off for 10 min (RAM only); the hard max of 35 &deg;C still applies.</li>
     <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
       <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 30 min buffer), console <code>[server]</code>.</li>

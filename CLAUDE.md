@@ -41,15 +41,21 @@
 - Pins `PIN_RES_ADC`, `PIN_RES_SIGNAL_10K/_100K/_1M` are -1 placeholders (user: wiring not decided, ADC maybe GPIO19;
   advise an ADC1 pin, e.g. GPIO3 on J6: ADC2 = GPIO11..20 fails while WiFi runs). With -1: boot line "not
   configured", `/api/raw` res error, health degraded, LED 2 yellow.
-- `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`): up > 2.5 V, down
-  < 0.5 V. The user's curves (2.51 / 0.79 V) have no hysteresis band (both at 31.6 k); `configOk()` wants >= 1.25x.
-  Open >= 3.05 V on 1M (~12 MOhm: ESP32 ADC saturates ~3.1 V, so the curves' 100 MOhm is unreachable), short <= 0.05 V on 10k.
-- Sensor powered only while measured (user: DC corrodes the plating in moist air): every `RES_MEASURE_INTERVAL_MS`
-  (2 s) `resSample()` = pull-up on, `RES_SETTLE_MS` (10), read, switch + settle + re-read while out of band, all off.
-  Windows without a reading reuse the last one up to `RES_HOLD_MS` (`ResWindow.held`). Host check asserts the pins are
-  all HIGH after every tick and one reading per 2 s (`tickSensors()` in harness.cpp). Window = mean of
-  log10 ohm (ranges differ, volts can't be averaged). MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
-  entry (`volts`, `pullup_ohm`, `ohm`, `open`, `short`, `switches`). CSV/server/detection unchanged (`res_log10`).
+- `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`). User's design
+  (2026-12-15): every reading scans all 3 pull-ups (on, `RES_SETTLE_MS` 10, read), saves them, picks the best and
+  averages `RES_FINAL_READS` (4) more reads on it. Best = reading closest to Vcc/2 (`bestRange`; flips at 31.6 k / 316 k =
+  the curves' T1/T2; tie, e.g. all saturated when open, -> larger pull-up above Vcc/2). No hysteresis needed (nothing
+  stays switched). Scan value blank at a rail (<= 0.05 V / >= 3.05 V). Open = 1M >= 3.05 V (~12 MOhm: ESP32 ADC saturates
+  ~3.1 V, the curves' 100 MOhm is unreachable), short = 10k <= 0.05 V.
+- Sensor powered only during a reading (user: DC corrodes the plating in moist air): every `RES_MEASURE_INTERVAL_MS`
+  (2 s), ~35-45 ms on, then all off. Windows without a reading reuse the last one up to `RES_HOLD_MS`
+  (`ResWindow.held`). Host check asserts the pins are all HIGH after every tick and one reading per 2 s (`tickSensors()`
+  in harness.cpp). Window = mean of log10 ohm. MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
+  entry (`volts`, `pullup_ohm`, `ohm`, `ohm_10k/_100k/_1m`, `open`, `short`, `switches`, `on_ms`, `interval_ms`).
+- Chart: `/api/history.csv` only (HISTORY_CSV_HEADER = data-log columns + `res_10k_log10,res_100k_log10,res_1m_log10`;
+  `Hist.scan[]` int16 log10 x 1000 to save RAM; `csvRow(h, .., scan=true)`). Data log, upload, server, MQTT unchanged.
+  Page: chosen = wide translucent band (`chart(..., mw=7)`), ranges thin on top (10k solid, 100k dashed, 1M dotted, so
+  overlapping lines stay visible). Simulator rounds each range to 1 mV, like the ADC.
 - Host check: `run.sh` sets the pins (3, 8/9/10) and `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
   and broke the exact upload back-off checks); Arduino.h stub keeps `g_pin_level[]`, harness `fakeResAdc()` = divider.
 - Open: wire it, set pins, measure +3V3 (`RES_VDD_V`) and `RES_OFFSET_V` with known resistors.

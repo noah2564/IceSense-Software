@@ -35,9 +35,8 @@ int main() {
   if (LM75A::codeToC(0x1900) != 25.0f || LM75A::codeToC(0xF600) != -10.0f) return 1;
   if (LM75A::codeToC(0x00FF) != 0.5f || LM75A::codeToC(0xFF80) != -0.5f) return 2;
 
-  // Resistive board: the configured pull-ups and thresholds (config.h) form a usable auto-range.
-  const resrange::Config rc{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
-                            RES_SWITCH_UP_V, RES_SWITCH_DOWN_V, RES_OPEN_V, RES_SHORT_V};
+  // Resistive board: the configured pull-ups and thresholds (config.h) form a usable multi-range front end.
+  const resrange::Config rc{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3, RES_OPEN_V, RES_SHORT_V};
   if (!resrange::configOk(rc)) return 3;
   if (resrange::lowestOhm(rc) > 500 || resrange::highestOhm(rc) < 5e6) return 4;   // at least 500 ohm .. 5 Mohm
   if (resrange::highestOhm(rc) < 10 * std::pow(10.0, 5.5)) return 5;   // a decade above icedetect liquid_log10 (5.5)

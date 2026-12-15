@@ -90,6 +90,7 @@ def test_raw_endpoint(dev, api):
     assert set(s["cap"]["values"]) == {"code", "freq_hz", "tank_pf", "sensor_pf", "status"}
     assert set(s["res"]["values"]) >= {"volts", "pullup_ohm", "ohm"}
     assert s["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000) and 0 < s["res"]["values"]["volts"] < 3.3
+    assert {"ohm_10k", "ohm_100k", "ohm_1m"} <= set(s["res"]["values"])   # the scan: every range's reading
 
 
 def test_history_csv_columns_and_rows(dev, api):
@@ -97,8 +98,13 @@ def test_history_csv_columns_and_rows(dev, api):
     code, body = call(api + "/api/history.csv")
     lines = body.decode().strip().split("\n")
     assert lines[0] == ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,"
-                        "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c")   # firmware historyCsv()
-    assert len(lines) == 11 and all(len(l.split(",")) == 12 for l in lines)
+                        "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,"
+                        "res_10k_log10,res_100k_log10,res_1m_log10")   # firmware HISTORY_CSV_HEADER
+    assert len(lines) == 11 and all(len(l.split(",")) == 15 for l in lines)
+    # the chosen value agrees with every range that can measure it (scan columns empty at a rail)
+    for l in lines[1:]:
+        c = l.split(",")
+        assert any(c[12:15]) and all(abs(float(x) - float(c[8])) < 0.05 for x in c[12:15] if x)
     assert lines[1].split(",")[0] == "0.0" and lines[2].split(",")[5] == "0"   # one decimal; heater off
 
 

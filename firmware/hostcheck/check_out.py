@@ -28,7 +28,7 @@ check([c["channel_id"] for c in res_channels] == ["res-1"] and all(k in res_chan
       "one resistive channel (res-1) with voltage, pull-up in use, resistance and log10")
 # auto-range: the trace spans ~37 kOhm .. ~9 MOhm, so the 100k and the 1M pull-up are both used
 pulls = collections.Counter(c["resistive"]["pullup_ohm"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1")
-check(pulls[100000] > 0 and pulls[1000000] > 0, f"auto-range used the 100k and the 1M pull-up ({dict(pulls)})")
+check(pulls[100000] > 0 and pulls[1000000] > 0, f"chosen range was 100k and 1M at times ({dict(pulls)})")
 logs = [c["resistive"]["log10_resistance"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1"]
 trace = [float(l.split(",")[2]) for l in open("trace.csv")]
 check(abs(min(logs) - min(trace)) < 0.1 and abs(max(logs) - max(trace)) < 0.1,
@@ -105,9 +105,15 @@ check(s450["defrost_request"] and relay(s450) == (True, True), "relay closes on 
 check(s450["state_name"] == "ice" and s450["thickness_calibrated"] is False, "state 'ice', thickness flagged uncalibrated")
 s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
-hist_cols = "uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c"
+hist_cols = ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,"
+             "chip_temp_c,cap_temp_c,res_10k_log10,res_100k_log10,res_1m_log10")
 csv = find(630, "GET", "/api/history.csv")[5]
-check(csv.startswith(hist_cols), "history CSV has the agreed columns (same order as the data log)")
+check(csv.startswith(hist_cols), "history CSV has the agreed columns (data log order, then the three scan columns)")
+scan_rows = [l.split(",") for l in csv.split(" ")[1:] if l]
+with_scan = [r for r in scan_rows if any(r[12:15])]
+check(len(with_scan) > 0.8 * len(scan_rows) and all(r[8] and abs(float(x) - float(r[8])) < 0.1 for r in with_scan for x in r[12:15] if x)
+      and {sum(1 for x in r[12:15] if x) for r in with_scan} >= {2, 3},
+      f"chart history has each range's scan value next to the chosen one, and they agree ({len(with_scan)} of {len(scan_rows)} windows)")
 def hist_uptimes(text): return [float(l.split(",")[0]) for l in text.split(" ")[1:] if l]
 full = hist_uptimes(csv)
 since = find(630, "GET", "/api/history.csv?since=600")[5]

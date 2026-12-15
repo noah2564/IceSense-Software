@@ -91,7 +91,9 @@
 #define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full
 #define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free on the log partition for LittleFS itself (and console files)
 // Columns of one window, shared by the data log and the chart history (/api/history.csv).
-#define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
-                       "res_log10,temp_c,chip_temp_c,cap_temp_c\n"
+#define CSV_ROW_COLUMNS "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
+                        "res_log10,temp_c,chip_temp_c,cap_temp_c"
+#define CSV_ROW_HEADER CSV_ROW_COLUMNS "\n"
 #define LOG_CSV_HEADER     "boot,uptime_s,time_utc,trigger," CSV_ROW_HEADER
-#define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_HEADER
+// the chart history also has each range's resistance from the scan (chart only: not in the data log or the upload)
+#define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_COLUMNS ",res_10k_log10,res_100k_log10,res_1m_log10\n"

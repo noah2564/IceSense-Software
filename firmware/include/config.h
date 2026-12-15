@@ -140,17 +140,17 @@
 #define RES_SERIES_OHM     10.0  // BS250 Rds(on) at Vgs -3.3 V (a few ohm to ~14 ohm), added to each pull-up
 #define RES_VDD_V          3.3   // pull-up supply; replace with the measured +3V3 of the board
 #define RES_OFFSET_V       0.0   // ADC + MCP6002 offset; calibrate with known resistors
-// Range switching (hysteresis): above RES_SWITCH_UP_V use the next larger pull-up, below RES_SWITCH_DOWN_V the next
-// smaller. 2.5 V up / 0.5 V down: 10k <-> 100k switches at 31 k (up) and 18 k (down), 100k <-> 1M at 313 k / 179 k.
-// Both thresholds at 31.6 k (2.51 V / 0.79 V) would have no hysteresis band and flip at the boundary.
-#define RES_SWITCH_UP_V    2.5
-#define RES_SWITCH_DOWN_V  0.5
+// Each measurement: every pull-up in turn (10k, 100k, 1M: on, RES_SETTLE_MS, read) = the scan, kept for the chart;
+// then the range whose reading is closest to Vcc/2 (best resolution; switches at 31.6 k and 316 k, the curves' T1/T2,
+// so the chosen reading always sits between ~0.79 V and ~2.51 V) is read RES_FINAL_READS more times and averaged.
+#define RES_FINAL_READS    4     // averaged readings (each RES_ADC_READS ADC reads) on the chosen range
 // The ESP32-S3 ADC (12 dB attenuation) saturates near 3.1 V, so the 1M range ends at ~12 MOhm, not 100 MOhm.
-#define RES_OPEN_V         3.05  // on 1M at/above: open circuit (dry or no sensor), reported as ~12.2 MOhm
-#define RES_SHORT_V        0.05  // on 10k at/below: short circuit, reported as ~150 ohm
+#define RES_OPEN_V         3.05  // at/above: top rail, no value; on 1M = open circuit (dry), reported as ~12.2 MOhm
+#define RES_SHORT_V        0.05  // at/below: bottom rail, no value; on 10k = short circuit, reported as ~150 ohm
 // Excitation duty cycle: DC through a wet sensor corrodes the plating (electrolysis), so the sensor is powered only
-// while it is measured: one pull-up on, RES_SETTLE_MS, read (switching range if needed), then all off again.
-// ~10-30 ms on per measurement -> ~0.5-1.5 % duty at one measurement per 2 s (was 100 %).
+// while it is measured (the scan and the averaged reads), then every pull-up is off again.
+// ~35-45 ms on per measurement (3 x settle for the scan, + 1 when the best range is not the last one scanned)
+// -> ~2 % duty at one measurement per 2 s (was 100 %).
 #define RES_MEASURE_INTERVAL_MS 2000UL  // one measurement per default window; raise to measure less often
 #define RES_HOLD_MS        (3 * RES_MEASURE_INTERVAL_MS)  // a window without a new measurement reuses one this young
 #define RES_ADC_READS      16    // analogReadMilliVolts() calls averaged per sample

@@ -130,16 +130,16 @@ static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
 static const int RES_SIGNAL_PIN[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M};
 static const bool RES_WIRED = PIN_RES_ADC >= 0 && PIN_RES_SIGNAL_10K >= 0 && PIN_RES_SIGNAL_100K >= 0 && PIN_RES_SIGNAL_1M >= 0;
 static const resrange::Config RES_CFG{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
-                                      RES_SWITCH_UP_V, RES_SWITCH_DOWN_V, RES_OPEN_V, RES_SHORT_V};
-static uint8_t resRange = 2;           // pull-up for the next measurement (the last one that fitted); starts on 1M
-static uint32_t resSwitches = 0;       // range changes since boot (raw tab)
+                                      RES_OPEN_V, RES_SHORT_V};
+static uint8_t resRange = 2;           // range chosen by the last measurement
+static uint32_t resSwitches = 0;       // changes of the chosen range since boot (raw tab)
 static uint32_t resOnMs = 0;           // how long the sensor was powered in the last measurement (raw tab)
 struct ResHeld { bool valid; uint32_t ms; double log10; bool open, shortCircuit; };
 static ResHeld resHeld{};              // last good measurement, reused by windows without a new one
 enum ResErr : uint8_t { RES_OK, RES_NOT_WIRED, RES_NO_FIT };
 static const char* resErrName(uint8_t e) {
   return e == RES_NOT_WIRED ? "not configured (PIN_RES_* = -1 in config.h)"
-       : e == RES_NO_FIT ? "no stable range (reading kept moving)" : "ok";
+       : e == RES_NO_FIT ? "no usable reading (chosen range at a rail)" : "ok";
 }
 
 // Manual output test from the web page: 0 = automatic, 1 = forced on, -1 = forced off.
@@ -253,6 +253,7 @@ struct ResWindow {          // the resistive channel over a window
   double ohm, log10;        // NAN without usable samples (set in sensorTick)
   bool open, shortCircuit;  // more than half of the usable samples at that limit
   bool held;                // no measurement in this window: values are the last one's (RES_HOLD_MS)
+  float scanLog10[3];       // mean log10 ohm of each range's scan reading (chart lines), NAN = none usable
 };
 struct RawWindow {          // sensor task -> main loop
   uint64_t startStamp, endStamp;
@@ -262,7 +263,7 @@ struct RawWindow {          // sensor task -> main loop
   ResWindow res;
 };
 
-static Stats stCap, stResL, stTemp;
+static Stats stCap, stResL, stTemp, stScanL[3];   // stScanL: log10 ohm of each range's scan reading
 static uint32_t windowStartMs = 0, windowResFailures = 0, windowResOpen = 0, windowResShort = 0;
 static float windowResVolts = NAN;
 static bool windowFdcFault = false;
@@ -276,7 +277,7 @@ struct RawNow {
   uint32_t samples;                                   // sensorTick() calls since boot
   // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
   uint32_t capMs; bool capOk, capAmp; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
-  uint32_t resMs; bool resOk, resOpen, resShort; uint8_t resErr, resRange; float resV; double resOhm;
+  uint32_t resMs; bool resOk, resOpen, resShort; uint8_t resErr, resRange; float resV; double resOhm, resScanOhm[3];
   uint32_t tMs[2]; bool tOk[2]; float tC[2];
 };
 static RawNow rawNow{};
@@ -285,7 +286,12 @@ static volatile uint32_t winDropped = 0;
 
 // One detection window: a row of the chart history and of the data log (CSV_ROW_HEADER). trig = serverlink::TRIG_*
 // (boot / change / periodic, for the data-server upload).
-struct Hist { uint32_t ms; uint8_t state, defrost, heater, trig; float thick, cap, counts, resl, temp, chipTemp, capTemp; };
+struct Hist {
+  uint32_t ms; uint8_t state, defrost, heater, trig; float thick, cap, counts, resl, temp, chipTemp, capTemp;
+  int16_t scan[3];   // chart only (history CSV): each range's log10 ohm x 1000, HIST_NO_SCAN = none
+};
+static const int16_t HIST_NO_SCAN = INT16_MIN;
+static int16_t histScan(float log10) { return isnan(log10) ? HIST_NO_SCAN : (int16_t)lroundf(log10 * 1000.0f); }
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
 static uint32_t histSeq = 0;          // windows pushed since boot = sequence number of the next one
@@ -583,9 +589,9 @@ static void resSelect(uint8_t range) {
   resRange = range;
 }
 static void resInitLine() {
-  if (!RES_WIRED) { Console.println("Resistance board (10k/100k/1M auto-range) failed: " "not configured (PIN_RES_* = -1 in config.h)"); return; }
-  if (!resrange::configOk(RES_CFG)) Console.println("Resistance board: WARNING RES_SWITCH_*/RES_OPEN_V/RES_SHORT_V in config.h have no hysteresis band");
-  Console.printf("Resistance board (10k/100k/1M auto-range, ADC GPIO%d, Signal GPIO%d/%d/%d) ok: %.0f ohm .. %.1f Mohm\n",
+  if (!RES_WIRED) { Console.println("Resistance board (10k/100k/1M) failed: " "not configured (PIN_RES_* = -1 in config.h)"); return; }
+  if (!resrange::configOk(RES_CFG)) Console.println("Resistance board: WARNING RES_PULLUP_OHMS/RES_OPEN_V/RES_SHORT_V in config.h are not usable");
+  Console.printf("Resistance board (10k/100k/1M, ADC GPIO%d, Signal GPIO%d/%d/%d) ok: %.0f ohm .. %.1f Mohm\n",
                  PIN_RES_ADC, PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M,
                  resrange::lowestOhm(RES_CFG), resrange::highestOhm(RES_CFG) / 1e6);
 }
@@ -594,22 +600,33 @@ static float resReadVolts() {
   for (int i = 0; i < RES_ADC_READS; i++) mv += analogReadMilliVolts(PIN_RES_ADC);
   return mv / 1000.0f / RES_ADC_READS;
 }
-// One resistance measurement: power the sensor on the last range that fitted, let it settle, read; while the reading
-// belongs to another range, switch, settle and read again; then switch every pull-up off (corrosion, see config.h).
-static resrange::Reading resSample(float& volts, ResErr& err) {
+// One resistance measurement (the sensor is powered only during it: corrosion, see config.h):
+// 1. scan: every pull-up in turn (10k, 100k, 1M): on, settle, read -> scanV[] (kept for the chart);
+// 2. the range whose reading is closest to Vcc/2 (resrange::bestRange) is read RES_FINAL_READS more times
+//    (re-selected and settled first unless it is still on) and averaged -> volts;
+// 3. every pull-up off.
+static resrange::Reading resSample(float& volts, float scanV[3], ResErr& err) {
   resrange::Reading r{NAN, false, false, false};
   volts = NAN;
+  for (int i = 0; i < 3; i++) scanV[i] = NAN;
   if (!RES_WIRED) { err = RES_NOT_WIRED; return r; }
   const uint32_t start = millis();
-  resSelect(resRange);
-  for (uint8_t switches = 0;; switches++) {
+  double v[3];
+  for (uint8_t i = 0; i < 3; i++) {
+    resSelect(i);
     if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
-    volts = resReadVolts();
-    const uint8_t next = resrange::nextRange(volts, resRange, RES_CFG);
-    if (next == resRange || switches >= RES_CFG.count) break;
-    resSelect(next);
-    resSwitches++;
+    v[i] = scanV[i] = resReadVolts();
   }
+  const uint8_t best = resrange::bestRange(v, RES_CFG);
+  if (best != resRange) resSwitches++;
+  resRange = best < 3 ? best : resRange;
+  if (resRange != 2) {   // the 1M pull-up (last in the scan) is still on and settled
+    resSelect(resRange);
+    if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
+  }
+  float sum = 0;
+  for (int i = 0; i < RES_FINAL_READS; i++) sum += resReadVolts();
+  volts = sum / RES_FINAL_READS;
   resOff();
   resOnMs = millis() - start;
   r = resrange::convert(volts, resRange, RES_CFG);
@@ -651,6 +668,7 @@ static double capacitiveDeltaPct(double baselineCode, double windowCode) {
 
 static void resetWindow() {
   stCap.reset(); stResL.reset(); stTemp.reset();
+  for (Stats& st : stScanL) st.reset();
   windowResFailures = windowResOpen = windowResShort = 0;
   windowResVolts = NAN;
   windowFdcFault = false;
@@ -716,13 +734,18 @@ static void sensorTick() {
   static uint32_t lastResMs = 0;
   static bool resYet = false;
   const bool resDue = !resYet || millis() - lastResMs >= RES_MEASURE_INTERVAL_MS;
-  float resV = NAN;
+  float resV = NAN, scanV[3] = {NAN, NAN, NAN};
+  double scanOhm[3] = {NAN, NAN, NAN};
   ResErr resErr = RES_OK;
   resrange::Reading res{NAN, false, false, false};
   if (resDue) {
     resYet = true;
     lastResMs = millis();
-    res = resSample(resV, resErr);
+    res = resSample(resV, scanV, resErr);
+    for (uint8_t i = 0; i < 3; i++) {
+      scanOhm[i] = resrange::rangeOhm(scanV[i], i, RES_CFG);
+      if (isfinite(scanOhm[i]) && scanOhm[i] > 0) stScanL[i].add(log10(scanOhm[i]));
+    }
     if (res.valid) {
       stResL.add(log10(res.ohm));
       if (res.open) windowResOpen++;
@@ -756,7 +779,10 @@ static void sensorTick() {
   rawNow.capOk = capOk; rawNow.capErr = (uint8_t)fdcError;
   if (capOk) { rawNow.capCode = capCode; rawNow.capAmp = capAmp; rawNow.capMs = seen; }
   rawNow.capStatus = fdc2214.lastStatus();
-  if (resDue) { rawNow.resOk = res.valid; rawNow.resErr = resErr; }
+  if (resDue) {
+    rawNow.resOk = res.valid; rawNow.resErr = resErr;
+    for (int i = 0; i < 3; i++) rawNow.resScanOhm[i] = scanOhm[i];
+  }
   if (!isnan(resV)) { rawNow.resV = resV; rawNow.resRange = resRange; }
   if (res.valid) { rawNow.resOhm = res.ohm; rawNow.resOpen = res.open; rawNow.resShort = res.shortCircuit; rawNow.resMs = seen; }
   for (int i = 0; i < 2; i++) {
@@ -778,6 +804,7 @@ static void sensorTick() {
     r.l = snap(stResL);
     r.failures = windowResFailures; r.openN = windowResOpen; r.shortN = windowResShort;
     r.volts = windowResVolts; r.range = resRange;
+    for (int i = 0; i < 3; i++) r.scanLog10[i] = stScanL[i].n ? (float)stScanL[i].mean : NAN;
     r.log10 = r.l.n ? (double)r.l.mean : NAN;
     r.ohm = r.l.n ? pow(10.0, r.log10) : NAN;
     r.open = r.l.n && r.openN * 2 > r.l.n;
@@ -852,13 +879,21 @@ static const char* num(char* b, size_t n, float v, const char* fmt) {
   if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v);
   return b;
 }
-// One window as the CSV_ROW_HEADER columns, with '\n'. The history and the data log both use it.
-static void csvRow(const Hist& h, char* out, size_t n) {
+// One window as the CSV_ROW_HEADER columns, with '\n'. The history and the data log both use it; the history adds
+// the three per-range resistance columns (scan = true, HISTORY_CSV_HEADER).
+static void csvRow(const Hist& h, char* out, size_t n, bool scan = false) {
   char c[6][16];
-  snprintf(out, n, "%u,%s,%.3f,%u,%u,%s,%s,%s,%s,%s,%s\n", h.state, icedetect::stateName((State)h.state), h.thick,
+  int k = snprintf(out, n, "%u,%s,%.3f,%u,%u,%s,%s,%s,%s,%s,%s", h.state, icedetect::stateName((State)h.state), h.thick,
            h.defrost, h.heater, num(c[0], 16, h.cap, "%.3f"), num(c[1], 16, h.counts, "%.1f"),
            num(c[2], 16, h.resl, "%.4f"), num(c[3], 16, h.temp, "%.2f"), num(c[4], 16, h.chipTemp, "%.1f"),
            num(c[5], 16, h.capTemp, "%.2f"));
+  if (k < 0 || (size_t)k >= n) return;
+  if (scan)
+    for (int i = 0; i < 3 && (size_t)k < n; i++) {
+      if (h.scan[i] == HIST_NO_SCAN) k += snprintf(out + k, n - k, ",");
+      else k += snprintf(out + k, n - k, ",%.3f", h.scan[i] / 1000.0);
+    }
+  if ((size_t)k < n) snprintf(out + k, n - k, "\n");
 }
 // Uptime in s with one decimal, from whole tenths so /api/history.csv?since= compares exactly.
 static int uptimeField(char* out, size_t n, uint32_t ms) {
@@ -1109,7 +1144,8 @@ static void processWindow(RawWindow& w) {
   const bool changed = out.state != prev || out.defrost_request != prevDefrost;
   const uint8_t trig = !histSeq ? serverlink::TRIG_BOOT : changed ? serverlink::TRIG_CHANGE : serverlink::TRIG_PERIODIC;
   const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (uint8_t)ht.on, trig, (float)out.thickness_mm,
-               (float)last.cap, (float)last.counts, (float)last.resl, tempC, chipTempC, capTempC};
+               (float)last.cap, (float)last.counts, (float)last.resl, tempC, chipTempC, capTempC,
+               {histScan(w.res.scanLog10[0]), histScan(w.res.scanLog10[1]), histScan(w.res.scanLog10[2])}};
   logWindow(h, changed);
   histPush(h);
 
@@ -1842,12 +1878,15 @@ static void rawJson(JsonDocument& d) {
   v["status"] = st;
   if (r.capMs && r.capAmp) v["amplitude_warning"] = true;   // DATA_CH0.CH0_ERR_AW on the last good sample
 
-  if (RES_WIRED) snprintf(part, sizeof part, "10k/100k/1M auto-range, ADC GPIO%d", PIN_RES_ADC);
-  else snprintf(part, sizeof part, "10k/100k/1M auto-range, pins not set");
+  if (RES_WIRED) snprintf(part, sizeof part, "10k/100k/1M scan, ADC GPIO%d", PIN_RES_ADC);
+  else snprintf(part, sizeof part, "10k/100k/1M scan, pins not set");
   v = rawEntry(a, "res", "Resistance", part, r.resOk, resErrName(r.resErr), r.resMs, now);
   setNum(v, "volts", r.resMs || r.resErr == RES_NO_FIT ? r.resV : NAN, 4);
   setNum(v, "pullup_ohm", RES_WIRED ? RES_CFG.pullupOhm[r.resRange] : NAN, 0);
   setNum(v, "ohm", r.resMs ? r.resOhm : NAN, 1);
+  setNum(v, "ohm_10k", r.resScanOhm[0], 1);    // the scan: each range's single reading, null at a rail
+  setNum(v, "ohm_100k", r.resScanOhm[1], 1);
+  setNum(v, "ohm_1m", r.resScanOhm[2], 1);
   if (r.resMs) { v["open"] = r.resOpen; v["short"] = r.resShort; }
   v["switches"] = resSwitches;
   v["on_ms"] = resOnMs;
@@ -1874,7 +1913,7 @@ static void historyCsv() {
     const Hist& h = hist[(histHead + i) % HISTORY_LEN];
     if (!all && h.ms / 100 <= sinceDs) continue;
     const int k = uptimeField(line, sizeof line, h.ms);
-    csvRow(h, line + k, sizeof line - k);
+    csvRow(h, line + k, sizeof line - k, true);
     chunk += line;
     if (chunk.length() > 1200) { web.sendContent(chunk); chunk = ""; wdtLoopAlive(); }
   }

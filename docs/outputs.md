@@ -16,16 +16,16 @@ Proposed Modbus input registers: 0 state, 1 thickness x100 (mm), 2 defrost reque
 4 log10 resistance x100, 5 main PCB temperature x10 (degC, signed; not used for detection), 6 health flags, 7 window counter.
 
 ## Sensor values currently reported
-Telemetry has `cap-1`, `res-1` (the auto-ranging resistive board; `res-2` is gone since firmware 0.11.0) and
+Telemetry has `cap-1`, `res-1` (the multi-range resistive board; `res-2` is gone since firmware 0.11.0) and
 `temp-coil`. `cap-1.delta_pct` is the percent change of total LC tank capacitance inferred without absolute L or
 reference-clock values:
 
 $$\Delta C_{pct}=\left[\left(\frac{code_{base}}{code_{window}}\right)^2-1\right]100$$
 
-`res-1` reports `voltage_v` (ADC, last sample of the window), `pullup_ohm` (10k / 100k / 1M in use at the end of
-the window), `resistance_ohm` (geometric mean of the window's samples) and `log10_resistance` (= the detector's
+`res-1` reports `voltage_v` (ADC, last sample of the window), `pullup_ohm` (10k / 100k / 1M chosen by the last reading:
+the one closest to 1.65 V), `resistance_ohm` (geometric mean of the window's samples) and `log10_resistance` (= the detector's
 `res_log10`). The measurable span is ~150 ohm to ~12 MOhm. `open_circuit` (most samples at or above ~12 MOhm) is
-normal and means dry, not a health fault. `short_circuit`, a sample without a fitting range, or pins not configured
+normal and means dry, not a health fault. `short_circuit`, a reading without a usable value, or pins not configured
 (`PIN_RES_* = -1`) degrade health.
 
 The divider uses a nominal 3.3 V supply that must be measured and set as `RES_VDD_V`. Bring-up: check known

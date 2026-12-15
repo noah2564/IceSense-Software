@@ -100,26 +100,31 @@ TOKEN_RE = re.compile(r'^[!#-\[\]-~]{8,64}$')                                # f
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 # /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
-               "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"]
+               "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c",
+               "res_10k_log10", "res_100k_log10", "res_1m_log10"]   # the scan columns: chart history only
 CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": "{:.3f}", "cap_counts": "{:.1f}",
-               "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}"}
+               "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}",
+               "res_10k_log10": "{:.3f}", "res_100k_log10": "{:.3f}", "res_1m_log10": "{:.3f}"}
 
 
 
-# Auto-ranging resistance board (firmware lib/resrange, config.h RES_*): pull-up and ADC voltage for a sensor value.
+# Resistance board (firmware lib/resrange, config.h RES_*): each measurement reads every pull-up (the scan), then
+# uses the one whose reading is closest to Vcc/2. The ADC reads whole millivolts, so a range far from its best
+# span resolves the value coarsely, as on the board.
 RES_PULLUPS = (10e3, 100e3, 1e6)
-RES_VDD_V, RES_UP_V, RES_DOWN_V = 3.3, 2.5, 0.5
+RES_VDD_V, RES_OPEN_V, RES_SHORT_V = 3.3, 3.05, 0.05
 RES_MEASURE_INTERVAL_MS = 2000   # sensor powered only while measured
+RES_SCAN_KEYS = ("res_10k_log10", "res_100k_log10", "res_1m_log10")
 
 
-def autorange(ohm: float, rng: int = 2) -> tuple:
-    """Range the firmware settles on, starting from `rng`; returns (pull-up ohm, node volts)."""
-    for _ in range(len(RES_PULLUPS)):
-        v = RES_VDD_V * ohm / (ohm + RES_PULLUPS[rng])
-        if v > RES_UP_V and rng + 1 < len(RES_PULLUPS): rng += 1
-        elif v < RES_DOWN_V and rng > 0: rng -= 1
-        else: break
-    return int(RES_PULLUPS[rng]), RES_VDD_V * ohm / (ohm + RES_PULLUPS[rng])
+def res_scan(ohm: float) -> tuple:
+    """(volts per range, log10 ohm per range or None at a rail, index of the chosen range)."""
+    volts = [round(RES_VDD_V * ohm / (ohm + p), 3) for p in RES_PULLUPS]
+    logs = [round(math.log10(p * v / (RES_VDD_V - v)), 4) if RES_SHORT_V < v < RES_OPEN_V else None
+            for p, v in zip(RES_PULLUPS, volts)]
+    best = min(range(len(volts)), key=lambda r: abs(volts[r] - RES_VDD_V / 2))
+    return volts, logs, best
+
 
 class VirtualDevice:
     def __init__(self, device_id="sim-001", cycle_s=600.0, window_s=2.0, speed=1.0, seed=1,
@@ -261,6 +266,7 @@ class VirtualDevice:
                  "cap_delta_pct": None if math.isnan(cap_pct) else round(cap_pct, 3),
                  "res_log10": round(v["log10_ohm"], 4), "temp_c": round(v["temp_c"], 3),
                  "cap_counts": round(counts, 1)}
+            w.update(zip(RES_SCAN_KEYS, res_scan(10 ** v["log10_ohm"])[1]))
             prev = self.last
             changed = prev is not None and (prev["state"] != w["state"] or
                                             prev["defrost_request"] != w["defrost_request"])
@@ -364,9 +370,11 @@ class VirtualDevice:
                    "interval_ms": RES_MEASURE_INTERVAL_MS}
             if seen:
                 ohm = 10 ** w["res_log10"]
-                pullup, volts = autorange(ohm)
-                res = {"volts": round(volts, 4), "pullup_ohm": pullup, "ohm": round(ohm, 1),
-                       "open": False, "short": False, "switches": 0, "on_ms": 10,
+                volts, logs, best = res_scan(ohm)
+                res = {"volts": volts[best], "pullup_ohm": int(RES_PULLUPS[best]), "ohm": round(ohm, 1),
+                       **{k: None if l is None else round(10 ** l, 1)
+                          for k, l in zip(("ohm_10k", "ohm_100k", "ohm_1m"), logs)},
+                       "open": False, "short": False, "switches": 0, "on_ms": 40,
                        "interval_ms": RES_MEASURE_INTERVAL_MS}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
@@ -377,7 +385,7 @@ class VirtualDevice:
                         entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
                                "tank_pf": None, "sensor_pf": None, "status": "0x0008"}),
-                        entry("res", "Resistance", "10k/100k/1M auto-range, ADC (simulated)", res)]}
+                        entry("res", "Resistance", "10k/100k/1M scan, ADC (simulated)", res)]}
 
     # ---- serial console mirror (firmware: conRing + /api/console*) ----
     def con_print(self, text: str) -> None:

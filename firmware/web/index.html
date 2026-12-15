@@ -754,9 +754,12 @@ function parseCsv(t){
   const L=t.trim().split("\n");const h=L[0].split(",");
   return L.slice(1).map(l=>{const c=l.split(",");const o={};h.forEach((k,i)=>o[k]=c[i]===""?null:isNaN(c[i])?c[i]:+c[i]);return o;});
 }
-// ex: extra lines [{key,label,color}] on the same axis, labelled top right
+// ex: extra lines [{key,label,color,w,dash}] on the same axis (w = line width, default 1.6; dash = setLineDash), labelled
+// top right; drawn
+// under the main line
+// mw: main line width; a wide main line (> 2) is drawn first and translucent, as a band under the extra lines
 // win: x axis span in s, ending at the newest row; ticks show browser clock time (HH:MM)
-function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
+function chart(cv,rows,key,label,color,fixed,ex=[],win=300,mw=1.6){
   const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
   const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
   const css=getComputedStyle(document.body);
@@ -790,11 +793,13 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
   let on=null;rows.forEach((r,i)=>{if(r.defrost_request&&on===null)on=r.uptime_s;
     if((!r.defrost_request||i===rows.length-1)&&on!==null){g.fillRect(X(on),T,X(r.uptime_s)-X(on),h-T-B);on=null;}});
   g.globalAlpha=1;
-  g.strokeStyle=color;g.lineWidth=1.6;g.beginPath();
-  pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+  const main=()=>{g.strokeStyle=color;g.lineWidth=mw;g.globalAlpha=mw>2?.3:1;g.lineJoin="round";g.beginPath();
+    pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.globalAlpha=1;};
+  if(mw>2)main();
   ex.forEach((s,k)=>{if(ep[k].length<2)return;
-    g.strokeStyle=s.color;g.lineWidth=1.6;g.beginPath();
-    ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();});
+    g.strokeStyle=s.color;g.lineWidth=s.w||1.6;g.setLineDash(s.dash||[]);g.beginPath();
+    ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.setLineDash([]);});
+  if(mw<=2)main();
   g.restore();
 }
 // rows cache: full CSV first, then only rows newer than the last one (?since=); refetched after a reboot
@@ -821,7 +826,12 @@ async function drawCharts(get){   // get: fetch new rows first; else redraw from
     const rows=all.filter((r,i)=>r.uptime_s>=tEnd-win||(all[i+1]&&all[i+1].uptime_s>=tEnd-win));   // keep one row before the window so lines reach the left edge
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
-    chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"),null,[],win);
+    // each range's scan reading (thin lines) over the chosen, averaged value (wide grey band); where two ranges can
+    // both measure, their lines run together; a range at its rail has no line there
+    chart($("c2"),rows,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
+      [{key:"res_10k_log10",label:"10k",color:col("--ok"),w:1.6},   // solid / dashed / dotted: overlapping lines stay visible
+       {key:"res_100k_log10",label:"100k",color:col("--ice"),w:1.6,dash:[7,5]},
+       {key:"res_1m_log10",label:"1M",color:col("--warn"),w:1.8,dash:[2,4]}],win,7);
     chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
       [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
   }catch(e){}
@@ -847,8 +857,11 @@ const RAW_FMT={   // value key -> [label, formatter]
   sensor_pf:["sensor",v=>v.toFixed(2)+" pF"],
   status:["STATUS",v=>v],
   volts:["voltage",v=>v.toFixed(3)+" V"],
-  pullup_ohm:["pull-up",v=>ohms(v)],
+  pullup_ohm:["chosen range",v=>ohms(v)],
   ohm:["resistance",v=>ohms(v)],
+  ohm_10k:["scan 10k",v=>ohms(v)],
+  ohm_100k:["scan 100k",v=>ohms(v)],
+  ohm_1m:["scan 1M",v=>ohms(v)],
   switches:["range switches",v=>v.toLocaleString("en-US")],
   on_ms:["powered",v=>v+" ms per reading"],
   interval_ms:["reading every",v=>(v/1000)+" s"],
