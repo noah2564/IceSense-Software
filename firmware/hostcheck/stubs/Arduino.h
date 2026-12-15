@@ -71,10 +71,17 @@ inline void delay(uint32_t ms) { g_millis += ms; }
 // GPIOs: mode and level per pin, and how often each was written (heater / relay outputs, host check).
 struct PinStub { int mode = -1, level = -1; uint32_t writes = 0; };
 extern PinStub g_pins[49];
+// Last level written per GPIO (the resistive board's range pins) and a fake ADC the harness provides.
+inline int g_pin_level[64] = {};
 inline void pinMode(int pin, int mode) { if (pin >= 0 && pin < 49) g_pins[pin].mode = mode; else g_pins[48].writes += 1000; }
 inline void digitalWrite(int pin, int v) {
+  if (pin >= 0 && pin < 64) g_pin_level[pin] = v;
   if (pin >= 0 && pin < 49) { g_pins[pin].level = v; g_pins[pin].writes++; } else g_pins[48].writes += 1000;   // bad pin
 }
+#define ADC_11db 3
+inline void analogSetPinAttenuation(int, int) {}
+inline uint32_t (*g_analog_mv)(int pin) = nullptr;
+inline uint32_t analogReadMilliVolts(int pin) { return g_analog_mv ? g_analog_mv(pin) : 0; }
 inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
 // Status LED (core esp32-hal-rgb-led.h): every colour the firmware writes, with the time, for the host check.
 struct LedWrite { uint32_t ms; uint8_t r, g, b; };

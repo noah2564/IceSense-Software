@@ -52,8 +52,8 @@ The simulator pretends to join any network from its fixed scan list (any passwor
 The data-server upload only pretends to succeed unless started with --upload (then it really POSTs the windows
 to <url>/api/ingest.php, e.g. a local `php -S` copy of server/); --server-url/--token preset the settings.
 Raw capture: samples come from the same scenario (own random stream) turned into plausible chip codes
-(FDC2214 code ~ 1/sqrt(capacitance), so the firmware's capacitiveDeltaPct() gives the scenario's change; MCP3426
-codes from the resistive model; LM75A in 0.5 C steps). Its upload also pretends unless --upload (then
+(FDC2214 code ~ 1/sqrt(capacitance), so the firmware's capacitiveDeltaPct() gives the scenario's change; resistance
+as the board stores it, mV of the chosen pull-up range + its index; LM75A in 0.5 C steps). Its upload also pretends unless --upload (then
 <url>/api/raw.php gets the binary blocks).
 """
 from __future__ import annotations
@@ -124,7 +124,6 @@ RAW_UPLOAD_MIN_BLOCKS = 10
 RAW_UPLOAD_MAX_BYTES = 32 * 1024
 RAW_CLEAN_CODE = round(2 ** 28 * 10.26e6 / 43.4e6)     # FDC2214 code of the clean sensor (10.26 MHz, fREF 43.4 MHz)
 RAW_CODE_K = RAW_CLEAN_CODE * math.sqrt(CLEAN_COUNTS)  # code = K / sqrt(counts): capacitiveDeltaPct() = counts change
-RAW_RES1_OFFSET_LOG10 = 0.05                           # back channel reads a little higher than the front
 
 
 class ApiError(Exception):
@@ -138,9 +137,30 @@ HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # f
 # /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
                "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c", "cap_heater_on",
-               "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"]
+               "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms",
+               "res_10k_log10", "res_100k_log10", "res_1m_log10"]   # the scan columns: chart history only
 CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": "{:.3f}", "cap_counts": "{:.1f}",
-               "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}"}
+               "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}",
+               "res_10k_log10": "{:.3f}", "res_100k_log10": "{:.3f}", "res_1m_log10": "{:.3f}"}
+
+
+
+# Resistance board (firmware lib/resrange, config.h RES_*): each measurement reads every pull-up (the scan), then
+# uses the one whose reading is closest to Vcc/2. The ADC reads whole millivolts, so a range far from its best
+# span resolves the value coarsely, as on the board.
+RES_PULLUPS = (10e3, 100e3, 1e6)
+RES_VDD_V, RES_OPEN_V, RES_SHORT_V = 3.3, 3.05, 0.05
+RES_MEASURE_INTERVAL_MS = 2000   # sensor powered only while measured
+RES_SCAN_KEYS = ("res_10k_log10", "res_100k_log10", "res_1m_log10")
+
+
+def res_scan(ohm: float) -> tuple:
+    """(volts per range, log10 ohm per range or None at a rail, index of the chosen range)."""
+    volts = [round(RES_VDD_V * ohm / (ohm + p), 3) for p in RES_PULLUPS]
+    logs = [round(math.log10(p * v / (RES_VDD_V - v)), 4) if RES_SHORT_V < v < RES_OPEN_V else None
+            for p, v in zip(RES_PULLUPS, volts)]
+    best = min(range(len(volts)), key=lambda r: abs(volts[r] - RES_VDD_V / 2))
+    return volts, logs, best
 
 
 class VirtualDevice:
@@ -299,6 +319,7 @@ class VirtualDevice:
                  "cap_delta_pct": None if math.isnan(cap_pct) else round(cap_pct, 3),
                  "res_log10": round(v["log10_ohm"], 4), "temp_c": round(v["temp_c"], 3),
                  "cap_counts": round(counts, 1)}
+            w.update(zip(RES_SCAN_KEYS, res_scan(10 ** v["log10_ohm"])[1]))
             prev = self.last
             changed = prev is not None and (prev["state"] != w["state"] or
                                             prev["defrost_request"] != w["defrost_request"])
@@ -391,8 +412,8 @@ class VirtualDevice:
 
     def raw_json(self) -> dict:
         """Firmware rawJson(): the latest single sample per sensor. The simulator has no sample stream and no
-        physical sensor model, so it reports the last window's values; FDC frequency/pF and the ADC
-        code/voltage need the real front end and stay null."""
+        physical sensor model, so it reports the last window's values; FDC frequency/pF need the real front
+        end and stay null. Resistance: the auto-range board's pull-up and ADC voltage for the window's value."""
         with self.lock:
             w = self.last
             seen = w is not None
@@ -402,8 +423,16 @@ class VirtualDevice:
                 return {"id": id_, "name": name, "part": part, "ok": ok,
                         "error": None if ok else "no reading", "age_ms": age, "values": values}
             temp = w["temp_c"] if seen else None
-            ohm = round(10 ** w["res_log10"], 1) if seen else None
-            res = {"adc_code": None, "volts": None, "ohm": ohm}
+            res = {"volts": None, "pullup_ohm": None, "ohm": None, "switches": 0, "on_ms": 0,
+                   "interval_ms": RES_MEASURE_INTERVAL_MS}
+            if seen:
+                ohm = 10 ** w["res_log10"]
+                volts, logs, best = res_scan(ohm)
+                res = {"volts": volts[best], "pullup_ohm": int(RES_PULLUPS[best]), "ohm": round(ohm, 1),
+                       **{k: None if l is None else round(10 ** l, 1)
+                          for k, l in zip(("ohm_10k", "ohm_100k", "ohm_1m"), logs)},
+                       "open": False, "short": False, "switches": 0, "on_ms": 40,
+                       "interval_ms": RES_MEASURE_INTERVAL_MS}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
                         entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
@@ -413,8 +442,7 @@ class VirtualDevice:
                         entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
                                "tank_pf": None, "sensor_pf": None, "status": "0x0008"}),
-                        entry("res_front", "Resistance front", "MCP3426 CH1, Wire 0x68", dict(res)),
-                        entry("res_back", "Resistance back", "MCP3426 CH2, Wire 0x68", dict(res))]}
+                        entry("res", "Resistance", "10k/100k/1M scan, ADC (simulated)", res)]}
 
     # ---- serial console mirror (firmware: conRing + /api/console*) ----
     def con_print(self, text: str) -> None:
@@ -933,7 +961,9 @@ class VirtualDevice:
                 "cap": {"chip": "FDC2214", "rcount": 24748, "settlecount": 10, "clock_dividers": 4097,
                         "fref_hz": 43400000, "tank_l_uh": 18.5, "tank_c_pf": 39.0,
                         "baseline_counts": None if base is None else round(base, 1)},
-                "res": {"chip": "MCP3426", "bits": sm.ADC_BITS, "gain": sm.ADC_GAIN, "vref_v": sm.ADC_VREF_V},
+                "res": {"board": "autorange", "res0": "mv", "res1": "range", "pullup_ohm": list(sm.BOARD.pullup_ohm),
+                        "series_ohm": sm.BOARD.series_ohm, "vdd_v": sm.BOARD.vdd_v, "offset_v": sm.BOARD.offset_v,
+                        "open_v": sm.BOARD.open_v, "short_v": sm.BOARD.short_v},
                 "temp": {"chip": "LM75A", "lsb_c": 1 / 256},
                 "params": asdict(self.params)}
 
@@ -941,14 +971,13 @@ class VirtualDevice:
         v = scenario.at(ts_s, self.cycle_s, self._raw_rng)
         counts = CLEAN_COUNTS * (1.0 + v["cap_delta_pct"] / 100.0)
         cap = max(1, min(0x0FFFFFFF, round(RAW_CODE_K / math.sqrt(counts))))
-        res, sat = [], False
-        for off in (0.0, RAW_RES1_OFFSET_LOG10):
-            code, s = sm.volts_to_code(sm.volts_for_resistance(10 ** (v["log10_ohm"] + off), sm.ADC_GAIN))
-            res.append(code)
-            sat = sat or s
+        volts, _, best = res_scan(10 ** v["log10_ohm"])       # firmware: res0 = mV of the chosen range, res1 = range
+        mv = round(min(volts[best], 3.1) * 1000)              # the ADC saturates ~3.1 V
+        est = sm.convert(mv / 1000.0, best)
+        sat = bool(est and (est[1] or est[2]))
         t = round(v["temp_c"] * 2) * 128                    # LM75A 9 bit: 0.5 C steps, stored in 1/256 C
         flags = rc.FLAGS_ALL_OK | (rc.FLAG_HEATER_ON if self._heater_on("heater") or self._heater_on("cap_heater") else 0) | (rc.FLAG_RES_SATURATED if sat else 0)
-        return rc.Sample(flags, cap, res[0], res[1], t, t)
+        return rc.Sample(flags, cap, mv, best, t, t)
 
     def _raw_flush(self, ses: dict) -> None:
         """Write the pending samples as one block (firmware: when 60 are in, or at the end of the session)."""

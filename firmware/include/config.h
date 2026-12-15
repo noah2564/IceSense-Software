@@ -21,12 +21,12 @@
 // Connectors (2x4 headers, MH1/MH2 = GND):
 //   J1 CapSensor (sensor board: FDC2214 + LM75A): 1 GPIO5, 2 GND, 3 GPIO6, 4 +5V, 5 GND, 6 GND, 7 GPIO7, 8 GPIO4
 //      Only +5V is supplied: the sensor board must regulate its own 3.3 V (FDC2214 VDD max 3.6 V).
-//   J2 I2C (resistive/MCP3426 board): 1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
+//   J2 I2C (was the MCP3426 resistive board, no longer used): 1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
 //   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
 //   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
 //   J7 test pad on the main PCB heater MOSFET drain.
 // =====================================================================================================
-#define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6 (MCP3426 board)
+#define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6
 #define PIN_I2C_A_SCL       1   // Wire:  U5 LM75A + J2 pin 4
 #define PIN_I2C_B_SDA       6   // Wire1: J1 pin 3 -> sensor board (FDC2214, LM75A)
 #define PIN_I2C_B_SCL       5   // Wire1: J1 pin 1
@@ -82,7 +82,6 @@
 #define I2C_TIMEOUT_MS            20
 
 #define LM75_MAIN_ADDRESS         0x48  // Wire:  U5 LM75A on the main PCB (A2..A0 = GND)
-#define MCP3426_I2C_ADDRESS       0x68  // Wire:  resistance ADC on the J2 board
 #define FDC2214_I2C_ADDRESS       0x2B  // Wire1: capacitance sensor (ADDR pin high)
 #define LM75_SENSOR_ADDRESS       0x48  // Wire1: LM75A on the sensor board
 
@@ -137,7 +136,7 @@
 // =====================================================================================================
 // Sampling and detection window
 // =====================================================================================================
-#define SAMPLE_RATE_HZ            10    // 10 Hz; MCP3426 one-shot at 14-bit is 60 SPS
+#define SAMPLE_RATE_HZ            10    // 10 Hz
 // Each window = the mean of its samples: one detection result, chart point, upload row and MQTT telemetry message.
 // A data-log row is one window, so its values are 5 s averages (user, 2026-12-15; was 2 s).
 #ifndef DEFAULT_WINDOW_S
@@ -150,20 +149,51 @@
 #define RAW_DEFAULT_RATE_HZ       1
 
 // =====================================================================================================
-// Resistive channel: MCP3426 + front end 3V3 -> 1M -> sensor node -> sensor -> GND, shared 40k/40k reference
+// Resistive channel: auto-ranging board (no MCP3426, user 2026-12-14). Sensor between Sens and GND; one of three
+// pull-ups (R1 10k / R2 100k / R3 1M, BS250 P-MOSFETs Q1..Q3) ties Sens to +3V3; U1A (MCP6002 follower) drives
+// Sens to "Out" -> ESP32 ADC.  V = Vcc * Rs / (Rs + Rpullup)  ->  Rs = Rpullup * V / (Vcc - V).
+// Each Signal input goes through a 1k/1k divider into an LM339 against SET = 1.0 V (R10 2.3k / R11 1k): Signal LOW
+// -> comparator output low -> gate low -> that pull-up ON; Signal HIGH -> OFF. All HIGH = sensor unpowered.
+// A floating Signal reads LOW (R13/R15/R17 to GND), so until setup() drives the pins all three pull-ups are on.
+// The firmware drives at most one LOW. Logic: lib/resrange.
 // =====================================================================================================
-#define MCP3426_CHANNEL_FRONT     0     // Assumed CH1 = IN1+ front node minus IN1- reference
-#define MCP3426_CHANNEL_BACK      1     // Assumed CH2 = IN2+ back node minus IN2- reference
-#define MCP3426_RESOLUTION_BITS   14    // 14-bit / 60 SPS leaves time for two-channel scans
-#define MCP3426_GAIN              1     // PGA x1; raise only after measuring the real front end
+// TODO: placeholders, wiring not decided yet (user, 2026-12-14). -1 = not connected: resistance then reports
+// "not configured" (health degraded). The ADC pin should be ADC1 (GPIO1..10): ADC2 pins (GPIO11..20, incl. the
+// J3 inputs GPIO19/20) share the radio and fail reads while WiFi runs. GPIO3 (J6, ADC1_CH2) is free.
+#ifndef PIN_RES_ADC
+#define PIN_RES_ADC        -1   // "Out" (J4 pin 2)
+#endif
+#ifndef PIN_RES_SIGNAL_10K
+#define PIN_RES_SIGNAL_10K -1   // Signal 1 (J3 pin 1): LOW = 10k pull-up on
+#endif
+#ifndef PIN_RES_SIGNAL_100K
+#define PIN_RES_SIGNAL_100K -1  // Signal 2 (J3 pin 2): LOW = 100k pull-up on
+#endif
+#ifndef PIN_RES_SIGNAL_1M
+#define PIN_RES_SIGNAL_1M  -1   // Signal 3 (J4 pin 1): LOW = 1M pull-up on
+#endif
 
-#define RES_R_FIXED_OHM           1.0e6
-#define RES_R_REF_TOP_OHM         40.0e3
-#define RES_R_REF_BOTTOM_OHM      40.0e3
-#define RES_VDD_V                 3.3   // Nominal supply; replace with measured board value
-#define RES_VDIFF_OFFSET_V        0.0   // Calibrate only after bring-up with known resistors
-#define RES_MIN_OHM               1.0e3
-#define RES_MAX_OHM               1.0e9
+#define RES_PULLUP_OHMS    {10.0e3, 100.0e3, 1.0e6}   // R1, R2, R3 (same order as the Signal pins)
+#define RES_SERIES_OHM     10.0  // BS250 Rds(on) at Vgs -3.3 V (a few ohm to ~14 ohm), added to each pull-up
+#define RES_VDD_V          3.3   // pull-up supply; replace with the measured +3V3 of the board
+#define RES_OFFSET_V       0.0   // ADC + MCP6002 offset; calibrate with known resistors
+// Each measurement: every pull-up in turn (10k, 100k, 1M: on, RES_SETTLE_MS, read) = the scan, kept for the chart;
+// then the range whose reading is closest to Vcc/2 (best resolution; switches at 31.6 k and 316 k, the curves' T1/T2,
+// so the chosen reading always sits between ~0.79 V and ~2.51 V) is read RES_FINAL_READS more times and averaged.
+#define RES_FINAL_READS    4     // averaged readings (each RES_ADC_READS ADC reads) on the chosen range
+// The ESP32-S3 ADC (12 dB attenuation) saturates near 3.1 V, so the 1M range ends at ~12 MOhm, not 100 MOhm.
+#define RES_OPEN_V         3.05  // at/above: top rail, no value; on 1M = open circuit (dry), reported as ~12.2 MOhm
+#define RES_SHORT_V        0.05  // at/below: bottom rail, no value; on 10k = short circuit, reported as ~150 ohm
+// Excitation duty cycle: DC through a wet sensor corrodes the plating (electrolysis), so the sensor is powered only
+// while it is measured (the scan and the averaged reads), then every pull-up is off again.
+// ~35-45 ms on per measurement (3 x settle for the scan, + 1 when the best range is not the last one scanned)
+// -> ~2 % duty at one measurement per 2 s (was 100 %).
+#define RES_MEASURE_INTERVAL_MS 2000UL  // one measurement per default window; raise to measure less often
+#define RES_HOLD_MS        (3 * RES_MEASURE_INTERVAL_MS)  // a window without a new measurement reuses one this young
+#define RES_ADC_READS      16    // analogReadMilliVolts() calls averaged per sample
+#ifndef RES_SETTLE_MS
+#define RES_SETTLE_MS      10    // wait after switching a pull-up on before reading (node RC + MCP6002 + C9/C10 on Out)
+#endif
 
 // =====================================================================================================
 // Capacitive channel: FDC2214 channel 0 (register values, datasheet SNOSCZ5)

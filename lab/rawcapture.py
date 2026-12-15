@@ -424,7 +424,7 @@ def golden_meta() -> dict:
             "rate_hz": 1, "period_ms": 1000, "block_samples": 60, "window_s": 2,
             "cap": {"chip": "FDC2214", "rcount": 24748, "settlecount": 10, "clock_dividers": 4097,
                     "fref_hz": 43400000, "tank_l_uh": 18.5, "tank_c_pf": 39.0, "baseline_counts": 63450000.0},
-            "res": {"chip": "MCP3426", "bits": 14, "gain": 1, "vref_v": 2.048},
+            "res": {"board": "autorange", "res0": "mv", "res1": "range", "pullup_ohm": [10000, 100000, 1000000], "series_ohm": 10, "vdd_v": 3.3, "offset_v": 0, "open_v": 3.05, "short_v": 0.05},
             "temp": {"chip": "LM75A", "lsb_c": 0.00390625},
             "params": {"deposit_pct": 5.0, "ice_pct": 20.0, "liquid_log10": 5.5, "mm_per_pct": 0.1, "max_mm": 15.0,
                        "confirm_windows": 2, "defrost_on_mm": 2.0, "defrost_on_windows": 3, "defrost_off_mm": 0.5,

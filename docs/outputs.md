@@ -17,22 +17,20 @@ Proposed Modbus input registers: 0 state, 1 thickness x100 (mm), 2 defrost reque
 4 log10 resistance x100, 5 main PCB temperature x10 (degC, signed; not used for detection), 6 health flags, 7 window counter.
 
 ## Sensor values currently reported
-Telemetry has `cap-1`, `res-1` (front), `res-2` (back), and `temp-coil`. `cap-1.delta_pct` is the percent change
-of total LC tank capacitance inferred without absolute L or reference-clock values:
+Telemetry has `cap-1`, `res-1` (the multi-range resistive board; `res-2` is gone since firmware 0.11.0) and
+`temp-coil`. `cap-1.delta_pct` is the percent change of total LC tank capacitance inferred without absolute L or
+reference-clock values:
 
 $$\Delta C_{pct}=\left[\left(\frac{code_{base}}{code_{window}}\right)^2-1\right]100$$
 
-Both resistive channels report MCP3426 `voltage_v` (sensor node minus the shared midpoint reference), inferred
-`resistance_ohm`, and `log10_resistance`. The resistance is calculated once from each channel's window-mean voltage,
-using the 1 MOhm high-side resistor, 40 kOhm / 40 kOhm reference divider, and MCP3426 input-impedance model. The
-detector's existing `res_log10` is the lower of front/back log resistances (the presumed wetter side); this is a
-pending design decision. An `open_circuit` flag at the upper model limit is normal and means dry, not a health fault.
-A `short_circuit` or failed MCP3426 read degrades health.
+`res-1` reports `voltage_v` (ADC, last sample of the window), `pullup_ohm` (10k / 100k / 1M chosen by the last reading:
+the one closest to 1.65 V), `resistance_ohm` (geometric mean of the window's samples) and `log10_resistance` (= the detector's
+`res_log10`). The measurable span is ~150 ohm to ~12 MOhm. `open_circuit` (most samples at or above ~12 MOhm) is
+normal and means dry, not a health fault. `short_circuit`, a reading without a usable value, or pins not configured
+(`PIN_RES_* = -1`) degrade health.
 
-The ADC uses a nominal 3.3 V supply that must be measured and substituted for `RES_VDD_V`. Its input-impedance
-model is approximate above roughly 10 MOhm. Bring-up should check known 100 kOhm, 1 MOhm, and 10 MOhm resistors
-in place of each sensor. The MCP3426 address is fixed at `0x68` (`MCP3426_I2C_ADDRESS`). Confirm the front/back channel wiring and whether minimum-side resistance is the correct
-combination rule before relying on `res_log10`.
+The divider uses a nominal 3.3 V supply that must be measured and set as `RES_VDD_V`. Bring-up: check known
+resistors (1k, 47k, 470k, 4.7M) in place of the sensor and set `RES_OFFSET_V`.
 
 Thickness is **uncalibrated** until `mm_per_pct` has been fitted against reference measurements (`lab/replay.py --reference-col`).
 Do not wire the relay into a real defrost control before the thresholds have been verified on the real evaporator.

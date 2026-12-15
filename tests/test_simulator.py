@@ -81,16 +81,18 @@ def test_state_endpoint(dev, api):
 def test_raw_endpoint(dev, api):
     r = json.loads(call(api + "/api/raw")[1])                   # before the first window: nothing read yet
     ids = [x["id"] for x in r["sensors"]]
-    assert ids == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"]   # firmware order
+    assert ids == ["temp_main", "temp_cap", "temp_chip", "cap", "res"]   # firmware order
     assert not r["sensors"][0]["ok"] and r["sensors"][0]["age_ms"] is None
     run_windows(dev, 3)
     r = json.loads(call(api + "/api/raw")[1])
     s = {x["id"]: x for x in r["sensors"]}
     assert all(x["ok"] and x["error"] is None for x in s.values())
-    assert s["cap"]["values"]["code"] > 0 and s["res_front"]["values"]["ohm"] > 0
+    assert s["cap"]["values"]["code"] > 0 and s["res"]["values"]["ohm"] > 0
     assert isinstance(s["temp_main"]["values"]["temp_c"], float) and r["sample_rate_hz"] == 10
     assert set(s["cap"]["values"]) == {"code", "freq_hz", "tank_pf", "sensor_pf", "status"}
-    assert set(s["res_back"]["values"]) >= {"adc_code", "volts", "ohm"}
+    assert set(s["res"]["values"]) >= {"volts", "pullup_ohm", "ohm"}
+    assert s["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000) and 0 < s["res"]["values"]["volts"] < 3.3
+    assert {"ohm_10k", "ohm_100k", "ohm_1m"} <= set(s["res"]["values"])   # the scan: every range's reading
 
 
 def test_history_csv_columns_and_rows(dev, api):
@@ -99,11 +101,16 @@ def test_history_csv_columns_and_rows(dev, api):
     lines = body.decode().strip().split("\n")
     assert lines[0] == ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,"
                         "cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,"
-                        "heater_on_time_ms,cap_heater_on_time_ms")   # firmware historyCsv()
-    assert len(lines) == 11 and all(len(l.split(",")) == 16 for l in lines)
+                        "heater_on_time_ms,cap_heater_on_time_ms,"
+                        "res_10k_log10,res_100k_log10,res_1m_log10")   # firmware HISTORY_CSV_HEADER
+    assert len(lines) == 11 and all(len(l.split(",")) == 19 for l in lines)
     r = lines[2].split(",")
     assert lines[1].split(",")[0] == "0.0" and r[5] == r[12] == r[13] == "0"   # one decimal; heaters, relay off
     assert r[14] == r[15] == "0"                                               # no on-time yet
+    # the chosen value agrees with every range that can measure it (scan columns empty at a rail)
+    for l in lines[1:]:
+        c = l.split(",")
+        assert any(c[16:19]) and all(abs(float(x) - float(c[8])) < 0.05 for x in c[16:19] if x)
 
 
 def test_history_csv_since_returns_only_newer_rows(dev, api):

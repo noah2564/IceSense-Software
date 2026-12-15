@@ -165,6 +165,30 @@ static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr)
   return all;
 }
 static bool consoleHas(const char* t) { return consoleText().find(t) != std::string::npos; }
+// Resistive board: the Signal pins written LOW switch their pull-ups on; the sensor is the trace's resistance.
+// The ADC saturates at 3.1 V like the ESP32-S3 at 12 dB.
+static uint32_t resAdcCalls = 0, resMeasurements = 0, resLeftOn = 0, resTicks = 0;
+static uint32_t fakeResAdc(int pin) {
+  if (pin != PIN_RES_ADC) return 0;
+  resAdcCalls++;
+  const double pullups[3] = RES_PULLUP_OHMS;
+  const int pins[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M};
+  double g = 0;
+  for (int i = 0; i < 3; i++) if (g_pin_level[pins[i]] == LOW) g += 1.0 / (pullups[i] + RES_SERIES_OHM);
+  if (!(g > 0)) return 0;
+  const double rs = pow(10.0, g_trace_log10r), v = RES_VDD_V * rs / (rs + 1.0 / g);
+  return (uint32_t)lround(fmin(v, 3.1) * 1000.0);
+}
+// One sensor tick, checking the excitation duty cycle: the sensor must be unpowered (every Signal pin HIGH)
+// whenever the tick is over, and measured only every RES_MEASURE_INTERVAL_MS.
+static void tickSensors() {
+  const uint32_t before = resAdcCalls;
+  sensorTick();
+  resTicks++;
+  if (resAdcCalls != before) resMeasurements++;
+  if (g_pin_level[PIN_RES_SIGNAL_10K] == LOW || g_pin_level[PIN_RES_SIGNAL_100K] == LOW || g_pin_level[PIN_RES_SIGNAL_1M] == LOW)
+    resLeftOn++;
+}
 static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
   const Row& r = trace[i];
@@ -178,6 +202,7 @@ int main() {
   std::ifstream in("trace.csv"); std::string line;
   while (std::getline(in, line)) { Row r; sscanf(line.c_str(), "%lf,%lf,%lf", &r.temp, &r.cap, &r.log10r); trace.push_back(r); }
   httpLog = fopen("http.tsv", "w");
+  g_analog_mv = fakeResAdc;
   g_broker_up = true;
   prefs.putFloat("capbase", 0);  // simulate the persisted "no baseline" sentinel
   LittleFS.files["/index.html.gz"] = "<gz-page>";   // what `pio run -t uploadfs` puts on the device
@@ -218,7 +243,7 @@ int main() {
     if (!ok) fprintf(stderr, "defaults: not loaded from secrets.h (url %s)\n", srvCfg.url);
     while (g_millis < 40000) {
       feed(g_millis / 1000.0);
-      if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+      if (g_millis >= nextSensor) { tickSensors(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
       if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }
       g_millis += 10;
       loop();
@@ -256,7 +281,7 @@ int main() {
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
-    if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+    if (g_millis >= nextSensor) { tickSensors(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
 #if SERVER_UPLOAD_ENABLED
     if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }   // the upload task: every 200 ms
     if (at(3, 50)) {                                                    // Settings > Data server
@@ -334,11 +359,12 @@ int main() {
                           rawFile(rawSesA, 1).empty();
       bool vals = rowsOk;
       for (auto& x : f.samples)
-        vals = vals && (x.flags & 0x3D) == 0x3D && x.cap > 1000000 && x.t0 > -20 * 256 && x.t0 < 30 * 256;   // all read fine in the harness
+        vals = vals && (x.flags & 0x3D) == 0x3D && x.cap > 1000000 && x.t0 > -20 * 256 && x.t0 < 30 * 256 &&
+               x.res1 >= 0 && x.res1 <= 2 && x.res0 > 0 && x.res0 < 3300;   // all read fine; resistance: chosen range, its mV
       JsonDocument j; deserializeJson(j, f.json);
       const bool meta = j["format"] == 1 && j["fw"] == FW_VERSION && j["rate_hz"] == 1 && j["period_ms"] == 1000 &&
                         j["block_samples"] == RAW_BLOCK_SAMPLES && j["boot"] == 1 && j["cap"]["rcount"] == FDC2214_RCOUNT_CH0 &&
-                        j["cap"]["baseline_counts"].as<double>() == (double)cfg.capBase && j["res"]["bits"] == MCP3426_RESOLUTION_BITS &&
+                        j["cap"]["baseline_counts"].as<double>() == (double)cfg.capBase && j["res"]["board"] == "autorange" && j["res"]["pullup_ohm"].size() == 3 &&
                         j["params"].size() == (size_t)NPARAMS && j["start_utc"].is<const char*>() &&
                         j["device_id"] == deviceId && j["temp"]["lsb_c"] == 1.0 / 256;
       JsonDocument d; deserializeJson(d, web.out);
@@ -600,8 +626,9 @@ int main() {
         { fprintf(stderr, "heater pins at 20 s: main %d/%d (want on: main PCB < 5 C), cap %d/%d (want off: board 20 C)\n",
                   m.mode, m.level, c.mode, c.level); return 1; }
 #else                                                                               // shipped config: no heater, no relay
-      for (int i = 0; i < 49; i++)                                                  // only the FDC2214 shutdown pin
-        if (i != PIN_FDC2214_SD && (g_pins[i].mode != -1 || g_pins[i].writes))
+      for (int i = 0; i < 49; i++)                            // only the FDC2214 shutdown pin and the resistive board
+        if (i != PIN_FDC2214_SD && i != PIN_RES_ADC && i != PIN_RES_SIGNAL_10K && i != PIN_RES_SIGNAL_100K &&
+            i != PIN_RES_SIGNAL_1M && (g_pins[i].mode != -1 || g_pins[i].writes))
           { fprintf(stderr, "GPIO%d set up or written although no heater or relay is fitted\n", i); return 1; }
       if (consoleText().find("Output: main PCB heater not fitted (PIN_HEATER_MAIN -1)") == std::string::npos ||
           consoleText().find("Output: capacitive PCB heater not fitted (PIN_HEATER_CAP -1)") == std::string::npos)
@@ -781,6 +808,7 @@ int main() {
     return 1;
   }
   fclose(httpLog);
+  fprintf(stderr, "[hc] resistance duty: ticks=%u measurements=%u left_on=%u\n", resTicks, resMeasurements, resLeftOn);
 #if SERVER_UPLOAD_ENABLED
   FILE* up = fopen("upload.jsonl", "w");                               // every request to the fake server
   for (const HttpReq& r : g_http.log) {

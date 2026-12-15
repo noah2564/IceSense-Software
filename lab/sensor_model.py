@@ -1,14 +1,15 @@
 """Python mirror of the firmware's sensor conversions, for replaying raw captures (lab/replay_raw.py) and for the
 simulator's raw capture. Keep in step with:
 
-    firmware/lib/mcp3426/mcp3426.cpp         MCP3426::codeToVolts()            -> code_to_volts()
-    firmware/lib/mcp3426/resistive_model.h   voltageDiffForResistance()        -> volts_for_resistance()
-                                             resistanceFromVoltageDiff()       -> resistance_from_volts()
-    firmware/src/main.cpp                    resistanceModel()                 -> MODEL (values from config.h)
-                                             combineResistance()               -> combine_resistance()
-                                             capacitiveDeltaPct()              -> capacitive_delta_pct()
+    firmware/lib/resrange/resrange.h   resrange::convert() / rangeOhm() / bestRange()   -> convert() / best_range()
+                                       (the divider: V = Vcc * Rs / (Rs + Rpullup + Rseries))
+    firmware/include/config.h          RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, RES_OPEN_V,
+                                       RES_SHORT_V                                       -> BOARD
+    firmware/src/main.cpp              capacitiveDeltaPct()                              -> capacitive_delta_pct()
 
-tests/test_lab_rawcapture.py checks MODEL against config.h and the model against the C++ header.
+Raw captures store the resistance as res0 = ADC mV of the chosen range, res1 = that range's index (the session
+record's "res" object carries the board constants, board_from_meta()). tests/test_lab_rawcapture.py checks BOARD
+against config.h and convert() against the C++ header.
 """
 from __future__ import annotations
 
@@ -23,92 +24,79 @@ def f32(x: float) -> float:
 
 
 @dataclass(frozen=True)
-class Model:
-    supply_v: float
-    fixed_ohm: float
-    reference_top_ohm: float
-    reference_bottom_ohm: float
-    differential_input_ohm_at_gain1: float
-    common_mode_input_ohm: float
-    voltage_offset_v: float
-    minimum_ohm: float
-    maximum_ohm: float
+class ResBoard:
+    vdd_v: float
+    offset_v: float
+    series_ohm: float
+    pullup_ohm: tuple
+    open_v: float
+    short_v: float
 
 
-# firmware resistanceModel(): RES_VDD_V, RES_R_FIXED_OHM, RES_R_REF_TOP_OHM, RES_R_REF_BOTTOM_OHM (config.h),
-# MCP3426_ZIN_DIFF_OHM_X1, MCP3426_ZIN_CM_OHM (config_advanced.h), RES_VDIFF_OFFSET_V, RES_MIN_OHM, RES_MAX_OHM
-MODEL = Model(3.3, 1.0e6, 40.0e3, 40.0e3, 2.25e6, 25.0e6, 0.0, 1.0e3, 1.0e9)
-ADC_BITS, ADC_GAIN, ADC_VREF_V = 14, 1, 2.048      # config.h MCP3426_RESOLUTION_BITS / _GAIN, MCP3426_REFERENCE_V
+# config.h RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, RES_OPEN_V, RES_SHORT_V
+BOARD = ResBoard(3.3, 0.0, 10.0, (10.0e3, 100.0e3, 1.0e6), 3.05, 0.05)
 
 
-def code_to_volts(code: int, bits: int = ADC_BITS, gain: int = ADC_GAIN, vref_v: float = ADC_VREF_V) -> float:
-    """MCP3426::codeToVolts(), in float like the firmware: (float)code * vref / ((float)2^(bits-1) * gain)."""
-    return f32(f32(float(code) * f32(vref_v)) / f32(float(1 << (bits - 1)) * gain))
+def board_from_meta(res: dict | None) -> ResBoard:
+    """The board constants of a raw-capture session record ("res"), BOARD where one is missing."""
+    res = res or {}
+    return ResBoard(res.get("vdd_v", BOARD.vdd_v), res.get("offset_v", BOARD.offset_v),
+                    res.get("series_ohm", BOARD.series_ohm), tuple(res.get("pullup_ohm", BOARD.pullup_ohm)),
+                    res.get("open_v", BOARD.open_v), res.get("short_v", BOARD.short_v))
 
 
-def volts_to_code(volts: float, bits: int = ADC_BITS, gain: int = ADC_GAIN, vref_v: float = ADC_VREF_V) -> tuple:
-    """Inverse for synthetic data: (code clamped to the ADC range, saturated)."""
-    full = 1 << (bits - 1)
-    code = round(volts * full * gain / vref_v)
-    code = max(-full, min(full - 1, code))
-    return code, code in (full - 1, -full)
+def _pullup(rng: int, b: ResBoard) -> float:
+    return b.pullup_ohm[rng] + b.series_ohm
 
 
-def volts_for_resistance(sensor_ohm: float, gain: float, m: Model = MODEL) -> float | None:
-    if not (math.isfinite(sensor_ohm) and sensor_ohm > 0 and math.isfinite(gain) and gain > 0):
+def _ohm_for_volts(v: float, pullup: float, vcc: float) -> float:
+    if not (v > 0) or not (v < vcc) or not (pullup > 0):
+        return math.nan
+    return pullup * v / (vcc - v)
+
+
+def volts_for_ohm(sensor_ohm: float, rng: int, b: ResBoard = BOARD) -> float:
+    """The reading (offset included) on range rng for a sensor resistance; for synthetic data."""
+    p = _pullup(rng, b)
+    return b.vdd_v * sensor_ohm / (sensor_ohm + p) + b.offset_v
+
+
+def range_ohm(measured_v: float, rng: int, b: ResBoard = BOARD) -> float:
+    """resrange::rangeOhm(): NaN at a rail."""
+    if not math.isfinite(measured_v) or not 0 <= rng < len(b.pullup_ohm):
+        return math.nan
+    v = measured_v - b.offset_v
+    if not (v > b.short_v) or not (v < b.open_v):
+        return math.nan
+    return _ohm_for_volts(v, _pullup(rng, b), b.vdd_v)
+
+
+def best_range(volts, b: ResBoard = BOARD) -> int:
+    """resrange::bestRange(): the reading closest to Vcc/2; len(pullups) when nothing was read."""
+    n = len(b.pullup_ohm)
+    best, best_dist = n, 0.0
+    for r in range(n):
+        if r >= len(volts) or volts[r] is None or not math.isfinite(volts[r]):
+            continue
+        v = volts[r] - b.offset_v
+        dist = abs(v - b.vdd_v / 2)
+        if best == n or dist < best_dist or (dist == best_dist and v > b.vdd_v / 2):
+            best, best_dist = r, dist
+    return best
+
+
+def convert(measured_v: float, rng: int, b: ResBoard = BOARD) -> tuple | None:
+    """resrange::convert() -> (ohm, open, short), None when not valid. Open/short report the measurable limits."""
+    n = len(b.pullup_ohm)
+    if not math.isfinite(measured_v) or not 0 <= rng < n:
         return None
-    sensor_g = 1.0 / m.fixed_ohm + 1.0 / sensor_ohm
-    sensor_i = m.supply_v / m.fixed_ohm
-    ref_g = 1.0 / m.reference_top_ohm + 1.0 / m.reference_bottom_ohm
-    ref_i = m.supply_v / m.reference_top_ohm
-    diff_g = gain / m.differential_input_ohm_at_gain1
-    cm_g = 1.0 / m.common_mode_input_ohm
-    p_diag = sensor_g + diff_g + cm_g
-    n_diag = ref_g + diff_g + cm_g
-    det = p_diag * n_diag - diff_g * diff_g
-    if not (det > 0) or not math.isfinite(det):
-        return None
-    p_v = (sensor_i * n_diag + diff_g * ref_i) / det
-    n_v = (p_diag * ref_i + diff_g * sensor_i) / det
-    v = p_v - n_v + m.voltage_offset_v
-    return v if math.isfinite(v) else None
-
-
-def resistance_from_volts(volts: float, gain: float, m: Model = MODEL) -> tuple | None:
-    """-> (ohm, open_circuit, short_circuit) or None (firmware: resistanceFromVoltageDiff() returned false)."""
-    if not math.isfinite(volts) or not (m.minimum_ohm > 0) or not (m.maximum_ohm > m.minimum_ohm):
-        return None
-    vmin = volts_for_resistance(m.minimum_ohm, gain, m)
-    vmax = volts_for_resistance(m.maximum_ohm, gain, m)
-    if vmin is None or vmax is None or not vmax > vmin:
-        return None
-    if volts <= vmin:
-        return m.minimum_ohm, False, True
-    if volts >= vmax:
-        return m.maximum_ohm, True, False
-    diff_g = gain / m.differential_input_ohm_at_gain1
-    cm_g = 1.0 / m.common_mode_input_ohm
-    p_fixed = 1.0 / m.fixed_ohm + diff_g + cm_g
-    n_diag = 1.0 / m.reference_top_ohm + 1.0 / m.reference_bottom_ohm + diff_g + cm_g
-    sensor_i = m.supply_v / m.fixed_ohm
-    ref_i = m.supply_v / m.reference_top_ohm
-    num0 = sensor_i * (n_diag - diff_g) + ref_i * (diff_g - p_fixed)
-    det0 = p_fixed * n_diag - diff_g * diff_g
-    y = volts - m.voltage_offset_v
-    den = y * n_diag + ref_i
-    if not (den > 0) or not math.isfinite(den):
-        return None
-    g = (num0 - y * det0) / den
-    if not (g > 0) or not math.isfinite(g):
-        return None
-    ohm = 1.0 / g
-    return (ohm, False, False) if math.isfinite(ohm) else None
-
-
-def combine_resistance(front_ohm: float | None, back_ohm: float | None) -> float:
-    """firmware combineResistance(): log10 of the lower valid resistance, NaN without any."""
-    ok = [r for r in (front_ohm, back_ohm) if r is not None and math.isfinite(r) and r > 0]
-    return math.log10(min(ok)) if ok else math.nan
+    v = measured_v - b.offset_v
+    if rng + 1 == n and v >= b.open_v:
+        return _ohm_for_volts(b.open_v, _pullup(n - 1, b), b.vdd_v), True, False
+    if rng == 0 and v <= b.short_v:
+        return _ohm_for_volts(b.short_v, _pullup(0, b), b.vdd_v), False, True
+    ohm = range_ohm(measured_v, rng, b)
+    return (ohm, False, False) if math.isfinite(ohm) and ohm > 0 else None
 
 
 def capacitive_delta_pct(baseline_code: float | None, window_code: float | None) -> float:

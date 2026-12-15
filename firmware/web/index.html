@@ -800,11 +800,13 @@ function spans(rows,flag,ms){
   if(a!==null)out.push([a,b]);
   return out;
 }
-// ex: extra lines [{key,label,color}] on the same axis, labelled top right
+// ex: extra lines [{key,label,color,w,dash}] on the same axis (w = line width, default 1.6; dash = setLineDash), labelled
+// top right; drawn under the main line
 // win: x axis span in s, ending at the newest row; ticks show browser clock time (HH:MM)
 // bands: shaded spans [{flag,ms,color}] behind the lines; default = windows with a defrost request
 // floor0: never below 0 on the axis (values that cannot be negative, e.g. energy)
-function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=false){
+// mw: main line width; a wide main line (> 2) is drawn first and translucent, as a band under the extra lines
+function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=false,mw=1.6){
   const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
   const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
   const css=getComputedStyle(document.body);
@@ -838,11 +840,13 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=fal
     g.fillStyle=bd.color;g.globalAlpha=bd.alpha||.2;
     spans(rows,bd.flag,bd.ms).forEach(([a,b])=>g.fillRect(X(a),T,Math.max(1,X(b)-X(a)),h-T-B));});
   g.globalAlpha=1;
-  g.strokeStyle=color;g.lineWidth=1.6;g.beginPath();
-  pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+  const main=()=>{g.strokeStyle=color;g.lineWidth=mw;g.globalAlpha=mw>2?.3:1;g.lineJoin="round";g.beginPath();
+    pts.forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.globalAlpha=1;};
+  if(mw>2)main();
   ex.forEach((s,k)=>{if(ep[k].length<2)return;
-    g.strokeStyle=s.color;g.lineWidth=1.6;g.beginPath();
-    ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();});
+    g.strokeStyle=s.color;g.lineWidth=s.w||1.6;g.setLineDash(s.dash||[]);g.beginPath();
+    ep[k].forEach((r,i)=>{const x=X(r.uptime_s),y=Y(r[s.key]);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();g.setLineDash([]);});
+  if(mw<=2)main();
   g.restore();
 }
 // Heater energy since boot = each heater's exact on-time (CSV, ms since boot) x its power (/api/state), summed; the
@@ -886,7 +890,12 @@ async function drawCharts(get){   // get: fetch new rows first; else redraw from
     const rows=all.filter((r,i)=>r.uptime_s>=tEnd-win||(all[i+1]&&all[i+1].uptime_s>=tEnd-win));   // keep one row before the window so lines reach the left edge
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
     chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
-    chart($("c2"),rows,"res_log10","resistance (log10 Ω)",col("--warn"),null,[],win);
+    // each range's scan reading (thin lines) over the chosen, averaged value (wide grey band); where two ranges can
+    // both measure, their lines run together; a range at its rail has no line there
+    chart($("c2"),rows,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
+      [{key:"res_10k_log10",label:"10k",color:col("--ok"),w:1.6},   // solid / dashed / dotted: overlapping lines stay visible
+       {key:"res_100k_log10",label:"100k",color:col("--ice"),w:1.6,dash:[7,5]},
+       {key:"res_1m_log10",label:"1M",color:col("--warn"),w:1.8,dash:[2,4]}],win,null,false,7);
     chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
       [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
     energyChart(rows,win,col);
@@ -912,9 +921,15 @@ const RAW_FMT={   // value key -> [label, formatter]
   tank_pf:["tank",v=>v.toFixed(2)+" pF"],
   sensor_pf:["sensor",v=>v.toFixed(2)+" pF"],
   status:["STATUS",v=>v],
-  adc_code:["ADC code",v=>String(v)],
-  volts:["voltage",v=>(v*1000).toFixed(3)+" mV"],
+  volts:["voltage",v=>v.toFixed(3)+" V"],
+  pullup_ohm:["chosen range",v=>ohms(v)],
   ohm:["resistance",v=>ohms(v)],
+  ohm_10k:["scan 10k",v=>ohms(v)],
+  ohm_100k:["scan 100k",v=>ohms(v)],
+  ohm_1m:["scan 1M",v=>ohms(v)],
+  switches:["range switches",v=>v.toLocaleString("en-US")],
+  on_ms:["powered",v=>v+" ms per reading"],
+  interval_ms:["reading every",v=>(v/1000)+" s"],
 };
 function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(v)>=x[0]);return u?(v/u[0]).toPrecision(4)+" "+u[1]:v.toFixed(1)+" Ω";}
 // FDC2214 STATUS (datasheet 7.6.15): bit 11 ERR_WD, 10 ERR_AHW, 9 ERR_ALW, bit 3 CH0_UNREADCONV.
@@ -935,7 +950,7 @@ function renderRaw(r){
       if(k==="status"&&v!=null){const s=fdcStatus(v);kv.append(el("span",null,"STATUS"),el("b",s.cls,s.text));continue;}
       kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":RAW_FMT[k][1](v)));
     }
-    const flags=["saturated","open","short"].filter(k=>x.values[k]).map(k=>k==="saturated"?"ADC saturated":k+" circuit");
+    const flags=["open","short"].filter(k=>x.values[k]).map(k=>k+" circuit");
     if(flags.length)kv.append(el("span",null,"note"),el("b","warn",flags.join(", ")));
     const c2=el("td");c2.append(kv);
     const c3=el("td");

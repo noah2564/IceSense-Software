@@ -44,7 +44,7 @@ footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt
     <tr><td>MCU</td><td>ESP32-S3-DevKitC-1 v1.1, N8R8. <b>PSRAM must stay off</b>: heater driver on GPIO36 (octal-PSRAM pin), build fails if <code>BOARD_HAS_PSRAM</code>.</td></tr>
     <tr><td>USB</td><td>Flash and monitor on the <b>UART</b> port only. The native USB port (GPIO19/20) is driven by the J3 buffers.</td></tr>
     <tr><td>J1 sensor board</td><td>Wire1 (SDA 6 / SCL 5): FDC2214 <code>0x2B</code> (capacitive), LM75A <code>0x48</code>; FDC SD = GPIO4</td></tr>
-    <tr><td>Main / J2</td><td>Wire (SDA 2 / SCL 1): LM75A <code>0x48</code> on the main board, MCP3426 <code>0x68</code> (resistive) via J2</td></tr>
+    <tr><td>Main / J2</td><td>Wire (SDA 2 / SCL 1): LM75A <code>0x48</code>; J2 unused. Resistive 10k/100k/1M board: Out &rarr; ADC, Signal LOW = pull-up on (<code>PIN_RES_*</code>)</td></tr>
     <tr><td>J6 supply</td><td>1 GPIO3 (spare) &middot; 2 GND &middot; 3 Vin</td></tr>
     <tr><td>Outputs</td><td>Heaters main / cap PCB (own LM75A each) and relay: pins -1, not defined yet; status LED GPIO38</td></tr>
   </table>
@@ -70,7 +70,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
 
   <h2>Where settings live</h2>
   <table>
-    <tr><td><code>config.h</code></td><td>pins, I<sup>2</sup>C addresses, heaters (5/8/35 &deg;C), sampling, MCP3426/FDC2214 tuning, version</td></tr>
+    <tr><td><code>config.h</code></td><td>pins, I<sup>2</sup>C addresses, heaters (5/8/35 &deg;C), sampling, resistive pins/thresholds, FDC2214 tuning, version</td></tr>
     <tr><td><code>config_advanced.h</code></td><td>chip constants, protocol, console, web/login, WiFi, log, MQTT, status LED timing</td></tr>
     <tr><td><code>secrets.h</code></td><td>passwords, default WiFi and data server, MQTT on/off and broker, <code>SKIP_LOGIN</code> (git-ignored)</td></tr>
     <tr><td>NVS (web page)</td><td>baseline, detection parameters, relay enable, WiFi + <code>.local</code> name, data log, LED mode, console saving</td></tr>
@@ -96,7 +96,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <tr><th>Ticks</th><th></th></tr>
     <tr><td><i class="d" style="background:#22b35e"></i>1 green</td><td>No code active</td></tr>
     <tr><td><i class="d" style="background:#f2b705"></i>1 yellow</td><td>Saved WiFi not joined or MQTT down for &gt; 60 s</td></tr>
-    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some FDC reads failed, a temperature chip or MCP3426 fault</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some FDC reads failed, a temperature chip or resistance fault (short, not configured)</td></tr>
     <tr><td><i class="d" style="background:#f2b705"></i>3 yellow</td><td>Output test, log not writable, windows dropped, <code>SKIP_LOGIN</code></td></tr>
     <tr><td><i class="d" style="background:#e5322d"></i>1 red / 2 red</td><td>No capacitive samples / web page not uploaded</td></tr>
   </table>
@@ -108,7 +108,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <li><b>Diagnostics &rsaquo; Serial console</b>: everything the UART prints, kept over a crash or software reset. Boot shows one
       <i>ok</i>/<i>failed: reason</i> line per sensor. Opt-in saving to flash for runs you cannot watch.</li>
     <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
-      (green ok, red watchdog, orange amplitude), MCP3426 code / volts / ohm.</li>
+      (green ok, red watchdog, orange amplitude), resistance volts / range / ohm / 3-range scan.</li>
     <li><b>Output test</b>: a heater / the relay for 10 min (RAM; 35 &deg;C max kept). <b>Energy</b> = on-time &times; <code>HEATER_*_POWER_W</code>.</li>
     <li><b>Data</b>: <code>/api/history.csv</code> (75 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
       <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 75 min buffer), console <code>[server]</code>.</li>
@@ -122,11 +122,11 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
   <code>/api/console?from=</code> &middot; <code>POST /api/baseline</code> &middot; <code>/api/params</code> &middot; <code>/api/relay</code> &middot;
   <code>/api/manual</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
   <code>/api/led/identify</code> &middot; <code>/api/restart</code> &middot; <code>/api/server[/test|/defaults]</code> &middot;
-  <code>/api/phone-relay[/ack]</code> &middot; <code>/api/rawcap[/download]</code>. Details: <code>docs/architecture.md</code>. MQTT (1.1.0): off in <code>secrets.h</code>.</p>
+  <code>/api/phone-relay[/ack]</code> &middot; <code>/api/rawcap[/download]</code>. Details: <code>docs/architecture.md</code>. MQTT (1.2.0): off in <code>secrets.h</code>.</p>
 
   <div class="box warn"><b>Open items:</b> thresholds and thickness are placeholders until calibrated on the real evaporator;
   FDC2214 reference clock (43.4 MHz) is out of spec in single-channel mode (TODO in <code>config.h</code>); recheck the tank
-  L/C once the sensing plate is attached; resistive front-end channel not yet identified; LED colours not tuned by eye;
+  L/C once the sensing plate is attached; resistive board pins not set; LED colours not tuned by eye;
   MQTT has no LED fields; data-server upload and phone relay not yet run on the board.</div>
   <p style="margin-top:4pt">More: <code>README.md</code>, <code>docs/architecture.md</code>, <code>docs/outputs.md</code>, <code>CLAUDE.md</code> (decisions and gotchas).</p>
 </div>

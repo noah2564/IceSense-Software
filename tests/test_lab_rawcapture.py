@@ -148,15 +148,11 @@ def _define(text, name):
 
 def test_sensor_model_constants_match_the_firmware_config():
     cfg = open(os.path.join(ROOT, "firmware", "include", "config.h"), encoding="utf-8").read()
-    adv = open(os.path.join(ROOT, "firmware", "include", "config_advanced.h"), encoding="utf-8").read()
-    m = sm.MODEL
-    assert (m.supply_v, m.fixed_ohm, m.reference_top_ohm, m.reference_bottom_ohm, m.voltage_offset_v, m.minimum_ohm,
-            m.maximum_ohm) == tuple(_define(cfg, n) for n in (
-                "RES_VDD_V", "RES_R_FIXED_OHM", "RES_R_REF_TOP_OHM", "RES_R_REF_BOTTOM_OHM", "RES_VDIFF_OFFSET_V",
-                "RES_MIN_OHM", "RES_MAX_OHM"))
-    assert (m.differential_input_ohm_at_gain1, m.common_mode_input_ohm, sm.ADC_VREF_V) == tuple(
-        _define(adv, n) for n in ("MCP3426_ZIN_DIFF_OHM_X1", "MCP3426_ZIN_CM_OHM", "MCP3426_REFERENCE_V"))
-    assert (sm.ADC_BITS, sm.ADC_GAIN) == (_define(cfg, "MCP3426_RESOLUTION_BITS"), _define(cfg, "MCP3426_GAIN"))
+    b = sm.BOARD
+    assert (b.vdd_v, b.offset_v, b.series_ohm, b.open_v, b.short_v) == tuple(_define(cfg, n) for n in (
+        "RES_VDD_V", "RES_OFFSET_V", "RES_SERIES_OHM", "RES_OPEN_V", "RES_SHORT_V"))
+    pullups = re.search(r"#define\s+RES_PULLUP_OHMS\s+\{([^}]*)\}", cfg).group(1)
+    assert b.pullup_ohm == tuple(float(x) for x in pullups.split(","))
     main = open(os.path.join(ROOT, "firmware", "src", "main.cpp"), encoding="utf-8").read()
     assert "(ratio * ratio - 1.0) * 100.0" in main          # capacitiveDeltaPct(), mirrored by capacitive_delta_pct()
     assert math.isclose(sm.capacitive_delta_pct(100.0, sm.code_for_delta_pct(100.0, 25.0)), 25.0)
@@ -164,15 +160,16 @@ def test_sensor_model_constants_match_the_firmware_config():
 
 CPP = r"""
 #include <cstdio>
-#include "resistive_model.h"
+#include "resrange.h"
 int main() {
-  resistive_model::Model m{3.3, 1e6, 40e3, 40e3, 2.25e6, 25e6, 0.0, 1e3, 1e9};
-  for (int code = -8192; code < 8192; code += 97) {
-    const float v = ((float)code * 2.048f) / ((float)(1UL << 13) * 1);
-    resistive_model::Estimate e;
-    const bool ok = resistive_model::resistanceFromVoltageDiff(v, 1, m, e);
-    std::printf("%d %d %.17g %d %d\n", code, ok, ok ? e.resistanceOhm : 0.0, e.openCircuit, e.shortCircuit);
-  }
+  const resrange::Config c{3.3, 0.0, 10.0, {10.0e3, 100.0e3, 1.0e6}, 3, 3.05, 0.05};
+  for (int r = 0; r < 4; r++)
+    for (int mv = 0; mv <= 3300; mv += 7) {
+      const resrange::Reading x = resrange::convert(mv / 1000.0, (uint8_t)r, c);
+      std::printf("%d %d %d %.17g %d %d\n", r, mv, x.valid, x.valid ? x.ohm : 0.0, x.open, x.shortCircuit);
+    }
+  const double scans[4][3] = {{0.2, 1.5, 3.0}, {0.01, 0.3, 2.0}, {3.1, 3.1, 3.1}, {0.0, 0.0, 0.0}};
+  for (const auto& v : scans) std::printf("best %d\n", resrange::bestRange(v, c));
 }
 """
 
@@ -181,22 +178,26 @@ int main() {
 def test_python_resistive_model_matches_the_cpp_header(tmp_path):
     (tmp_path / "m.cpp").write_text(CPP)
     exe = str(tmp_path / "m")
-    subprocess.run(["g++", "-std=c++17", "-O0", f"-I{os.path.join(ROOT, 'firmware', 'lib', 'mcp3426')}",
+    subprocess.run(["g++", "-std=c++17", "-O0", f"-I{os.path.join(ROOT, 'firmware', 'lib', 'resrange')}",
                     str(tmp_path / "m.cpp"), "-o", exe], check=True)
-    n = 0
+    n, best = 0, []
     for line in subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split("\n")[:-1]:
-        code, ok, ohm, op, sh = line.split()
-        est = sm.resistance_from_volts(sm.code_to_volts(int(code)), 1)
-        assert (est is not None) == (ok == "1"), code
+        if line.startswith("best "):
+            best.append(int(line.split()[1]))
+            continue
+        r, mv, ok, ohm, op, sh = line.split()
+        est = sm.convert(int(mv) / 1000.0, int(r))
+        assert (est is not None) == (ok == "1"), (r, mv)
         if est:
             assert math.isclose(est[0], float(ohm), rel_tol=1e-12) and (int(est[1]), int(est[2])) == (int(op), int(sh))
             n += 1
-    assert n > 100
+    assert n > 1000
+    assert best == [sm.best_range(v) for v in ((0.2, 1.5, 3.0), (0.01, 0.3, 2.0), (3.1, 3.1, 3.1), (0.0, 0.0, 0.0))]
 
 
 # ---------------------------------------------------------------- replay
 BASE = 63_450_000.0
-DRY = sm.volts_to_code(sm.volts_for_resistance(10 ** 6.9, 1))[0]
+DRY_MV = round(sm.volts_for_ohm(10 ** 6.9, 2) * 1000)   # dry sensor on the 1M range (res0 mV, res1 = 2)
 
 
 def synthetic(step_at_s=100, total_s=200, pct=30.0, start_ms=50_000, spike_at=(), baseline=BASE, rate=1):
@@ -211,7 +212,7 @@ def synthetic(step_at_s=100, total_s=200, pct=30.0, start_ms=50_000, spike_at=()
         code = round(sm.code_for_delta_pct(BASE, pct)) if t >= step_at_s else round(BASE)
         if t in spike_at:
             code = round(sm.code_for_delta_pct(BASE, 500.0))
-        samples.append(rc.Sample(rc.FLAGS_ALL_OK, code, DRY, DRY, 21 * 256, 22 * 256))
+        samples.append(rc.Sample(rc.FLAGS_ALL_OK, code, DRY_MV, 2, 21 * 256, 22 * 256))
     blocks = [rc.Block(0xabcd, i // 60, 3, start_ms + i * period, 0, period, samples[i:i + 60])
               for i in range(0, len(samples), 60)]
     return rc.encode(meta, blocks)
@@ -289,5 +290,4 @@ def test_replay_of_the_golden_file_runs(tmp_path):
 
 
 def test_f32_matches_cpp_float():
-    assert sm.f32(63450001.0) == 63450000.0 and sm.code_to_volts(8191) == struct.unpack("<f", struct.pack(
-        "<f", 8191 * struct.unpack("<f", struct.pack("<f", 2.048))[0] / 8192))[0]
+    assert sm.f32(63450001.0) == 63450000.0 and sm.f32(0.1) == struct.unpack("<f", struct.pack("<f", 0.1))[0]

@@ -3,7 +3,7 @@
 // Rarely changed; the hardware and the tuning values are in config.h, which includes this file.
 
 // ---- Protocol (changing these breaks existing MQTT consumers)
-#define SCHEMA_VERSION            "1.1.0"   // schema/ice-sensing.schema.jsonc $id
+#define SCHEMA_VERSION            "1.2.0"   // schema/ice-sensing.schema.jsonc $id
 #define MQTT_TOPIC_PREFIX         "ice/v1"  // topics: <prefix>/<device_id>/<message_type>
 #define STATUS_INTERVAL_S         60      // MQTT status message period
 #define OUTQ_MAX                  20      // messages kept in RAM while offline (oldest dropped first)
@@ -51,13 +51,9 @@
 #define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heaters, console printf buffers
 #define CHIP_TEMP_INTERVAL_MS     1000UL  // ESP32 on-die temperature sensor read interval (internal_temp_c)
 
-// ---- MCP3426 chip constants (datasheet)
-#define MCP3426_REFERENCE_V       2.048   // internal reference, volts
-#define MCP3426_ZIN_DIFF_OHM_X1   2.25e6  // differential input impedance at PGA x1; the model divides by gain
-#define MCP3426_ZIN_CM_OHM        25.0e6  // common-mode impedance from each ADC input to ground
 
 // ---- FDC2214 timing and CONFIG register (0x1A, Table 7-35)
-#define FDC2214_CONVERSION_TIMEOUT_MS 20  // bounds sensor task latency so two 14-bit ADC reads fit under 100 ms
+#define FDC2214_CONVERSION_TIMEOUT_MS 20  // bounds sensor task latency (leaves room for resistance range switching)
 // ACTIVE_CHAN = CH0, SLEEP_MODE_EN = 0, reserved bit 12 = 1, SENSOR_ACTIVATE_SEL = 0 (full current), reserved
 // bit 10 = 1, REF_CLK_SRC (bit 9) = FDC2214_USE_EXTERNAL_CLKIN, INTB_DIS (bit 7) = 1, HIGH_CURRENT_DRV = 0,
 // reserved bits 5:0 = 000001.
@@ -116,8 +112,10 @@
 // heater_on_time_ms / cap_heater_on_time_ms: total on-time of that heater since boot, exact to the ms (the difference
 // of two rows of one boot = on-time between them, whatever the log interval; x heater power = energy).
 // Log rows written before fw 0.11.0 end at cap_temp_c (or earlier).
-#define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
-                       "res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms," \
-                       "cap_heater_on_time_ms\n"
+#define CSV_ROW_COLUMNS "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \
+                        "res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms," \
+                        "cap_heater_on_time_ms"
+#define CSV_ROW_HEADER CSV_ROW_COLUMNS "\n"
 #define LOG_CSV_HEADER     "boot,uptime_s,time_utc,trigger," CSV_ROW_HEADER
-#define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_HEADER
+// the chart history also has each range's resistance from the scan (chart only: not in the data log or the upload)
+#define HISTORY_CSV_HEADER "uptime_s," CSV_ROW_COLUMNS ",res_10k_log10,res_100k_log10,res_1m_log10\n"

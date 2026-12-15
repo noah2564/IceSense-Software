@@ -2,7 +2,7 @@
 
 ```
  ESP32-S3-DevKitC-1-N8R8 (works alone)             laptop, research phase only
- sensor task (core 1): Wire LM75A + MCP3426,       lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
+ sensor task (core 1): Wire LM75A, resist. ADC,    lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
    Wire1 FDC2214, heaters -> window (5 s) -> queue   lab/replay.py   re-run algorithm/icedetect.py on recorded data,
  main loop: icedetect -> state, thickness,                          fit mm_per_pct from reference measurements
    defrost request -> relay (default off)                  |
@@ -29,7 +29,8 @@ polls STATUS and disables INTB because its polarity is not confirmed.
 
 | Bus / signal | GPIO | Device or purpose |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | LM75A `0x48` (U5); via J2 pins 6/4: MCP3426 expected `0x68` (CH1 front, CH2 back) |
+| Wire SDA / SCL | 2 / 1 | LM75A `0x48` (U5); J2 (old MCP3426 board) unused |
+| Resistive board | -1 (TODO) | `PIN_RES_ADC` (Out), `PIN_RES_SIGNAL_10K/_100K/_1M` (LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
 | Main PCB heater | -1 | `PIN_HEATER_MAIN`, not defined yet (36 = BS107 driver on the current PCB); thermostat on the main-board LM75A |
@@ -51,22 +52,47 @@ This estimate does not need L or reference frequency. `deposit_pct`, `ice_pct`, 
 and must be calibrated against real data. The optional absolute capacitance conversion remains disabled until tank
 values are known.
 
-The resistive front end is now modeled as 3.3 V through 1 MOhm to each sensor node, with the sensor on the low side
-to ground and a shared 40 kOhm / 40 kOhm midpoint reference. MCP3426 CH1 (code channel 0) reads front node minus
-reference; CH2 (code channel 1) reads back node minus reference. Both are sampled one-shot at 14-bit / 60 SPS and
-reported as `res-1` and `res-2`. Firmware averages differential voltage per window and performs one log-domain
-bisection inversion per side using the divider plus MCP3426 differential/common-mode input impedances. The detector
-uses the lower side resistance as `res_log10`; this side-combination rule is explicitly provisional.
+The resistive front end is the multi-range board (no MCP3426). The sensor goes from Sens to GND. Pull-ups R1 10k,
+R2 100k and R3 1M go from +3.3 V to Sens, each through a BS250 P-MOSFET. Each gate is pulled up (70k) and pulled low
+by an LM339 that compares Signal/2 (1k/1k) against SET = 1.0 V, so **Signal LOW = that pull-up on**. A floating Signal
+reads low, so all three are on until `setup()` drives the pins (`resPinsInit()`, its first call). U1A (MCP6002
+follower) drives Sens to Out -> an ESP32 ADC pin:
 
-Above about 10 MOhm, inferred resistance is approximate because MCP3426 input impedance and tolerance matter; treat
-that range as dry. The supply is nominally 3.3 V until measured. Bring-up should substitute known 100 kOhm, 1 MOhm,
-and 10 MOhm resistors for both sensors and tune the input-impedance model only if those measurements disagree.
+$$V = V_{cc}\,\frac{R_s}{R_s+R_{pullup}} \quad\Rightarrow\quad R_s = R_{pullup}\,\frac{V}{V_{cc}-V}$$
+
+Each reading (`resSample()`, every `RES_MEASURE_INTERVAL_MS` = 2 s) is:
+
+1. **Scan:** 10k, 100k, 1M in turn: on, `RES_SETTLE_MS` (10 ms), read (16 averaged `analogReadMilliVolts`). Each
+   range's value (`resrange::rangeOhm`, blank when its reading is at a rail: <= `RES_SHORT_V` or >= `RES_OPEN_V`)
+   goes to the chart history (`res_10k_log10`, `res_100k_log10`, `res_1m_log10`) and `/api/raw` (`ohm_10k`...).
+2. **Choose** (`resrange::bestRange`): the range whose reading is closest to Vcc/2, where the divider resolves
+   resistance best (dV/dlnR = V (Vcc - V) / Vcc peaks there). The choice changes where the sensor equals the
+   geometric mean of two pull-ups: 31.6 k and 316 k, the T1/T2 of the design curves, so the chosen reading always
+   sits between ~0.79 V and ~2.51 V (except below 3.2 k / above 3.2 M). No hysteresis is needed: nothing stays
+   switched between readings. Ties (every range saturated by an open sensor) go to the larger pull-up above Vcc/2.
+3. **Average:** that range again (it is still on when it is 1M, else re-selected + settled), `RES_FINAL_READS` (4)
+   reads averaged -> `res_log10`, the value detection, the log, the server and MQTT use.
+4. All pull-ups off.
+
+The sensor is powered only during a reading: DC through a wet sensor corrodes the plating. ~35-45 ms on per 2 s,
+~2 % duty instead of 100 %. A window with no new reading (window <= interval) reuses the last one while it is at
+most `RES_HOLD_MS` (3 intervals) old. Current always flows the same way (sensor to GND); reversing it would need
+hardware. At most one Signal is LOW at a time. A window averages log10 R (`res_log10` = geometric mean), not volts.
+
+The page's resistance chart draws the chosen value as a wide translucent band and the three scan values as thin
+lines over it (10k solid, 100k dashed, 1M dotted): where two ranges can both measure, their lines should run
+together; a range at its rail has no line there. The scan columns are only in `/api/history.csv` (RAM, 30 min),
+not in the data log, the upload or MQTT.
+
+The ESP32-S3 ADC (12 dB) saturates near 3.1 V, so the 1M range ends at `RES_OPEN_V` 3.05 V = ~12 MOhm. At or above
+that is open circuit (dry, not a health fault). The design curves' 100 MOhm at 3.27 V is out of reach. At or below
+`RES_SHORT_V` 0.05 V on 10k (~150 ohm) is a short (degrades health). The ADC pin should be ADC1 (GPIO1..10): ADC2
+reads fail while WiFi runs.
 
 ## Hardware TODOs
+- Wire the resistive board and set `PIN_RES_ADC` (an ADC1 pin) and `PIN_RES_SIGNAL_*` in `config.h` (all -1 now).
 - Measure the board 3.3 V supply and replace the nominal `RES_VDD_V` value.
-- Verify CH1/front and CH2/back wiring of the MCP3426 (`0x68`, `MCP3426_I2C_ADDRESS`).
-- Validate the front/back combination rule: firmware currently selects the lower resistance as the wetter side.
-- Validate the MCP3426 input-impedance model with known resistors, particularly above 10 MOhm.
+- Check known resistors (1k, 47k, 470k, 4.7M) and set `RES_OFFSET_V`; on the chart, check the three range lines agree.
 - Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. Current values in `config.h` are first estimates (L 18.5 uH, C 39 pF); confirm the drive amplitude (1.2-1.8 Vpk) on a scope.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
 - Verify the FDC2214 INTB polarity. Firmware polls STATUS instead of relying on INTB.
@@ -124,10 +150,10 @@ LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 3
 MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
 `GET /api/raw` (Diagnostics tab, polled every 0.5 s while open): the latest single sample of each sensor, not averaged:
-`sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res_front`, `res_back`, each with `name`, `part` (chip, bus,
+`sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res`, each with `name`, `part` (chip, bus,
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
 reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
-register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; MCP3426 `adc_code`, `volts`, `ohm` (divider model), `saturated`, `open`, `short`.
+register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; resistive board `volts` (ADC, last sample), `pullup_ohm` (range in use), `ohm`, `ohm_10k`/`ohm_100k`/`ohm_1m` (the scan, null at a rail), `open`, `short`, `switches` (changes of the chosen range since boot), `on_ms` (sensor powered in the last reading), `interval_ms`.
 `GET/POST /api/rawcap`, `GET /api/rawcap/download?session=` (on-demand raw capture, Diagnostics tab, polled every 2 s while
 open): fields, actions and error codes in `schema/rawcapture-format.md` ("Board web API"); uploaded to `<url>/api/raw.php`.
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.

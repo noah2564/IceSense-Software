@@ -17,11 +17,12 @@ Per session and window (like the firmware's sensorTick()/processWindow()):
     session's window_s, else 2); --window must be a multiple of the capture period (times --decimate);
   * --decimate N keeps every Nth sample (as if captured at rate / N);
   * --agg mean (firmware: running mean, stored as float), median, or trimmed (mean without the lowest and
-    highest --trim fraction, default 0.1 each side) of the valid cap codes and of each ADC channel's volts;
+    highest --trim fraction, default 0.1 each side) of the valid cap codes and of log10 ohm;
   * cap_delta_pct = ((baseline / cap) ^ 2 - 1) * 100 (capacitiveDeltaPct()), baseline = the session's
     cap.baseline_counts, or --baseline auto (mean of the valid cap codes of the first --baseline-s seconds of
     each session), or a number;
-  * res_log10 = log10 of the lower of the two channel resistances (resistive model, lab/sensor_model.py);
+  * res_log10 = from each sample's res0 (mV) on range res1 with the session's board constants
+    (lib/resrange mirror, lab/sensor_model.py);
   * detection parameters: the session's params (the board's at capture start) or the defaults with
     --defaults, then --set NAME=VALUE overrides.
 Windows without any sample (lost blocks, gaps) are skipped.
@@ -168,9 +169,7 @@ def windows(sess: Session, opt: Options):
 
 
 def replay_session(sess: Session, opt: Options) -> list:
-    meta_res = sess.meta.get("res") or {}
-    bits, gain, vref = meta_res.get("bits", sm.ADC_BITS), meta_res.get("gain", sm.ADC_GAIN), \
-        meta_res.get("vref_v", sm.ADC_VREF_V)
+    board = sm.board_from_meta(sess.meta.get("res"))
     params = make_params(opt.overrides, None if opt.defaults else sess.meta.get("params"))
     det = Detector(params)
     base = session_baseline(sess, opt)
@@ -179,13 +178,14 @@ def replay_session(sess: Session, opt: Options) -> list:
         caps = [s["cap"] for s in ss if s["cap"] is not None]
         cap = aggregate(caps, opt.agg, opt.trim)
         cap_pct = sm.capacitive_delta_pct(base, cap) if cap is not None else math.nan
-        ohms = []
-        for ch in ("res0", "res1"):
-            v = aggregate([sm.code_to_volts(s[ch], bits, gain, vref) for s in ss if s[ch] is not None],
-                          opt.agg, opt.trim)
-            est = sm.resistance_from_volts(v, gain) if v is not None else None
-            ohms.append(est[0] if est else None)
-        res = sm.combine_resistance(*ohms)
+        logs = []   # res0 = mV of the chosen range, res1 = its index; window = aggregate of log10 ohm (firmware: mean)
+        for s in ss:
+            if s["res0"] is not None and s["res1"] is not None:
+                est = sm.convert(s["res0"] / 1000.0, s["res1"], board)
+                if est:
+                    logs.append(math.log10(est[0]))
+        res = aggregate(logs, opt.agg, opt.trim)
+        res = math.nan if res is None else res
         temps = [s["t0"] / 256.0 for s in ss if s["t0"] is not None]
         out = det.step(cap_pct, res)
         last = ss[-1]

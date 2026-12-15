@@ -21,7 +21,7 @@ that sensor tick, not a mean. Fields per sample:
 |---|---|---|
 | `flags` | u8 | bit field, below |
 | `cap` | u32 | FDC2214 DATA_CH0 28-bit code (no error bits) |
-| `res0`, `res1` | i16 | MCP3426 output codes, channel front / back |
+| `res0`, `res1` | i16 | resistive board (fw 0.11.0): `res0` = ADC mV of the chosen pull-up range (mean of the final reads, before `offset_v`), `res1` = that range's index into `res.pullup_ohm`; the latest reading (measured every 2 s), both ok bits = it succeeded |
 | `t0`, `t1` | i16 | LM75A temperature in 1/256 C (= `round(temp_c * 256)`): t0 main PCB (`temp_c`), t1 sensor board (`cap_temp_c`); latest reading |
 
 CSV export (lab/rawcapture.py and the server, identical bytes; tests/data/rawcapture_golden.csv):
@@ -31,7 +31,7 @@ value / 256 with 4 decimals, trailing zeros and "." removed (ties round half to 
 steps, so it never rounds).
 
 Flags: bit0 `cap_ok`, bit1 `cap_amplitude_warning`, bit2 `res0_ok`, bit3 `res1_ok`, bit4 `t0_ok`, bit5 `t1_ok`,
-bit6 `heater_on` (either heater driven: main PCB or capacitive PCB), bit7 `res_saturated` (either channel).
+bit6 `heater_on` (either heater driven: main PCB or capacitive PCB), bit7 `res_saturated` (resistance open or short).
 
 A field whose `*_ok` flag is clear is NOT valid. Its stored value is then the previous sample's stored value
 (delta 0); in a keyframe it is 0. Decoders print it as empty.
@@ -66,7 +66,8 @@ Payload = UTF-8 JSON object, no trailing newline, at most 4096 bytes:
  "rate_hz":1,"period_ms":1000,"block_samples":60,"window_s":2,
  "cap":{"chip":"FDC2214","rcount":24748,"settlecount":10,"clock_dividers":4097,"fref_hz":43400000,
         "tank_l_uh":18.5,"tank_c_pf":39.0,"baseline_counts":12345678.0},
- "res":{"chip":"MCP3426","bits":14,"gain":1,"vref_v":2.048},
+ "res":{"board":"autorange","res0":"mv","res1":"range","pullup_ohm":[10000,100000,1000000],"series_ohm":10,
+        "vdd_v":3.3,"offset_v":0,"open_v":3.05,"short_v":0.05},
  "temp":{"chip":"LM75A","lsb_c":0.00390625},
  "params":{"ice_pct":20.0,"confirm_windows":3}}
 ```

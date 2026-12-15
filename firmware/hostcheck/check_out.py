@@ -1,5 +1,5 @@
 """Checks what the host run of the real firmware did. Exit code 1 on any failure."""
-import json, sys, collections
+import json, re, sys, collections
 from jsonschema import Draft202012Validator
 
 fails = []
@@ -22,13 +22,19 @@ check(all(t.rsplit("/", 1)[1] == m["message_type"] and t.split("/")[2] == m["dev
 check([m["seq"] for _, m, _ in msgs] == list(range(len(msgs))), "seq strictly increasing from 0")
 tel = [m for _, m, _ in msgs if m["message_type"] == "telemetry"]
 check(290 <= len(tel) <= 330, f"about one telemetry message per 2 s window ({len(tel)})")
-res_channels = [c for c in tel[-1]["telemetry"]["channels"] if c["channel_id"] in ("res-1", "res-2")]
-check(len(res_channels) == 2 and all("voltage_v" in c["resistive"] and
-    "resistance_ohm" in c["resistive"] and "log10_resistance" in c["resistive"] for c in res_channels),
-    "front and back resistive channels report differential voltage, inferred resistance and log10")
-if len(res_channels) == 2:
-    check(res_channels[0]["resistive"]["resistance_ohm"] < res_channels[1]["resistive"]["resistance_ohm"],
-        "combined resistive feature uses the lower-resistance (wetter) side")
+res_channels = [c for c in tel[-1]["telemetry"]["channels"] if c["kind"] == "resistive"]
+check([c["channel_id"] for c in res_channels] == ["res-1"] and all(k in res_channels[0]["resistive"] for k in
+      ("voltage_v", "pullup_ohm", "resistance_ohm", "log10_resistance")),
+      "one resistive channel (res-1) with voltage, pull-up in use, resistance and log10")
+# auto-range: the trace spans ~37 kOhm .. ~9 MOhm, so the 100k and the 1M pull-up are both used
+pulls = collections.Counter(c["resistive"]["pullup_ohm"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1")
+check(pulls[100000] > 0 and pulls[1000000] > 0, f"chosen range was 100k and 1M at times ({dict(pulls)})")
+logs = [c["resistive"]["log10_resistance"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1"]
+trace = [float(l.split(",")[2]) for l in open("trace.csv")]
+check(abs(min(logs) - min(trace)) < 0.1 and abs(max(logs) - max(trace)) < 0.1,
+      f"resistance follows the trace across ranges (log10 {min(logs):.2f}..{max(logs):.2f}, trace {min(trace):.2f}..{max(trace):.2f})")
+check(not any(c.get("quality", {}).get("status") == "bad" for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1"),
+      "no resistive window without a usable sample")
 status = next((m["status"] for _, m, _ in msgs if m["message_type"] == "status"), None)
 cap_status = next((s for s in status["sensors"] if s["channel_id"] == "cap-1"), {}) if status else {}
 check(cap_status.get("baseline_valid") is False, "persisted zero baseline is reported invalid after reboot")
@@ -62,13 +68,14 @@ check(abs(state_at(12).get("internal_temp_c", 0) - 41.25) <= 0.06, "chip tempera
 check(status and status["system"].get("internal_temp_c") is not None, "chip temperature in the MQTT status")
 check(state_at(12).get("cap_temp_c") is not None, "capacitive (sensor-board LM75A) temperature in /api/state")
 raw = {x["id"]: x for x in json.loads(find(12, "GET", "/api/raw")[5])["sensors"]}
-check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"] and all(x["ok"] for x in raw.values()),
-      "/api/raw lists all six sensors, all read fine")
+check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res"] and all(x["ok"] for x in raw.values()),
+      "/api/raw lists all five sensors, all read fine")
 check("amplitude_warning" not in raw["cap"]["values"], "no FDC amplitude warning flagged without one")
 check(raw["temp_main"]["values"]["temp_c"] is not None and raw["cap"]["values"]["code"] > 0
       and raw["cap"]["values"]["freq_hz"] > 0 and raw["cap"]["values"]["status"] == "0x0008"
-      and raw["res_front"]["values"]["ohm"] > 0 and raw["res_back"]["values"]["adc_code"] is not None,
-      "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC code, ohms)")
+      and raw["res"]["values"]["ohm"] > 0 and raw["res"]["values"]["volts"] > 0
+      and raw["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000),
+      "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC volts, pull-up, ohms)")
 check(find(12, "GET", "/api/raw", "noauth")[4] == "401", "/api/raw needs login")
 check(any(m["status"]["system"].get("cap_temp_c") is not None for _, m, _ in msgs if m["message_type"] == "status"),
       "capacitive temperature in a later MQTT status (the boot one comes before the first read)")
@@ -99,9 +106,15 @@ check(s450["state_name"] == "ice" and s450["thickness_calibrated"] is False, "st
 s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
 hist_cols = ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,"
-             "chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms")
+             "chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms,"
+             "res_10k_log10,res_100k_log10,res_1m_log10")
 csv = find(630, "GET", "/api/history.csv")[5]
-check(csv.startswith(hist_cols), "history CSV has the agreed columns (same order as the data log)")
+check(csv.startswith(hist_cols), "history CSV has the agreed columns (data log order, then the three scan columns)")
+scan_rows = [l.split(",") for l in csv.split(" ")[1:] if l]
+with_scan = [r for r in scan_rows if any(r[16:19])]
+check(len(with_scan) > 0.8 * len(scan_rows) and all(r[8] and abs(float(x) - float(r[8])) < 0.1 for r in with_scan for x in r[16:19] if x)
+      and {sum(1 for x in r[16:19] if x) for r in with_scan} >= {2, 3},
+      f"chart history has each range's scan value next to the chosen one, and they agree ({len(with_scan)} of {len(scan_rows)} windows)")
 def hist_uptimes(text): return [float(l.split(",")[0]) for l in text.split(" ")[1:] if l]
 full = hist_uptimes(csv)
 since = find(630, "GET", "/api/history.csv?since=600")[5]
@@ -148,7 +161,9 @@ check(recs and all(r.get("chip_temp_c") for r in recs), "chip temperature in eve
 check(recs and all(r.get("cap_temp_c") for r in recs), "capacitive temperature in every data log record")
 check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
 periodic = [float(r["uptime_s"]) for r in recs if r["trigger"] == "periodic"]
-gaps = [b - a for a, b in zip(periodic, periodic[1:])]
+changes = [float(r["uptime_s"]) for r in recs if r["trigger"] == "change"]
+# a change record on the window where a periodic one was due takes its place: skip gaps with a change inside
+gaps = [b - a for a, b in zip(periodic, periodic[1:]) if not any(a < c < b for c in changes)]
 check(len(periodic) > 50 and all(10 <= g <= 12.1 for g in gaps), f"periodic log records every 10 s ({len(periodic)} records)")
 changes = [r for r in recs if r["trigger"] == "change"]
 check(len(changes) >= 6 and {"frost", "ice", "melting"} <= {r["state_name"] for r in changes},
@@ -209,6 +224,10 @@ check(s12["sta_connected"] and s12["sta_ip"] == "192.168.1.50" and s12["hostname
 forget = json.loads(posts("/api/wifi", 18)[0][5])["net"]
 check(forget["sta_ssid"] == "" and forget["sta_status"] == "not configured", "network can be forgotten")
 serial = open("err.log", encoding="utf-8", errors="replace").read()
+duty = re.search(r"resistance duty: ticks=(\d+) measurements=(\d+) left_on=(\d+)", serial)
+ticks, meas, left_on = map(int, duty.groups()) if duty else (0, 0, -1)
+check(left_on == 0 and ticks > 6000 and abs(meas - ticks / 20) <= ticks / 200,
+      f"resistive sensor powered only while measured: {meas} measurements in {ticks} ticks (one per 2 s), never left on")
 check("own access point" in serial and "other network    : \"FactoryNet\"" in serial and "line3-evap.local" in serial
       and "factory-secret-9" not in serial, "serial shows the WiFi setup (access point, network, .local name), never the password")
 # ---- data server upload (lib/serverlink + the upload task; fake server in stubs/HTTPClient.h, scripted by harness.cpp)
