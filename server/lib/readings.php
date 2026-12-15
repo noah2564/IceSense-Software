@@ -526,14 +526,14 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
 {
     $bucket = max(1000, (int)ceil(max(1, $to - $from) / max(10, $points)));
     // dh/dc: each heater's on-time since the previous reading of the same boot (the boards count it since boot,
-    // exact to the ms); x the power stored with the reading = energy in mJ. A boot's first reading in the range has
-    // no previous one, so on-time before it is left out (at most one row interval).
+    // exact to the ms). A boot's first reading in the range has no previous one, so on-time before it is left out
+    // (at most one row interval). Energy = that raw on-time x the device's NEWEST reported power (heater_power()),
+    // never the power stored with each old reading: a corrected wattage in config.h recalculates all data (user).
     $st = rdb()->prepare(
         'WITH r AS (
              SELECT ts, thickness_mm, cap_delta_pct, cap_counts, res_log10, temp_c, chip_temp_c, cap_temp_c,
                     res_10k_log10, res_100k_log10, res_1m_log10,
                     heater_on, cap_heater_on, relay_on, defrost_request, heater_on_time_ms, cap_heater_on_time_ms,
-                    heater_power_w, cap_heater_power_w,
                     MAX(0, heater_on_time_ms - LAG(heater_on_time_ms) OVER w) AS dh,
                     MAX(0, cap_heater_on_time_ms - LAG(cap_heater_on_time_ms) OVER w) AS dc
                FROM readings WHERE device_id = :d AND ts >= :f2 AND ts < :t
@@ -544,10 +544,8 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
                 AVG(res_1m_log10) AS res1m, AVG(temp_c) AS temp, AVG(chip_temp_c) AS chip, AVG(cap_temp_c) AS captemp,
                 MAX(heater_on) AS heater, MAX(cap_heater_on) AS capheater, MAX(relay_on) AS relay,
                 MAX(defrost_request) AS defrost, COUNT(*) AS n,
-                SUM(dh) AS dh, SUM(dc) AS dc, SUM(dh * heater_power_w) AS eh, SUM(dc * cap_heater_power_w) AS ec,
-                COUNT(heater_on_time_ms) AS nh, COUNT(cap_heater_on_time_ms) AS nc,
-                COUNT(heater_on_time_ms * heater_power_w) AS neh,
-                COUNT(cap_heater_on_time_ms * cap_heater_power_w) AS nec
+                SUM(dh) AS dh, SUM(dc) AS dc,
+                COUNT(heater_on_time_ms) AS nh, COUNT(cap_heater_on_time_ms) AS nc
            FROM r GROUP BY k ORDER BY k');
     $st->bindValue(':f1', $from, PDO::PARAM_INT);
     $st->bindValue(':f2', $from, PDO::PARAM_INT);
@@ -561,7 +559,8 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
     $gap  = max(3 * $bucket, 180000);
     $prev = null;
     $rows = 0;
-    $sum  = ['dh' => 0, 'dc' => 0, 'eh' => 0.0, 'ec' => 0.0, 'nh' => 0, 'nc' => 0, 'neh' => 0, 'nec' => 0];
+    [$pm, $pc] = heater_power($dev);                       // W, null = never reported (not fitted)
+    $sum  = ['dh' => 0, 'dc' => 0, 'nh' => 0, 'nc' => 0];
     $cum  = [];                                           // cumulative energy (mJ) after each bucket
     foreach ($st as $r) {
         $t = (int)$r['t'];
@@ -574,22 +573,36 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
         $out['t'][] = $t / 1000;
         foreach ($keys as $k) $out[$k][] = $r[$k] === null ? null : round((float)$r[$k], 4);
         foreach ($sum as $k => $_) $sum[$k] += (float)($r[$k] ?? 0);
-        $cum[] = $sum['eh'] + $sum['ec'];
+        $cum[] = $sum['dh'] * ($pm ?? 0) + $sum['dc'] * ($pc ?? 0);   // ms x W = mJ
         $prev = $t;
         $rows += (int)$r['n'];
     }
     // Energy line: Wh used by both heaters since the start of the range; none without any power and on-time.
-    $haveE = $sum['neh'] + $sum['nec'] > 0;
+    $haveE = ($pm !== null && $sum['nh'] > 0) || ($pc !== null && $sum['nc'] > 0);
     $out['energy'] = array_map(fn($v) => $haveE && $v !== null ? round($v / 3.6e6, 7) : null, $cum);
     $out['bucket_ms'] = $bucket;
     $out['rows'] = $rows;
     // Totals in the range: on-time (ms) and energy (Wh) per heater; null = no count / no power in the range.
-    $eh = $sum['neh'] ? round($sum['eh'] / 3.6e6, 7) : null;
-    $ec = $sum['nec'] ? round($sum['ec'] / 3.6e6, 7) : null;
+    $eh = $pm !== null && $sum['nh'] ? round($sum['dh'] * $pm / 3.6e6, 7) : null;
+    $ec = $pc !== null && $sum['nc'] ? round($sum['dc'] * $pc / 3.6e6, 7) : null;
+    $out['power_w'] = ['heater' => $pm, 'cap_heater' => $pc];   // the powers used above
     $out['on_time'] = ['heater' => $sum['nh'] ? (int)$sum['dh'] : null, 'cap_heater' => $sum['nc'] ? (int)$sum['dc'] : null];
     $out['energy_wh'] = ['heater' => $eh, 'cap_heater' => $ec,
                          'total' => $eh === null && $ec === null ? null : round(($eh ?? 0) + ($ec ?? 0), 7)];
     return $out;
+}
+
+/** Each heater's newest reported power (W) for a device: [main, capacitive], null = never reported. */
+function heater_power(string $dev): array
+{
+    $st = rdb()->prepare(
+        'SELECT (SELECT heater_power_w FROM readings WHERE device_id = :a AND heater_power_w IS NOT NULL
+                  ORDER BY ts DESC LIMIT 1),
+                (SELECT cap_heater_power_w FROM readings WHERE device_id = :b AND cap_heater_power_w IS NOT NULL
+                  ORDER BY ts DESC LIMIT 1)');
+    $st->execute([':a' => $dev, ':b' => $dev]);
+    $r = $st->fetch(PDO::FETCH_NUM) ?: [null, null];
+    return [$r[0] === null ? null : (float)$r[0], $r[1] === null ? null : (float)$r[1]];
 }
 
 /**

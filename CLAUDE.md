@@ -12,7 +12,8 @@
   starts LOW = on); host check stub records `levelAtOutput` and fails on an on-glitch. Driver needs a pull-up.
   Thermostat (user, 2026-12-15: "turn off at 35 C"): on below 32, off at >= 35, hard max 40 (`#ifndef`; .harness1
   builds with the old 5/8/35 because its scenario is timed on them). HEATER_FORCE_OFF was added and reverted the same day.
-  Powers `HEATER_*_POWER_W` 48 W each (user: "around 24 V and 2 A", my reading = per heater, not measured).
+  Powers `HEATER_*_POWER_W`: main 10 W, capacitive 6 W (user, 2026-12-15). Only on-time is ever stored; energy is
+  computed when shown with the current power (page from /api/state power_w, server from the newest batch power).
   `config.h` keeps a generic `#error` for a heater pin on GPIO33-37 (octal PSRAM) with `BOARD_HAS_PSRAM`.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
@@ -392,8 +393,9 @@
   boot (from the history CSV on-times x `power_w`) with heater-on spans shaded (`spans()`: edges from the on-time deltas,
   exact; `chart()` got `bands` + `floor0` params; default band = defrost request), legend `#eLeg` (flex-wrap for phones).
 - Server: power stored per reading (REAL columns, in `READING_COLUMNS_V2`, now a name => type map; 400 outside 0-10000 W).
-  `chart_series()` computes per-reading on-time deltas with `LAG() OVER (PARTITION BY boot ORDER BY uptime_ms)`, x power
-  -> `series.energy` (Wh since range start, cumulative per bucket) and totals `on_time` / `energy_wh` (replaced
+  `chart_series()` computes per-reading on-time deltas with `LAG() OVER (PARTITION BY boot ORDER BY uptime_ms)`, x the
+  device's NEWEST power for all rows (`heater_power()`, user 2026-12-15: keep raw time, convert with the current
+  wattage; powers now 10 W main / 6 W cap; series.php `power_w`) -> `series.energy` (Wh since range start, cumulative per bucket) and totals `on_time` / `energy_wh` (replaced
   `heater_on_time()`). Dashboard: "Heater energy in range" tile, chart `c-energy` (uPlot, y from 0, `drawEnergyBands`
   in `drawClear`: main = `--series-2`, cap = `--series-3`, MAX per bucket), totals text `#energy-total`; export appends
   `heater_power_w,cap_heater_power_w` after `time_source`.

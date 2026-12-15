@@ -180,8 +180,10 @@ cap_heater_on_time_ms,device_id,time_source,heater_power_w,cap_heater_power_w
 (empty for older boards and for outputs whose pin is not defined). `*_on_time_ms` = ms the heater was on since the
 board's boot, exact: newest minus oldest value of one boot = on-time in between; times the heater power = energy. The
 dashboard adds that up per boot for the chosen range (time before a boot's first reading in the range is left out).
-Energy = that on-time x the power (W) the board sent with the batch (`heater_power_w`, `cap_heater_power_w`, stored with
-each reading, last two export columns; 400 outside 0-10000 W). `api/series.php` returns `on_time` (ms), `energy_wh`
+Energy = that raw on-time x the device's NEWEST reported power (W) (`heater_power_w`, `cap_heater_power_w` of its
+latest batches), applied to all its data: a corrected wattage on the board recalculates old ranges too. The power is
+still stored with each reading (last two export columns; 400 outside 0-10000 W), but only the newest is used.
+`api/series.php` returns it as `power_w`. `api/series.php` returns `on_time` (ms), `energy_wh`
 (`heater`, `cap_heater`, `total`) and `series.energy` (Wh used since the range start, per bucket). An existing
 database gets the six new columns on the first request after the update (`PRAGMA user_version` 2).
 

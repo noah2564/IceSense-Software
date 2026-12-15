@@ -513,8 +513,9 @@ def test_heater_on_time_in_range(srv):
     st, _, j = srv.web.json("GET", f"api/series.php?device={dev}")
     # boot 3: 3.5 s; boot 4: 2.001 s (its 0.4 s before the first reading is left out); cap: boot 4 only, 0
     assert j["on_time"] == {"heater": 3500 + 2001, "cap_heater": 0}
-    # energy = each boot's on-time x the power its batches sent: 3.5 s x 0.2 W + 2.001 s x 0.5 W = 1.7005 J
-    assert j["energy_wh"] == {"heater": round(1.7005 / 3600, 7), "cap_heater": 0.0, "total": round(1.7005 / 3600, 7)}
+    # energy = all raw on-time x the NEWEST power (boot 4: 0.5 W main, 1 W cap): 5.501 s x 0.5 W = 2.7505 J
+    assert j["energy_wh"] == {"heater": round(2.7505 / 3600, 7), "cap_heater": 0.0, "total": round(2.7505 / 3600, 7)}
+    assert j["power_w"] == {"heater": 0.5, "cap_heater": 1.0}
     s = j["series"]
     line = [v for v in s["energy"] if v is not None]
     assert line == sorted(line) and line[-1] == j["energy_wh"]["total"]           # cumulative over the range
@@ -527,6 +528,21 @@ def test_heater_on_time_in_range(srv):
     assert [r["heater_on_time_ms"] for r in rows_ if r["boot"] == "3"] == ["0", "1500", "3500", "3500"]
     assert {r["relay_on"] for r in rows_} == {""} and rows_[-1]["cap_heater_on_time_ms"] == "0"
     assert (rows_[0]["heater_power_w"], rows_[0]["cap_heater_power_w"], rows_[-1]["cap_heater_power_w"]) == ("0.2", "", "1")
+
+
+def test_energy_uses_the_newest_power_for_all_data(srv):
+    """Only the raw on-time counts: energy = on-time x the device's NEWEST reported power, also for older readings
+    (a corrected wattage in config.h recalculates everything)."""
+    tok, dev = srv.tokens["Board 1"], "esp32-power00000001"
+    rows = [row(up, heater_on_time_ms=ms) for up, ms in ((10000, 0), (12000, 1000), (14000, 2000))]
+    b = batch(dev, rows, boot=9, uptime=15000); b.update(heater_power_w=10.0)
+    assert srv.anon.json("POST", "api/ingest.php", b, bearer(tok))[2]["stored"] == 3
+    rows = [row(up, heater_on_time_ms=ms) for up, ms in ((16000, 3000), (18000, 4000))]
+    b = batch(dev, rows, boot=9, uptime=19000); b.update(heater_power_w=20.0)
+    assert srv.anon.json("POST", "api/ingest.php", b, bearer(tok))[2]["stored"] == 2
+    st, _, j = srv.web.json("GET", f"api/series.php?device={dev}")
+    assert st == 200 and j["on_time"]["heater"] == 4000 and j["power_w"]["heater"] == 20.0
+    assert j["energy_wh"]["heater"] == pytest.approx(4000 * 20.0 / 3.6e6, abs=1e-7)   # not 2000 x 10 + 2000 x 20
 
 
 def test_old_database_gets_the_new_columns(tmp_path):

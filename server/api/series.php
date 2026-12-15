@@ -34,7 +34,8 @@ $latest = latest_reading($dev);
 $series = chart_series($dev, $from, $to, $points);
 $onTime = $series['on_time'];
 $energy = $series['energy_wh'];
-unset($series['on_time'], $series['energy_wh']);
+$power  = $series['power_w'];
+unset($series['on_time'], $series['energy_wh'], $series['power_w']);
 
 json_out([
     'ok'     => true,
@@ -70,7 +71,8 @@ json_out([
     ] : null,
     'series'           => $series,
     'on_time'          => $onTime,            // ms per heater, exact
-    'energy_wh'        => $energy,            // {heater, cap_heater, total}: on-time x power
+    'energy_wh'        => $energy,            // {heater, cap_heater, total}: raw on-time x power_w
+    'power_w'          => $power,             // {heater, cap_heater}: the device's newest reported power, used for ALL data
     'states'           => $changes,
     'states_truncated' => $truncated,
     'last_ts'          => last_ts_in($dev, $from, $to),

@@ -117,11 +117,13 @@
 #endif
 // Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
 // the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
+// Only the on-time (ms) is stored (log, history, server); energy is computed when shown, with the CURRENT power, so a
+// corrected value here recalculates old data too (user, 2026-12-15).
 #ifndef HEATER_MAIN_POWER_W
-#define HEATER_MAIN_POWER_W       48.0    // ~24 V x 2 A (user, 2026-12-15; not measured)
+#define HEATER_MAIN_POWER_W       10.0    // user, 2026-12-15
 #endif
 #ifndef HEATER_CAP_POWER_W
-#define HEATER_CAP_POWER_W        48.0    // ~24 V x 2 A (user, 2026-12-15; not measured)
+#define HEATER_CAP_POWER_W        6.0     // user, 2026-12-15
 #endif
 // Timing, the same for both heaters.
 #define HEATER_MIN_ON_MS          30000UL

@@ -211,12 +211,12 @@
 
     /** Under the energy chart: on-time and energy per heater in the range, and the power each was counted with. */
     function renderEnergyText() {
-        const ot = data.on_time || {}, en = data.energy_wh || {}, l = data.latest || {};
+        const ot = data.on_time || {}, en = data.energy_wh || {}, pw = data.power_w || {};
         $('energy-unit').textContent = energyUnit()[1] + ', both heaters, from the start of the range';
         const part = (name, ms, wh, w) => ms == null ? null :
             name + ' on ' + dur(ms) + (wh == null ? ' (no power sent: firmware before 0.11.0?)' : ' = ' + fmtEnergy(wh) + (w != null ? ' at ' + w + ' W' : ''));
-        const parts = [part('Main PCB heater', ot.heater, en.heater, l.heater_power_w),
-            part('capacitive PCB heater', ot.cap_heater, en.cap_heater, l.cap_heater_power_w)].filter((x) => x);
+        const parts = [part('Main PCB heater', ot.heater, en.heater, pw.heater),
+            part('capacitive PCB heater', ot.cap_heater, en.cap_heater, pw.cap_heater)].filter((x) => x);
         $('energy-total').textContent = !parts.length
             ? 'No heater on-time in this range (no heater fitted, or firmware before 0.11.0).'
             : 'In this range: ' + parts.join(' · ') + (en.total != null ? ' · total ' + fmtEnergy(en.total) : '')

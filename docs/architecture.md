@@ -101,7 +101,7 @@ reads fail while WiFi runs.
 - FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
 - Wire each heater driver to GPIO17/18 with a pull-up: the heaters are active low (HIGH = off), and the pins float from reset until setup().
 - Define the heater pins (`PIN_HEATER_MAIN`, `PIN_HEATER_CAP`) and `PIN_RELAY` once the boards are fixed; all are -1 now.
-- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (both 48 W now = ~24 V x 2 A, the user's estimate).
+- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (now 10 W main, 6 W capacitive; only on-time is stored, so a new value recalculates old data).
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 

@@ -53,7 +53,8 @@ row). Every data-log / history row and every upload carries `heater_on_time_ms` 
 difference between any two rows of one boot is the on-time between them, whatever the log interval.
 
 **Energy** = on-time x heater power. Each heater's power while on is `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` in
-`config.h` (both 48 W = about 24 V x 2 A, user's estimate, not measured). Set it together with the
+`config.h` (main 10 W, capacitive 6 W). Only the on-time is stored; energy is computed when shown, with the current
+values, so correcting a wattage recalculates old data too. Set it together with the
 pin: the build stops if a fitted heater has no power. The device page shows the energy since boot per heater and in
 total (Overview, Output test) and a **heater energy** chart: the total since boot as a line, with the spans where each
 heater was on shaded behind it (span edges from the on-time counters, so exact). Each upload carries the powers
