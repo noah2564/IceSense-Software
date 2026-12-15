@@ -61,7 +61,7 @@
   `Hist.scan[]` int16 log10 x 1000 to save RAM; `csvRow(h, .., scan=true)`). Data log, upload, server, MQTT unchanged.
   Page: chosen = wide translucent band (`chart(..., mw=7)`), ranges thin SOLID lines on top, colour per range
   (`RES_RANGES` in index.html: 10k --ok green, 100k --ice blue, 1M --warn orange; user asked for continuous lines +
-  colours, feat/res-chart-lines). Overview value has "· 100k pull-up" next to it in that colour (`/api/state`
+  colours, feat/res-chart-lines). Overview value has "· 100k" next to it (user: no "pull-up" word, fix/res-range-label) in that colour (`/api/state`
   `raw.res_pullup_ohm`, from `last.resRange`). Chart legends wrap below the title when they would overlap it.
   Simulator rounds each range to 1 mV, like the ADC.
 - Server gets the scan too (feat/res-chart-lines, user asked): live batch rows carry `res_10k_log10`,
