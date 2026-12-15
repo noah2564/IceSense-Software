@@ -133,7 +133,9 @@ Resistance comes from the auto-ranging resistive board (`lib/resrange`): the sen
 one of three pull-ups (10k / 100k / 1M) ties Sens to +3.3 V. The pull-ups are BS250 P-MOSFETs driven by LM339s, so
 a Signal pin LOW switches that pull-up ON. An MCP6002 follower drives Sens into an ESP32 ADC pin, and
 `R = Rpullup * V / (3.3 V - V)`. It switches up above 2.5 V and down below 0.5 V (hysteresis). After a switch the
-same 100 ms sample measures again, so each sample uses a fitting range. The window value is the mean of log10 R. The
+same sample measures again, so each sample uses a fitting range. To spare the plating (DC corrodes it in a moist
+environment) the sensor is powered only while it is measured: one reading every 2 s (`RES_MEASURE_INTERVAL_MS`),
+~10-30 ms on, all pull-ups off in between. The window value is the mean of log10 R. The
 range is about 150 ohm to 12 MOhm (the ESP32 ADC saturates near 3.1 V). Above that is "open" (dry, not a fault).
 The four pins are placeholders (-1) until the wiring is decided; until then resistance reports "not configured".
 

@@ -1,5 +1,5 @@
 """Checks what the host run of the real firmware did. Exit code 1 on any failure."""
-import json, sys, collections
+import json, re, sys, collections
 from jsonschema import Draft202012Validator
 
 fails = []
@@ -149,7 +149,9 @@ check(recs and all(r.get("chip_temp_c") for r in recs), "chip temperature in eve
 check(recs and all(r.get("cap_temp_c") for r in recs), "capacitive temperature in every data log record")
 check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
 periodic = [float(r["uptime_s"]) for r in recs if r["trigger"] == "periodic"]
-gaps = [b - a for a, b in zip(periodic, periodic[1:])]
+changes = [float(r["uptime_s"]) for r in recs if r["trigger"] == "change"]
+# a change record on the window where a periodic one was due takes its place: skip gaps with a change inside
+gaps = [b - a for a, b in zip(periodic, periodic[1:]) if not any(a < c < b for c in changes)]
 check(len(periodic) > 50 and all(10 <= g <= 12.1 for g in gaps), f"periodic log records every 10 s ({len(periodic)} records)")
 changes = [r for r in recs if r["trigger"] == "change"]
 check(len(changes) >= 6 and {"frost", "ice", "melting"} <= {r["state_name"] for r in changes},
@@ -197,6 +199,10 @@ check(s12["sta_connected"] and s12["sta_ip"] == "192.168.1.50" and s12["hostname
 forget = json.loads(posts("/api/wifi", 18)[0][5])["net"]
 check(forget["sta_ssid"] == "" and forget["sta_status"] == "not configured", "network can be forgotten")
 serial = open("err.log", encoding="utf-8", errors="replace").read()
+duty = re.search(r"resistance duty: ticks=(\d+) measurements=(\d+) left_on=(\d+)", serial)
+ticks, meas, left_on = map(int, duty.groups()) if duty else (0, 0, -1)
+check(left_on == 0 and ticks > 6000 and abs(meas - ticks / 20) <= ticks / 200,
+      f"resistive sensor powered only while measured: {meas} measurements in {ticks} ticks (one per 2 s), never left on")
 check("own access point" in serial and "other network    : \"FactoryNet\"" in serial and "line3-evap.local" in serial
       and "factory-secret-9" not in serial, "serial shows the WiFi setup (access point, network, .local name), never the password")
 # ---- data server upload (lib/serverlink + the upload task; fake server in stubs/HTTPClient.h, scripted by harness.cpp)

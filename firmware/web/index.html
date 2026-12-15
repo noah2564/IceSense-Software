@@ -850,6 +850,8 @@ const RAW_FMT={   // value key -> [label, formatter]
   pullup_ohm:["pull-up",v=>ohms(v)],
   ohm:["resistance",v=>ohms(v)],
   switches:["range switches",v=>v.toLocaleString("en-US")],
+  on_ms:["powered",v=>v+" ms per reading"],
+  interval_ms:["reading every",v=>(v/1000)+" s"],
 };
 function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(v)>=x[0]);return u?(v/u[0]).toPrecision(4)+" "+u[1]:v.toFixed(1)+" Ω";}
 // FDC2214 STATUS (datasheet 7.6.15): bit 11 ERR_WD, 10 ERR_AHW, 9 ERR_ALW, bit 3 CH0_UNREADCONV.

@@ -96,8 +96,10 @@ static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr)
 }
 // Resistive board: the Signal pins written LOW switch their pull-ups on; the sensor is the trace's resistance.
 // The ADC saturates at 3.1 V like the ESP32-S3 at 12 dB.
+static uint32_t resAdcCalls = 0, resMeasurements = 0, resLeftOn = 0, resTicks = 0;
 static uint32_t fakeResAdc(int pin) {
   if (pin != PIN_RES_ADC) return 0;
+  resAdcCalls++;
   const double pullups[3] = RES_PULLUP_OHMS;
   const int pins[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M};
   double g = 0;
@@ -105,6 +107,16 @@ static uint32_t fakeResAdc(int pin) {
   if (!(g > 0)) return 0;
   const double rs = pow(10.0, g_trace_log10r), v = RES_VDD_V * rs / (rs + 1.0 / g);
   return (uint32_t)lround(fmin(v, 3.1) * 1000.0);
+}
+// One sensor tick, checking the excitation duty cycle: the sensor must be unpowered (every Signal pin HIGH)
+// whenever the tick is over, and measured only every RES_MEASURE_INTERVAL_MS.
+static void tickSensors() {
+  const uint32_t before = resAdcCalls;
+  sensorTick();
+  resTicks++;
+  if (resAdcCalls != before) resMeasurements++;
+  if (g_pin_level[PIN_RES_SIGNAL_10K] == LOW || g_pin_level[PIN_RES_SIGNAL_100K] == LOW || g_pin_level[PIN_RES_SIGNAL_1M] == LOW)
+    resLeftOn++;
 }
 static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
@@ -155,7 +167,7 @@ int main() {
     if (!ok) fprintf(stderr, "defaults: not loaded from secrets.h (url %s)\n", srvCfg.url);
     while (g_millis < 40000) {
       feed(g_millis / 1000.0);
-      if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+      if (g_millis >= nextSensor) { tickSensors(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
       if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }
       g_millis += 10;
       loop();
@@ -188,7 +200,7 @@ int main() {
   auto at = [&](int s, int k) { if (g_millis / 1000 >= (uint32_t)s && !did[k]) { did[k] = true; return true; } return false; };
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
-    if (g_millis >= nextSensor) { sensorTick(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+    if (g_millis >= nextSensor) { tickSensors(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
 #if SERVER_UPLOAD_ENABLED
     if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }   // the upload task: every 200 ms
     if (at(3, 50)) {                                                    // Settings > Data server
@@ -483,6 +495,7 @@ int main() {
     return 1;
   }
   fclose(httpLog);
+  fprintf(stderr, "[hc] resistance duty: ticks=%u measurements=%u left_on=%u\n", resTicks, resMeasurements, resLeftOn);
 #if SERVER_UPLOAD_ENABLED
   FILE* up = fopen("upload.jsonl", "w");                               // every request to the fake server
   for (const HttpReq& r : g_http.log) {

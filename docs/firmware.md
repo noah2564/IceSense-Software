@@ -165,7 +165,7 @@ Things worth knowing:
 flowchart TD
   A["Start: both I2C buses at 400 kHz,<br/>check each sensor, configure FDC2214"] --> B
   B["Check in with the watchdog"] --> C["FDC2214: wait for a conversion<br/>max 20 ms, read the 28-bit code"]
-  C --> D["Resistance: read the ADC (16 reads); while it belongs<br/>to another range: switch pull-up, wait 10 ms, read again"]
+  C --> D["Resistance, every 2 s only: pull-up on, wait 10 ms, read<br/>(switch range + re-read if needed), all pull-ups off"]
   D --> E{"300 ms since the<br/>last temperature read?"}
   E -- yes --> F["Read both LM75A"]
   E -- no --> G

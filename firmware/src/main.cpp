@@ -131,8 +131,11 @@ static const int RES_SIGNAL_PIN[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, P
 static const bool RES_WIRED = PIN_RES_ADC >= 0 && PIN_RES_SIGNAL_10K >= 0 && PIN_RES_SIGNAL_100K >= 0 && PIN_RES_SIGNAL_1M >= 0;
 static const resrange::Config RES_CFG{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
                                       RES_SWITCH_UP_V, RES_SWITCH_DOWN_V, RES_OPEN_V, RES_SHORT_V};
-static uint8_t resRange = 2;           // pull-up in use; starts on 1M (dry sensor, least current)
+static uint8_t resRange = 2;           // pull-up for the next measurement (the last one that fitted); starts on 1M
 static uint32_t resSwitches = 0;       // range changes since boot (raw tab)
+static uint32_t resOnMs = 0;           // how long the sensor was powered in the last measurement (raw tab)
+struct ResHeld { bool valid; uint32_t ms; double log10; bool open, shortCircuit; };
+static ResHeld resHeld{};              // last good measurement, reused by windows without a new one
 enum ResErr : uint8_t { RES_OK, RES_NOT_WIRED, RES_NO_FIT };
 static const char* resErrName(uint8_t e) {
   return e == RES_NOT_WIRED ? "not configured (PIN_RES_* = -1 in config.h)"
@@ -249,6 +252,7 @@ struct ResWindow {          // the resistive channel over a window
   uint8_t range;            // pull-up in use at the end of the window
   double ohm, log10;        // NAN without usable samples (set in sensorTick)
   bool open, shortCircuit;  // more than half of the usable samples at that limit
+  bool held;                // no measurement in this window: values are the last one's (RES_HOLD_MS)
 };
 struct RawWindow {          // sensor task -> main loop
   uint64_t startStamp, endStamp;
@@ -571,6 +575,7 @@ static void resPinsInit() {
   for (int pin : RES_SIGNAL_PIN) { digitalWrite(pin, HIGH); pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); }
   analogSetPinAttenuation(PIN_RES_ADC, ADC_11db);   // 0..~3.1 V
 }
+static void resOff() { for (int pin : RES_SIGNAL_PIN) digitalWrite(pin, HIGH); }
 // Never two pull-ups on at once: the others off first.
 static void resSelect(uint8_t range) {
   for (uint8_t i = 0; i < 3; i++) if (i != range) digitalWrite(RES_SIGNAL_PIN[i], HIGH);
@@ -589,19 +594,24 @@ static float resReadVolts() {
   for (int i = 0; i < RES_ADC_READS; i++) mv += analogReadMilliVolts(PIN_RES_ADC);
   return mv / 1000.0f / RES_ADC_READS;
 }
-// One resistance sample: read; while the reading belongs to another range, switch, let it settle and read again.
+// One resistance measurement: power the sensor on the last range that fitted, let it settle, read; while the reading
+// belongs to another range, switch, settle and read again; then switch every pull-up off (corrosion, see config.h).
 static resrange::Reading resSample(float& volts, ResErr& err) {
   resrange::Reading r{NAN, false, false, false};
   volts = NAN;
   if (!RES_WIRED) { err = RES_NOT_WIRED; return r; }
+  const uint32_t start = millis();
+  resSelect(resRange);
   for (uint8_t switches = 0;; switches++) {
+    if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
     volts = resReadVolts();
     const uint8_t next = resrange::nextRange(volts, resRange, RES_CFG);
     if (next == resRange || switches >= RES_CFG.count) break;
     resSelect(next);
     resSwitches++;
-    if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
   }
+  resOff();
+  resOnMs = millis() - start;
   r = resrange::convert(volts, resRange, RES_CFG);
   err = r.valid ? RES_OK : RES_NO_FIT;
   return r;
@@ -624,7 +634,6 @@ static void initSensors() {
            lm75.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
   initLine("Sensor board temperature sensor", "LM75A", "Wire1", LM75_SENSOR_ADDRESS,
            lm75Sensor.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
-  if (RES_WIRED) resSelect(resRange);
   resInitLine();
   const FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0, FDC2214_CLOCK_DIVIDERS_CH0,
                                   FDC2214_DRIVE_CURRENT_CH0, FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
@@ -703,15 +712,25 @@ static void sensorTick() {
   if (capOk) { stCap.add(capCode); if (capAmp) reportFdcAmplitudeWarning(); }
   else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
-  float resV;
-  ResErr resErr;
-  const resrange::Reading res = resSample(resV, resErr);
-  if (res.valid) {
-    stResL.add(log10(res.ohm));
-    if (res.open) windowResOpen++;
-    if (res.shortCircuit) windowResShort++;
-  } else windowResFailures++;
-  if (!isnan(resV)) windowResVolts = resV;
+  // Resistance only every RES_MEASURE_INTERVAL_MS: the sensor is powered just for that measurement.
+  static uint32_t lastResMs = 0;
+  static bool resYet = false;
+  const bool resDue = !resYet || millis() - lastResMs >= RES_MEASURE_INTERVAL_MS;
+  float resV = NAN;
+  ResErr resErr = RES_OK;
+  resrange::Reading res{NAN, false, false, false};
+  if (resDue) {
+    resYet = true;
+    lastResMs = millis();
+    res = resSample(resV, resErr);
+    if (res.valid) {
+      stResL.add(log10(res.ohm));
+      if (res.open) windowResOpen++;
+      if (res.shortCircuit) windowResShort++;
+      resHeld = {true, millis(), log10(res.ohm), res.open, res.shortCircuit};
+    } else windowResFailures++;
+    if (!isnan(resV)) windowResVolts = resV;
+  }
 
   // Both LM75As (index 0 main PCB = temp_c, 1 sensor board = cap_temp_c) every TEMP_READ_INTERVAL_MS.
   static uint32_t lastTempReadMs = 0;
@@ -737,7 +756,7 @@ static void sensorTick() {
   rawNow.capOk = capOk; rawNow.capErr = (uint8_t)fdcError;
   if (capOk) { rawNow.capCode = capCode; rawNow.capAmp = capAmp; rawNow.capMs = seen; }
   rawNow.capStatus = fdc2214.lastStatus();
-  rawNow.resOk = res.valid; rawNow.resErr = resErr;
+  if (resDue) { rawNow.resOk = res.valid; rawNow.resErr = resErr; }
   if (!isnan(resV)) { rawNow.resV = resV; rawNow.resRange = resRange; }
   if (res.valid) { rawNow.resOhm = res.ohm; rawNow.resOpen = res.open; rawNow.resShort = res.shortCircuit; rawNow.resMs = seen; }
   for (int i = 0; i < 2; i++) {
@@ -763,6 +782,12 @@ static void sensorTick() {
     r.ohm = r.l.n ? pow(10.0, r.log10) : NAN;
     r.open = r.l.n && r.openN * 2 > r.l.n;
     r.shortCircuit = r.l.n && r.shortN * 2 > r.l.n;
+    // No measurement fell in this window (interval >= window): reuse the last one while it is recent.
+    if (!r.l.n && !r.failures && resHeld.valid && millis() - resHeld.ms <= RES_HOLD_MS) {
+      r.held = true;
+      r.log10 = resHeld.log10; r.ohm = pow(10.0, r.log10);
+      r.open = resHeld.open; r.shortCircuit = resHeld.shortCircuit;
+    }
     if (xQueueSend(winQueue, &w, 0) != pdTRUE) winDropped++;
     resetWindow();
   }
@@ -978,7 +1003,7 @@ static void addResistiveChannel(JsonArray channels, const char* channelId, const
   if (r.open) flags[flagCount++] = "open_circuit";
   if (r.shortCircuit) flags[flagCount++] = "short_circuit";
   if (r.failures) flags[flagCount++] = "sensor_disconnected";
-  const char* quality = !r.l.n ? "bad" : ((r.shortCircuit || r.failures || !isfinite(r.ohm)) ? "uncertain" : "good");
+  const char* quality = !r.l.n && !r.held ? "bad" : ((r.shortCircuit || r.failures || !isfinite(r.ohm)) ? "uncertain" : "good");
   addQuality(channel, quality, flags, flagCount);
 }
 
@@ -1825,6 +1850,8 @@ static void rawJson(JsonDocument& d) {
   setNum(v, "ohm", r.resMs ? r.resOhm : NAN, 1);
   if (r.resMs) { v["open"] = r.resOpen; v["short"] = r.resShort; }
   v["switches"] = resSwitches;
+  v["on_ms"] = resOnMs;
+  v["interval_ms"] = RES_MEASURE_INTERVAL_MS;
 }
 static void sendJson(const JsonDocument& d, int code = 200) { String s; serializeJson(d, s); web.send(code, "application/json", s); }
 static void sendState() { String s; stateJson(s); web.send(200, "application/json", s); }

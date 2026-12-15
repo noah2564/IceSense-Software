@@ -44,7 +44,10 @@
 - `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`): up > 2.5 V, down
   < 0.5 V. The user's curves (2.51 / 0.79 V) have no hysteresis band (both at 31.6 k); `configOk()` wants >= 1.25x.
   Open >= 3.05 V on 1M (~12 MOhm: ESP32 ADC saturates ~3.1 V, so the curves' 100 MOhm is unreachable), short <= 0.05 V on 10k.
-- `resSample()` per sensor tick: read, switch + `RES_SETTLE_MS` (10) + re-read while out of band; window = mean of
+- Sensor powered only while measured (user: DC corrodes the plating in moist air): every `RES_MEASURE_INTERVAL_MS`
+  (2 s) `resSample()` = pull-up on, `RES_SETTLE_MS` (10), read, switch + settle + re-read while out of band, all off.
+  Windows without a reading reuse the last one up to `RES_HOLD_MS` (`ResWindow.held`). Host check asserts the pins are
+  all HIGH after every tick and one reading per 2 s (`tickSensors()` in harness.cpp). Window = mean of
   log10 ohm (ranges differ, volts can't be averaged). MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
   entry (`volts`, `pullup_ohm`, `ohm`, `open`, `short`, `switches`). CSV/server/detection unchanged (`res_log10`).
 - Host check: `run.sh` sets the pins (3, 8/9/10) and `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock

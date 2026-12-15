@@ -67,6 +67,12 @@ reads again while the reading belongs to another range (at most 2 switches). Rea
 band are never used, and at most one Signal is LOW. A window holds samples from several ranges, so it averages
 log10 R (`res_log10` = geometric mean), not volts.
 
+The sensor is powered only while it is measured. DC through a wet sensor corrodes the plating, so every
+`RES_MEASURE_INTERVAL_MS` (2 s) `resSample()` turns on the last range that fitted, waits `RES_SETTLE_MS`, reads
+(and switches if needed), then turns every pull-up off. That is ~10-30 ms on per reading, ~0.5-1.5 % duty instead of
+100 %. A window with no new reading (window <= interval) reuses the last one while it is at most `RES_HOLD_MS`
+(3 intervals) old. Current still always flows the same way (sensor to GND); reversing it would need hardware.
+
 The ESP32-S3 ADC (12 dB) saturates near 3.1 V, so the 1M range ends at `RES_OPEN_V` 3.05 V = ~12 MOhm. At or above
 that is open circuit (dry, not a health fault). The design curves' 100 MOhm at 3.27 V is out of reach. At or below
 `RES_SHORT_V` 0.05 V on 10k (~150 ohm) is a short (degrades health). The ADC pin should be ADC1 (GPIO1..10): ADC2
@@ -132,7 +138,7 @@ MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `cl
 `sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res`, each with `name`, `part` (chip, bus,
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good
 reading): `temp_c`; FDC `code`, `freq_hz`, `tank_pf` (whole L-C tank), `sensor_pf` (minus `FDC_TANK_C_PF`), `status` (STATUS
-register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; resistive board `volts` (ADC, last sample), `pullup_ohm` (range in use), `ohm`, `open`, `short`, `switches` (range changes since boot).
+register as hex), `amplitude_warning: true` when the last good sample had DATA_CH0.CH0_ERR_AW set; resistive board `volts` (ADC, last sample), `pullup_ohm` (range in use), `ohm`, `open`, `short`, `switches` (range changes since boot), `on_ms` (sensor powered in the last reading), `interval_ms`.
 Login page + session cookie; HTTP basic auth (`UI_USER`/`UI_PASS` in `secrets.h`). Plain HTTP: the access point is protected by WPA2, there is no TLS.
 
 ## MQTT commands (optional)

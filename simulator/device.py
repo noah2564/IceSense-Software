@@ -109,6 +109,7 @@ CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": 
 # Auto-ranging resistance board (firmware lib/resrange, config.h RES_*): pull-up and ADC voltage for a sensor value.
 RES_PULLUPS = (10e3, 100e3, 1e6)
 RES_VDD_V, RES_UP_V, RES_DOWN_V = 3.3, 2.5, 0.5
+RES_MEASURE_INTERVAL_MS = 2000   # sensor powered only while measured
 
 
 def autorange(ohm: float, rng: int = 2) -> tuple:
@@ -359,12 +360,14 @@ class VirtualDevice:
                 return {"id": id_, "name": name, "part": part, "ok": ok,
                         "error": None if ok else "no reading", "age_ms": age, "values": values}
             temp = w["temp_c"] if seen else None
-            res = {"volts": None, "pullup_ohm": None, "ohm": None, "switches": 0}
+            res = {"volts": None, "pullup_ohm": None, "ohm": None, "switches": 0, "on_ms": 0,
+                   "interval_ms": RES_MEASURE_INTERVAL_MS}
             if seen:
                 ohm = 10 ** w["res_log10"]
                 pullup, volts = autorange(ohm)
                 res = {"volts": round(volts, 4), "pullup_ohm": pullup, "ohm": round(ohm, 1),
-                       "open": False, "short": False, "switches": 0}
+                       "open": False, "short": False, "switches": 0, "on_ms": 10,
+                       "interval_ms": RES_MEASURE_INTERVAL_MS}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
                         entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
