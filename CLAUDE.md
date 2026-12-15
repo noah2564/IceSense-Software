@@ -6,9 +6,10 @@
   console, web/login, WiFi, log, MQTT internals.
 - All GPIOs and connector pinouts are in one block in `firmware/include/config.h`. Change pins only there; README and
   `docs/architecture.md` mirror it.
-- The current main PCB's heater driver is GPIO36 -> BS107 -> 120 ohm from +5 V, but `PIN_HEATER_MAIN` is -1 for now (user,
-  2026-12-14; see "Two heaters"). GPIO36 is an octal-PSRAM pin on N8R8. The PCB is already made, so PSRAM must stay
-  disabled. `config.h` has an `#error` if `BOARD_HAS_PSRAM` is set (checked for both heater pins).
+- The main PCB has NO heater driver/path (user, 2026-12-15: the old "GPIO36 -> BS107 -> 120 ohm" reading of the schematic
+  was wrong; never bring it back, the user does not want GPIO36). Both heater pins are -1; planned (user wants the DevKit
+  left header): GPIO17 main, GPIO18 capacitive, each driver with a gate pull-down. Heater powers both 0 = unknown.
+  `config.h` keeps a generic `#error` for a heater pin on GPIO33-37 (octal PSRAM) with `BOARD_HAS_PSRAM`.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
 - I2C pull-ups are fitted on both buses (user, 2026-12-09); I2C_CLOCK_HZ is 400 kHz.
@@ -370,7 +371,7 @@
 - Main PCB heater `PIN_HEATER_MAIN` (thermostat on the main-board LM75A, Wire, `temp_c`) and capacitive PCB heater
   `PIN_HEATER_CAP` (sensor-board LM75A, Wire1, `cap_temp_c`), each with `HEATER_MAIN_*` / `HEATER_CAP_*` limits (shared
   min on/off, max on, cooldown). Both pins and `PIN_RELAY` are -1 = "not defined yet" (user): never pinMode/digitalWrite,
-  409 in the output test, empty/null data columns. Pins are `#ifndef`, so `-DPIN_HEATER_MAIN=36` works; `#error` if the
+  409 in the output test, empty/null data columns. Pins are `#ifndef`, so `-DPIN_HEATER_MAIN=17` works; `#error` if the
   two are equal. `TEMP_SOURCE_HEATER` is gone.
 - main.cpp: table `HEATER_DEF[HEATERS]` (key "heater"/"cap_heater", names, pin, level, limits), `heater[]`, `heat[]`
   (`HeaterNow`), `heaterMan[]`; `heaterApply(i, now)` in the sensor task, `heaterSnapshot()` for loop/web.
@@ -379,7 +380,7 @@
   for "more exact than the log cycle"). Delta of two rows of one boot = on-time between them. Lost on reboot after the
   last row (<= one log interval).
 - Energy (user asked: show it + a chart of total energy vs time with the heater-on places marked): power while on =
-  `HEATER_MAIN_POWER_W` (0.208 = 5 V / 120 ohm, current PCB) / `HEATER_CAP_POWER_W` (0 = unknown) in config.h,
+  `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (both 0 = unknown) in config.h,
   `#ifndef`; `static_assert` in main.cpp stops the build if a fitted heater has power <= 0. `/api/state` heater objects:
   `power_w`, `energy_wh` (when fitted). Batches (live + relay) carry `heater_power_w` / `cap_heater_power_w` (null = not
   fitted; serverlink `Batch` fields, -1 = null; relay lines of old boots get the current values).
@@ -399,9 +400,9 @@
   log parser takes 13-19 columns. Server: `READING_COLUMNS_V2`, migration to `PRAGMA user_version` 2 (ALTER ADD COLUMN
   under BEGIN IMMEDIATE), lanes Main htr / Cap htr / Relay, export columns before `device_id`. Schema `$defs/on_time`
   (0..2^32-1 or null), `$defs/power`.
-- Simulator reports both heaters fitted (no thermostat model: on only when forced; power 0.208 / 0.5 W);
+- Simulator reports both heaters fitted (no thermostat model: on only when forced; power 0.25 / 0.5 W, fake test values);
   `send_sample.py` fakes on-times and sends the same powers.
-- Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 -DHEATER_CAP_POWER_W=0.5` (checks
+- Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5` (checks
   per-pin levels, independence, exact on-time vs uptime, energy in state, powers in batches); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
   `g_pins[49]` records pinMode/digitalWrite, `g_cap_temperature_c` drives the Wire1 LM75A (NAN = follow `g_temperature_c`).
 - Not done: MQTT has no heater/relay/energy fields; real heater powers not measured (cap heater unknown).

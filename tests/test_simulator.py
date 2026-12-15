@@ -203,8 +203,8 @@ def test_manual_output_test_forces_outputs_then_returns_to_auto(dev, api):
     s = json.loads(call(api + "/api/state")[1])
     assert "manual" not in s["relay"] and not any("manual" in s[k] or s[k]["on"] for k in ("heater", "cap_heater"))
     assert s["heater"]["on_time_ms"] == 600000 and s["cap_heater"]["on_time_ms"] == 600000   # 10 min forced on each
-    # energy = on-time x power: 600 s x 0.208 W = 124.8 J = 0.034667 Wh; 600 s x 0.5 W = 0.083333 Wh
-    assert (s["heater"]["power_w"], s["heater"]["energy_wh"]) == (0.208, 0.034667)
+    # energy = on-time x power: 600 s x 0.25 W = 150 J = 0.041667 Wh; 600 s x 0.5 W = 0.083333 Wh
+    assert (s["heater"]["power_w"], s["heater"]["energy_wh"]) == (0.25, 0.041667)
     assert (s["cap_heater"]["power_w"], s["cap_heater"]["energy_wh"]) == (0.5, 0.083333)
     log = call(api + "/api/log.csv")[1].decode().strip().split("\n")
     assert log[0].endswith(",cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms")
@@ -443,7 +443,7 @@ def test_phone_relay_lines_are_signed_and_follow_the_ack(dev, api):
         assert hm.compare_digest(sig.decode(), hm.new(key, body, hashlib.sha256).hexdigest())
         batch = json.loads(body)
         assert not list(schema.iter_errors(batch)) and batch["source"] == "relay" and batch["time_utc"]
-        assert (batch["heater_power_w"], batch["cap_heater_power_w"]) == (0.208, 0.5)   # for the server's energy
+        assert (batch["heater_power_w"], batch["cap_heater_power_w"]) == (0.25, 0.5)   # for the server's energy
         assert len(batch["rows"]) <= 60
         rows += batch["rows"]
     assert len(rows) == len(dev.log) == int(h["X-Relay-Rows"]) > 5

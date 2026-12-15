@@ -22,7 +22,7 @@ pids=()
 # .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked; .harness0 keeps
 # config.h's pins (-1: no heater, no relay fitted) and checks that by itself.
 # The frost/defrost scenario and check_out.py are timed in 2 s windows, so these two keep the former window.
-build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
+build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
 build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 -DDEFAULT_WINDOW_S=2 & pids+=($!)
 # data-server defaults (and the real 5 s default window, old NVS "winms" ignored) from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \

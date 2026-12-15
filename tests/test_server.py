@@ -300,11 +300,11 @@ def test_ingest_nulls_and_flags(srv):
                    "WHERE device_id = 'esp32-test000001' AND uptime_ms = 95000") == [(4.1, None, 3.2, 10000)]
     # each heater's power (W) is a batch field, stored with every reading of the batch; null = not fitted
     b = batch("esp32-test000001", [row(70000), row(72000)])
-    b.update(heater_power_w=0.208, cap_heater_power_w=None)
+    b.update(heater_power_w=0.25, cap_heater_power_w=None)
     st, _, j = srv.anon.json("POST", "api/ingest.php", b, bearer(tok))
     assert st == 200 and j["stored"] == 2
     assert srv.rdb("SELECT heater_power_w, cap_heater_power_w FROM readings WHERE device_id = 'esp32-test000001' "
-                   "AND uptime_ms IN (70000, 72000)") == [(0.208, None)] * 2
+                   "AND uptime_ms IN (70000, 72000)") == [(0.25, None)] * 2
     for bad in (-1, "0.2", 10001, True):
         b = batch("esp32-test000001", [row(74000)])
         b["cap_heater_power_w"] = bad
@@ -482,14 +482,14 @@ def test_series_and_states(srv):
               "gaps"):
         assert k in s and len(s[k]) == len(s["t"]) or k == "gaps"
     assert set(j["on_time"]) == {"heater", "cap_heater"} and j["on_time"]["heater"] > 0   # send_sample.py counts it
-    # energy: on-time x the power each batch sent (send_sample.py: 0.208 W main, 0.5 W capacitive)
+    # energy: on-time x the power each batch sent (send_sample.py: 0.25 W main, 0.5 W capacitive)
     e, ot = j["energy_wh"], j["on_time"]
-    assert e["heater"] == pytest.approx(ot["heater"] * 0.208 / 3.6e6, abs=1e-6)
+    assert e["heater"] == pytest.approx(ot["heater"] * 0.25 / 3.6e6, abs=1e-6)
     assert e["cap_heater"] == pytest.approx(ot["cap_heater"] * 0.5 / 3.6e6, abs=1e-6)
     assert e["total"] == pytest.approx(e["heater"] + e["cap_heater"], abs=1e-6)
     line = [v for v in s["energy"] if v is not None]
     assert line == sorted(line) and line[-1] == pytest.approx(e["total"], abs=1e-6)   # cumulative from the range start
-    assert j["latest"]["heater_power_w"] == 0.208 and j["latest"]["cap_heater_power_w"] == 0.5
+    assert j["latest"]["heater_power_w"] == 0.25 and j["latest"]["cap_heater_power_w"] == 0.5
     assert j["latest"]["res_pullup_ohm"] in (10000, 100000, 1000000) and j["latest"]["cap_delta_pct"] is not None
     assert any(v is not None for v in s["res100k"])                    # send_sample.py sends the scan (fw 0.12.1)
     assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
@@ -982,10 +982,10 @@ def test_firmware_batches_are_accepted(srv, tmp_path):
                   "WHERE device_id = 'esp32-a4cf12345678' AND boot = 5 AND uptime_ms >= 140000 ORDER BY uptime_ms")
     assert got == [(140000, 1, 0, 52000, 61000), (200000, 1, None, 112000, 121000)]   # fw 0.11 log columns
     assert set(srv.rdb("SELECT heater_power_w, cap_heater_power_w FROM readings "
-                       "WHERE device_id = 'esp32-a4cf12345678' AND boot IN (4, 5)")) == {(0.208, 0.5)}
+                       "WHERE device_id = 'esp32-a4cf12345678' AND boot IN (4, 5)")) == {(0.25, 0.5)}
     [(live_on, pw, cpw)] = srv.rdb("SELECT heater_on_time_ms, heater_power_w, cap_heater_power_w FROM readings "
                                    "WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
-    assert (live_on, pw, cpw) == (4294967295, 0.208, None)
+    assert (live_on, pw, cpw) == (4294967295, 0.25, None)
     assert srv.rdb("SELECT res_10k_log10, res_100k_log10, res_1m_log10, res_pullup_ohm FROM readings "
                    "WHERE device_id = 'esp32-a4cf12345678' AND boot = 7") == [(4.123, None, 3.5, 100000)]   # live scan
     assert srv.rdb("SELECT COUNT(*) FROM readings WHERE device_id = 'esp32-a4cf12345678' AND boot = 5 "

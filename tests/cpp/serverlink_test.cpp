@@ -89,7 +89,7 @@ static void testWriter() {
   Batch b;
   b.deviceId = "esp32-a4cf12345678"; b.fw = "0.10.0"; b.boot = 7; b.uptimeMs = 123456; b.timeUtc = "";
   b.clock = "none"; b.windowS = 2; b.status = true; b.rssi = -61; b.freeHeap = 150000;
-  b.heaterPowerW = 0.208;   // capacitive PCB heater not fitted: null
+  b.heaterPowerW = 0.25;   // capacitive PCB heater not fitted: null
   char buf[2048];
   BatchWriter w(buf, sizeof buf);
   w.begin(b);
@@ -107,7 +107,7 @@ static void testWriter() {
     if (f) fclose(f);
   }
   CHECK(s.find("{\"schema\":1,\"device_id\":\"esp32-a4cf12345678\",\"fw\":\"0.10.0\",\"boot\":7,\"uptime_ms\":123456,"
-               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"heater_power_w\":0.208,\"cap_heater_power_w\":null,"
+               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"heater_power_w\":0.25,\"cap_heater_power_w\":null,"
                "\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
                "\"rows\":[{\"uptime_ms\":2000,\"time_utc\":null,\"trigger\":\"boot\",\"state\":0,") == 0);
   CHECK(s.find("\"cap_delta_pct\":null,\"cap_counts\":1000000.0,\"res_log10\":6.5000,\"res_10k_log10\":4.123,"
@@ -159,7 +159,7 @@ static void testRelay(const char* outPath) {
   Batch m;
   m.deviceId = "esp32-a4cf12345678"; m.fw = "0.10.0"; m.boot = 5; m.uptimeMs = 260000;
   m.timeUtc = "2026-12-13T10:04:20Z"; m.clock = "manual"; m.windowS = 60;
-  m.heaterPowerW = 0.208; m.capHeaterPowerW = 0.5;   // tests/test_server.py checks they reach the readings
+  m.heaterPowerW = 0.25; m.capHeaterPowerW = 0.5;   // tests/test_server.py checks they reach the readings
   // counting pass and writing pass must agree; feed in odd chunk sizes so lines span chunks
   RelayWriter count;
   CHECK(count.begin(m, TOKEN, 3, true, nullptr));

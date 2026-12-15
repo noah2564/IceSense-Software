@@ -33,14 +33,14 @@ polls STATUS and disables INTB because its polarity is not confirmed.
 | Resistive board | 3 / 39, 40, 41 | `PIN_RES_ADC` (Out, J6 pin 1, ADC1_CH2), `PIN_RES_SIGNAL_10K/_100K/_1M` (LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
-| Main PCB heater | -1 | `PIN_HEATER_MAIN`, not defined yet (36 = BS107 driver on the current PCB); thermostat on the main-board LM75A |
-| Capacitive PCB heater | -1 | `PIN_HEATER_CAP`, not defined yet; thermostat on the sensor-board LM75A |
+| Main PCB heater | -1 | `PIN_HEATER_MAIN`, not defined yet (no driver on the main PCB; planned GPIO17, DevKit left header); thermostat on the main-board LM75A |
+| Capacitive PCB heater | -1 | `PIN_HEATER_CAP`, not defined yet (planned GPIO18); thermostat on the sensor-board LM75A |
 | Relay | -1 | `PIN_RELAY`, defrost-request output, not fitted |
 | J3 ADC pins 2 / 4 | 19 / 20 | Defined but intentionally unused: USB D-/D+ and ADC2 |
 | Spare J6 pin 1 | 3 | Defined but unused; J6 pin 3 is the Vin supply input |
 
-GPIO36 is one of the octal-PSRAM pins (GPIO33-37) on N8R8 modules. The PCB is already made, so PSRAM stays disabled
-and `config.h` fails the build if `BOARD_HAS_PSRAM` is set. The J3 buffers drive GPIO19/20 (native USB), so Serial
+GPIO33-37 are the octal-PSRAM pins on N8R8 modules: `config.h` fails the build if a heater pin is one of them while
+`BOARD_HAS_PSRAM` is set. The J3 buffers drive GPIO19/20 (native USB), so Serial
 runs on UART0 and the DevKit's UART port is used for flashing and monitoring.
 
 The FDC2214 measures LC-tank frequency code. Because tank capacitance is proportional to $1/f^2$ and frequency is
@@ -99,9 +99,9 @@ reads fail while WiFi runs.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
 - Verify the FDC2214 INTB polarity. Firmware polls STATUS instead of relying on INTB.
 - FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
-- Check that Q1 (BS107, VGS(th) up to 3 V) fully switches the heater with a 3.3 V gate: measure the drain (J7) with the heater on.
+- Wire a driver for each heater (gate pull-down, so it stays off while the ESP32 resets); the main PCB has none.
 - Define the heater pins (`PIN_HEATER_MAIN`, `PIN_HEATER_CAP`) and `PIN_RELAY` once the boards are fixed; all are -1 now.
-- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (main is 5 V / 120 ohm = 0.208 W by calculation, cap unknown).
+- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (both unknown, 0 now).
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 

@@ -110,7 +110,7 @@ LED_AWAKE_S, LED_BOOT_SHOW_S, LED_IDENTIFY_S = 600, 15, 10                  # fi
 HEATERS = ("heater", "cap_heater")
 HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}
 # Power while on (config.h HEATER_*_POWER_W; the firmware's cap value is still unknown, 0.5 W stands in for it here).
-HEATER_POWER_W = {"heater": 0.208, "cap_heater": 0.5}
+HEATER_POWER_W = {"heater": 0.25, "cap_heater": 0.5}
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 SERVER_INTERVAL = (10, 300)                                                 # firmware SERVER_INTERVAL_MIN/MAX_S

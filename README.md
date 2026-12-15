@@ -44,15 +44,16 @@ Two heaters, one output pin each, each with its own thermostat on its own LM75A 
 | Capacitive PCB heater | `PIN_HEATER_CAP` | sensor-board LM75A (Wire1, "Capacitive temperature") | `HEATER_CAP_*` |
 
 Both pins (and `PIN_RELAY`) are `-1` = not defined yet: the firmware never touches a pin that is `-1`, the page shows
-"not fitted", the data columns stay empty. Set the GPIO in `config.h` (or `-DPIN_HEATER_MAIN=36` in `build_flags`) once
-the hardware is fixed; GPIO36 is the BS107 heater driver on the current main PCB.
+"not fitted", the data columns stay empty. Set the GPIO in `config.h` (or `-DPIN_HEATER_MAIN=17` in `build_flags`) once
+a heater driver is wired; the current main PCB has none. Planned: GPIO17 (main) and GPIO18 (capacitive) on the DevKit's
+left header.
 
 Each heater counts its exact on-time since boot (milliseconds, added up where the pin is switched, not sampled per log
 row). Every data-log / history row and every upload carries `heater_on_time_ms` and `cap_heater_on_time_ms`, so the
 difference between any two rows of one boot is the on-time between them, whatever the log interval.
 
 **Energy** = on-time x heater power. Each heater's power while on is `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` in
-`config.h` (main: 5 V over 120 ohm = 0.208 W on the current PCB; capacitive: not known yet). Set it together with the
+`config.h` (both not known yet, 0). Set it together with the
 pin: the build stops if a fitted heater has no power. The device page shows the energy since boot per heater and in
 total (Overview, Output test) and a **heater energy** chart: the total since boot as a line, with the spans where each
 heater was on shaded behind it (span edges from the on-time counters, so exact). Each upload carries the powers
@@ -140,15 +141,15 @@ LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a s
 | Resistive board Out / Signal 1, 2, 3 | 3 / 39, 40, 41 | `PIN_RES_ADC` (J6 pin 1, ADC1_CH2) / `PIN_RES_SIGNAL_10K`, `_100K`, `_1M` (DevKit right header, LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
-| Main PCB heater | -1 (36) | `PIN_HEATER_MAIN`, not defined yet. GPIO36 on the current PCB: active-HIGH BS107 gate, R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
-| Capacitive PCB heater | -1 | `PIN_HEATER_CAP`, not defined yet |
+| Main PCB heater | -1 (17) | `PIN_HEATER_MAIN`, not defined yet; no driver on the main PCB, planned GPIO17 (DevKit left header) |
+| Capacitive PCB heater | -1 (18) | `PIN_HEATER_CAP`, not defined yet; planned GPIO18 (DevKit left header) |
 | Relay | -1 | `PIN_RELAY` (defrost request), not fitted |
 | J3 ADC pins 2 / 4 | 19 / 20 | Via U4 buffers; unused (USB D-/D+, ADC2) |
 | Spare J6 pin 1 | 3 | Unused (J6 pin 3 is the Vin supply input) |
 | Status LED | 38 | The DevKit's own RGB LED (WS2812-type, DevKitC-1 v1.1; 48 on v1.0); not routed to the main board |
 
-GPIO36 is one of the octal-PSRAM pins (GPIO33-37) of N8R8 modules. The PCB is already made, so the main PCB heater
-driver stays there and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is set. Check the module with
+GPIO33-37 are the octal-PSRAM pins of N8R8 modules: an output there only works with PSRAM disabled, and `config.h`
+fails the build if a heater pin is one of them while `BOARD_HAS_PSRAM` is set. Check the module with
 `esptool.py --chip esp32s3 flash_id` ("Embedded PSRAM 8MB" = R8). See [docs/architecture.md](docs/architecture.md)
 for open hardware items.
 
@@ -167,8 +168,7 @@ shows the chosen value as a grey band with the three range lines over it. The
 range is about 150 ohm to 12 MOhm (the ESP32 ADC saturates near 3.1 V). Above that is "open" (dry, not a fault).
 The four pins are placeholders (-1) until the wiring is decided; until then resistance reports "not configured".
 
-Open hardware items: check that Q1 turns fully on with a 3.3 V gate
-(BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); wire the resistive board and set
+Open hardware items: wire the heater drivers (with a gate pull-down) and set their pins and powers; keep J3 inputs below 3.3 V (U4 runs from +5 V); wire the resistive board and set
 its pins, then check it with known resistors (1k, 47k, 470k, 4.7M); measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
 reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 

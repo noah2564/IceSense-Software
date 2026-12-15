@@ -406,8 +406,8 @@ messages wait in RAM while offline.
 
 ### Outputs on the board
 
-- **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; GPIO36 → BS107 → 120 Ω from 5 V
-  on the current PCB) and capacitive PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A). Both pins
+- **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; no driver on the
+  current PCB, planned GPIO17) and capacitive PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; planned GPIO18). Both pins
   are -1 (not defined yet): the pin is never touched, the page says "not fitted". Each: on at ≤ 5 °C, off at ≥ 8 °C,
   minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
   reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
@@ -432,7 +432,6 @@ messages wait in RAM while offline.
 | No baseline / no capacitance | State *unknown*, no defrost request, LED yellow / red. |
 | Web page not uploaded | Device works, API works, LED 2 red ticks. |
 | Old oversized filesystem | Erased and reformatted instead of boot-looping. |
-| PSRAM enabled by mistake | Build fails (`#error` in `config.h`): GPIO36 is a PSRAM pin on this module. |
 
 ## 10. Timing cheat sheet
 

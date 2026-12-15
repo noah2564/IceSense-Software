@@ -90,7 +90,7 @@ Body: one batch, described field by field in [`schema/upload.schema.json`](../sc
 
 ```json
 {"schema":1,"device_id":"esp32-3c84279f1a20","fw":"0.11.0","boot":12,"uptime_ms":7230500,
- "time_utc":"2026-12-13T10:15:00Z","clock":"ntp","window_s":2,"heater_power_w":0.208,"cap_heater_power_w":null,
+ "time_utc":"2026-12-13T10:15:00Z","clock":"ntp","window_s":2,"heater_power_w":0.25,"cap_heater_power_w":null,
  "status":{"rssi_dbm":-61,"free_heap":143000},
  "rows":[{"uptime_ms":7200000,"time_utc":"2026-12-13T10:14:30Z","trigger":"periodic","state":3,
           "thickness_mm":1.7,"defrost_request":0,"heater_on":1,"cap_delta_pct":17.1,"cap_counts":932709,

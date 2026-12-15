@@ -24,7 +24,6 @@
 //   J2 I2C (was the MCP3426 resistive board, no longer used): 1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
 //   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
 //   J6 screw terminal: 1 GPIO3 (resistive board ADC), 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
-//   J7 test pad on the main PCB heater MOSFET drain.
 // =====================================================================================================
 #define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6
 #define PIN_I2C_A_SCL       1   // Wire:  U5 LM75A + J2 pin 4
@@ -36,16 +35,16 @@
 // Two heaters, one per PCB, each with its own output pin and its own thermostat on that PCB's LM75A
 // (values in "Temperature and heaters" below). -1 = heater not fitted: the pin is never touched, the output test
 // refuses it and the data columns stay empty. Both are -1 until the heaters are wired (user, 2026-12-14).
-// `-D PIN_HEATER_...=<gpio>` in build_flags also works (the host check builds with 36 and 21).
-// Main PCB heater: the current main PCB has a driver on GPIO36 -> R3 -> Q1 BS107 gate (R4 pull-down keeps it off
-// while the pin is not driven); the drain switches R5 = 120 ohm from +5V (~42 mA, ~0.2 W) plus LED D1 via R6 = 1k18.
-// GPIO33..37 are wired to the octal PSRAM inside N8R8 modules, so a heater there only works while PSRAM stays
-// disabled (no BOARD_HAS_PSRAM / no qio_opi memory type): the build stops otherwise.
+// `-D PIN_HEATER_...=<gpio>` in build_flags also works (the host check builds with 17 and 18).
+// Neither heater has a driver on the current main PCB: wire one (with a gate pull-down, so the heater stays off
+// while the ESP32 resets) and set its pin here. Planned (user, 2026-12-15): DevKit left header, GPIO17 main and
+// GPIO18 capacitive (plain GPIOs; 8..10 stay free as ADC1 inputs, 46 is a strapping pin). GPIO33..37 are wired to the octal
+// PSRAM inside N8R8 modules: a heater there would only work while PSRAM stays disabled (the build stops otherwise).
 #ifndef PIN_HEATER_MAIN
-#define PIN_HEATER_MAIN    -1   // not defined yet; 36 = the driver on the current main PCB
+#define PIN_HEATER_MAIN    -1   // not defined yet
 #endif
 #define HEATER_MAIN_ACTIVE_LEVEL HIGH
-// Capacitive PCB heater (sensor board): pin and driver not defined yet.
+// Capacitive PCB heater (sensor board): not defined yet.
 #ifndef PIN_HEATER_CAP
 #define PIN_HEATER_CAP     -1
 #endif
@@ -106,7 +105,7 @@
 // Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
 // the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
 #ifndef HEATER_MAIN_POWER_W
-#define HEATER_MAIN_POWER_W       0.208   // current main PCB: 5 V over R5 120 ohm (LED D1, ~0.01 W, not counted)
+#define HEATER_MAIN_POWER_W       0.0     // not known yet
 #endif
 #ifndef HEATER_CAP_POWER_W
 #define HEATER_CAP_POWER_W        0.0     // not known yet

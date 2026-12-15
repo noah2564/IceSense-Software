@@ -113,7 +113,7 @@ class Board:
             "schema": 1, "device_id": self.device_id, "fw": "sample-0.1", "boot": self.boot,
             "uptime_ms": now_ms - self.boot_ms, "time_utc": iso(now_ms) if (clock or relay) else None,
             "clock": "ntp" if clock else ("manual" if relay else "none"), "window_s": self.window_ms / 1000,
-            "heater_power_w": 0.208, "cap_heater_power_w": 0.5,   # W while on (config.h HEATER_*_POWER_W)
+            "heater_power_w": 0.25, "cap_heater_power_w": 0.5,   # W while on (config.h HEATER_*_POWER_W)
             "rows": rows,
         }
         if relay:
