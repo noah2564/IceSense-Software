@@ -51,17 +51,39 @@ page_start('Dashboard', 'dashboard', $auth,
             <?php endif; ?>
             <span class="conn" id="conn"><span class="dot" aria-hidden="true"></span><span id="conn-text">…</span></span>
         </div>
-        <div class="tiles" id="tiles">
-            <div class="tile"><span class="tile-label">State</span><span class="tile-value"><span class="chip" id="t-state">–</span></span></div>
-            <div class="tile"><span class="tile-label">Ice thickness</span><span class="tile-value" id="t-thick">–</span></div>
-            <div class="tile"><span class="tile-label">Defrost request</span><span class="tile-value" id="t-defrost">–</span></div>
-            <div class="tile"><span class="tile-label">Main PCB</span><span class="tile-value" id="t-temp">–</span></div>
-            <div class="tile"><span class="tile-label">Capacitive</span><span class="tile-value" id="t-captemp">–</span></div>
-            <div class="tile"><span class="tile-label">SoC</span><span class="tile-value" id="t-chip">–</span></div>
-            <div class="tile"><span class="tile-label">Main PCB heater</span><span class="tile-value" id="t-heater">–</span></div>
-            <div class="tile"><span class="tile-label">Capacitive heater</span><span class="tile-value" id="t-capheater">–</span></div>
-            <div class="tile"><span class="tile-label">Relay</span><span class="tile-value" id="t-relay">–</span></div>
-            <div class="tile"><span class="tile-label">Heater energy in range</span><span class="tile-value" id="t-energy">–</span></div>
+        <div class="tile-groups" id="tiles">
+            <section class="tile-group n3">
+                <h3 class="tile-group-title">Ice</h3>
+                <div class="tiles">
+                    <div class="tile"><span class="tile-label">State</span><span class="tile-value"><span class="chip" id="t-state">–</span></span></div>
+                    <div class="tile"><span class="tile-label">Thickness</span><span class="tile-value" id="t-thick">–</span></div>
+                    <div class="tile"><span class="tile-label">Defrost request</span><span class="tile-value" id="t-defrost">–</span></div>
+                </div>
+            </section>
+            <section class="tile-group n2">
+                <h3 class="tile-group-title">Sensors (latest)</h3>
+                <div class="tiles">
+                    <div class="tile"><span class="tile-label">Capacitance change</span><span class="tile-value" id="t-cap">–</span></div>
+                    <div class="tile"><span class="tile-label">Resistance</span><span class="tile-value" id="t-res">–</span><span class="tile-sub" id="t-res-range"></span></div>
+                </div>
+            </section>
+            <section class="tile-group n3">
+                <h3 class="tile-group-title">Temperatures</h3>
+                <div class="tiles">
+                    <div class="tile"><span class="tile-label">Main PCB</span><span class="tile-value" id="t-temp">–</span></div>
+                    <div class="tile"><span class="tile-label">Capacitive</span><span class="tile-value" id="t-captemp">–</span></div>
+                    <div class="tile"><span class="tile-label">SoC</span><span class="tile-value" id="t-chip">–</span></div>
+                </div>
+            </section>
+            <section class="tile-group n4">
+                <h3 class="tile-group-title">Outputs</h3>
+                <div class="tiles">
+                    <div class="tile"><span class="tile-label">Main PCB heater</span><span class="tile-value" id="t-heater">–</span></div>
+                    <div class="tile"><span class="tile-label">Capacitive heater</span><span class="tile-value" id="t-capheater">–</span></div>
+                    <div class="tile"><span class="tile-label">Relay</span><span class="tile-value" id="t-relay">–</span></div>
+                    <div class="tile"><span class="tile-label">Heater energy in range</span><span class="tile-value" id="t-energy">–</span></div>
+                </div>
+            </section>
         </div>
         <p class="muted small" id="t-meta"></p>
     </section>
@@ -99,7 +121,11 @@ page_start('Dashboard', 'dashboard', $auth,
             </div>
             <div class="chart-box"><h3>Ice thickness <span class="unit">mm</span></h3><div id="c-thick"></div></div>
             <div class="chart-box"><h3>Capacitance change <span class="unit">% vs. baseline</span></h3><div id="c-cap"></div></div>
-            <div class="chart-box"><h3>Resistance <span class="unit">log₁₀ Ω, lower of front/back</span></h3><div id="c-res"></div></div>
+            <div class="chart-box">
+                <h3>Resistance <span class="unit">log₁₀ Ω · band = chosen range, lines = each pull-up</span></h3>
+                <div id="c-res"></div>
+                <div class="legend" id="res-legend"></div>
+            </div>
             <div class="chart-box">
                 <h3>Temperatures <span class="unit">°C</span></h3>
                 <div id="c-temp"></div>

@@ -337,7 +337,8 @@ struct Hist {
   uint32_t ms; uint8_t state, defrost; int8_t heater, capHeater, relay; uint8_t trig;
   float thick, cap, counts, resl, temp, chipTemp, capTemp;
   uint32_t heaterOnMs, capHeaterOnMs;
-  int16_t scan[3];   // chart only (history CSV): each range's log10 ohm x 1000, HIST_NO_SCAN = none
+  int16_t scan[3];   // each range's log10 ohm x 1000, HIST_NO_SCAN = none (history CSV and live upload)
+  int8_t range;      // pull-up range behind resl (index into RES_PULLUP_OHMS), -1 = none (live upload)
 };
 static const uint32_t ON_MS_NONE = UINT32_MAX;
 static const int16_t HIST_NO_SCAN = INT16_MIN;
@@ -352,6 +353,7 @@ struct Last {
   State state = State::Unknown;
   double thick = 0, cap = NAN, resl = NAN, temp = NAN, counts = NAN;
   bool defrost = false, relayOn = false;
+  int8_t resRange = -1;   // pull-up range behind resl (index into RES_PULLUP_OHMS), -1 = no resistance value
   uint32_t sinceMs = 0;
 } last;
 static bool tempFaultActive = false, resFaultActive = false, fdcFaultActive = false;
@@ -1712,6 +1714,7 @@ static void processWindow(RawWindow& w) {
   if (!last.valid || out.state != prev) last.sinceMs = millis();
   last.valid = true; last.state = out.state; last.thick = out.thickness_mm; last.defrost = out.defrost_request;
   last.cap = in.cap_delta_pct; last.resl = in.res_log10; last.temp = tempC;
+  last.resRange = isfinite(in.res_log10) && w.res.range < 3 ? (int8_t)w.res.range : -1;
   last.counts = w.cap.n ? w.cap.mean : NAN;
   relayApply();
 
@@ -1722,7 +1725,7 @@ static void processWindow(RawWindow& w) {
   const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, heaterFlag(hs, HEAT_MAIN),
                heaterFlag(hs, HEAT_CAP), relayFlag, trig, (float)out.thickness_mm, (float)last.cap, (float)last.counts,
                (float)last.resl, tempC, chipTempC, capTempC, heaterOnMs(hs, HEAT_MAIN), heaterOnMs(hs, HEAT_CAP),
-               {histScan(w.res.scanLog10[0]), histScan(w.res.scanLog10[1]), histScan(w.res.scanLog10[2])}};
+               {histScan(w.res.scanLog10[0]), histScan(w.res.scanLog10[1]), histScan(w.res.scanLog10[2])}, last.resRange};
   logWindow(h, changed);
   histPush(h);
 
@@ -1951,6 +1954,8 @@ static serverlink::Row srvRow(const Hist& h, uint32_t nowMs, uint64_t nowEpochMs
   r.capHeaterOnMs = h.capHeaterOnMs == ON_MS_NONE ? -1 : (int64_t)h.capHeaterOnMs;
   r.thick = h.thick; r.cap = h.cap; r.counts = h.counts; r.resl = h.resl;
   r.temp = h.temp; r.chipTemp = h.chipTemp; r.capTemp = h.capTemp;
+  for (int i = 0; i < 3; i++) r.resScan[i] = h.scan[i] == HIST_NO_SCAN ? NAN : h.scan[i] / 1000.0;
+  r.resPullupOhm = RES_WIRED && h.range >= 0 && h.range < 3 ? (int32_t)lround(RES_CFG.pullupOhm[h.range]) : -1;
   return r;
 }
 // One HTTPS request to <url><path> with the token headers. The server answers small JSON; anything else (an HTML
@@ -2360,6 +2365,7 @@ static void stateJson(String& out) {
   JsonObject r = d["raw"].to<JsonObject>();
   setNum(r, "cap_delta_pct", last.cap, 3); setNum(r, "cap_counts", last.counts, 1);
   setNum(r, "res_log10", last.resl, 4);
+  setNum(r, "res_pullup_ohm", RES_WIRED && last.resRange >= 0 ? RES_CFG.pullupOhm[last.resRange] : NAN, 0);   // range in use
   setNum(r, "temp_c", last.temp, 3);
   d["baseline"]["captured"] = haveBaseline();
   d["baseline"]["cap_counts"] = haveBaseline() ? (double)cfg.capBase : 0.0;

@@ -60,6 +60,18 @@ class Board:
         self.was_on = [False, False]
         self.prev_t = None
 
+    @staticmethod
+    def res_scan(log10_ohm: float) -> tuple:
+        """Like the resistive board (fw 0.12.0): each pull-up's log10 ohm (None at a rail, like the board leaves it
+        out) and the pull-up whose reading is closest to Vcc/2."""
+        vdd, ohm = 3.3, 10 ** log10_ohm
+        volts = [vdd * ohm / (ohm + p) for p in (10e3, 100e3, 1e6)]
+        err = (0.04, 0.0, -0.05)          # the ranges disagree a little on the board too (pull-up tolerance, ADC)
+        logs = [round(math.log10(p * v / (vdd - v)) + e, 3) if 0.05 < v < 3.05 else None
+                for p, v, e in zip((10e3, 100e3, 1e6), volts, err)]
+        best = min(range(3), key=lambda i: abs(volts[i] - vdd / 2))
+        return logs, (10000, 100000, 1000000)[best]
+
     def row(self, t_ms: int, clock: bool) -> dict:
         v = scenario.at((t_ms - self.boot_ms) / 1000, self.cycle_s, self.rng)
         cap, res = v["cap_delta_pct"], v["log10_ohm"]
@@ -84,6 +96,9 @@ class Board:
             "cap_delta_pct": round(cap, 3),
             "cap_counts": round(CAP_BASE_COUNTS / math.sqrt(1 + cap / 100), 1),
             "res_log10": round(res, 4),
+            **{k: v for k, v in zip(("res_10k_log10", "res_100k_log10", "res_1m_log10"), self.res_scan(res)[0])
+               if v is not None},
+            "res_pullup_ohm": self.res_scan(res)[1],
             "temp_c": round(22.0 + 0.4 * math.sin(t_ms / 9.0e5) + self.rng.gauss(0, 0.1), 2),
             "chip_temp_c": round(41.0 + self.rng.gauss(0, 0.4), 1),
             "cap_temp_c": round(coil + 3.0, 2),

@@ -57,10 +57,22 @@
   (`ResWindow.held`). Host check asserts the pins are all HIGH after every tick and one reading per 2 s (`tickSensors()`
   in harness.cpp). Window = mean of log10 ohm. MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
   entry (`volts`, `pullup_ohm`, `ohm`, `ohm_10k/_100k/_1m`, `open`, `short`, `switches`, `on_ms`, `interval_ms`).
-- Chart: `/api/history.csv` only (HISTORY_CSV_HEADER = data-log columns + `res_10k_log10,res_100k_log10,res_1m_log10`;
+- Chart: `/api/history.csv` (HISTORY_CSV_HEADER = data-log columns + `res_10k_log10,res_100k_log10,res_1m_log10`;
   `Hist.scan[]` int16 log10 x 1000 to save RAM; `csvRow(h, .., scan=true)`). Data log, upload, server, MQTT unchanged.
-  Page: chosen = wide translucent band (`chart(..., mw=7)`), ranges thin on top (10k solid, 100k dashed, 1M dotted, so
-  overlapping lines stay visible). Simulator rounds each range to 1 mV, like the ADC.
+  Page: chosen = wide translucent band (`chart(..., mw=7)`), ranges thin SOLID lines on top, colour per range
+  (`RES_RANGES` in index.html: 10k --ok green, 100k --ice blue, 1M --warn orange; user asked for continuous lines +
+  colours, feat/res-chart-lines). Overview value has "· 100k pull-up" next to it in that colour (`/api/state`
+  `raw.res_pullup_ohm`, from `last.resRange`). Chart legends wrap below the title when they would overlap it.
+  Simulator rounds each range to 1 mV, like the ADC.
+- Server gets the scan too (feat/res-chart-lines, user asked): live batch rows carry `res_10k_log10`,
+  `res_100k_log10`, `res_1m_log10` (%.3f, left out at a rail) and `res_pullup_ohm` (serverlink `Row.resScan[]`,
+  `resPullupOhm`, written only when set, so relay lines stay byte-identical; `ROW_BYTES_MAX` 640; `Hist.range` int8).
+  Not in the data log / relay / MQTT / CSV export. Server: `READING_VALUES` + `READING_COLUMNS_V4`, `user_version` 4
+  (ALTER under BEGIN IMMEDIATE, like v2; v3 step now sets the version only if < 3), pull-up must be 10k/100k/1M.
+  Dashboard: tiles grouped Ice / Sensors (latest) / Temperatures / Outputs (`.tile-group.n2/n3/n4`, flex-grow =
+  tile count), Sensors = capacitance change + resistance (ohm, pull-up in its line colour); resistance chart = grey
+  `--res-band` (wide, alpha .35) + `RES_SERIES` lines (10k series-3, 100k series-1, 1M series-2). send_sample.py
+  fakes the scan with small per-range offsets.
 - Host check: `run.sh` uses config.h's pins (3, 39/40/41) and sets `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
   and broke the exact upload back-off checks); Arduino.h stub keeps `g_pin_level[]`, harness `fakeResAdc()` = divider.
 - "short" (`/api/raw` `short`, MQTT `short_circuit`, keys unchanged) = 10k at <= 0.05 V = 0 V on every range: a real

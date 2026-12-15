@@ -9,7 +9,9 @@
 
 namespace serverlink {
 
-Row::Row() : thick(NAN), cap(NAN), counts(NAN), resl(NAN), temp(NAN), chipTemp(NAN), capTemp(NAN) {}
+Row::Row() : thick(NAN), cap(NAN), counts(NAN), resl(NAN), temp(NAN), chipTemp(NAN), capTemp(NAN) {
+  for (double& v : resScan) v = NAN;
+}
 
 // ============================================================================ batch JSON
 void BatchWriter::put(const char* s) {
@@ -90,6 +92,9 @@ bool BatchWriter::add(const Row& r) {
   putNum("cap_delta_pct", r.cap, "%.3f");
   putNum("cap_counts", r.counts, "%.1f");
   putNum("res_log10", r.resl, "%.4f");
+  static const char* const SCAN_KEY[3] = {"res_10k_log10", "res_100k_log10", "res_1m_log10"};
+  for (int i = 0; i < 3; i++) if (std::isfinite(r.resScan[i])) putNum(SCAN_KEY[i], r.resScan[i], "%.3f");
+  if (r.resPullupOhm > 0) putf(",\"res_pullup_ohm\":%ld", (long)r.resPullupOhm);
   putNum("temp_c", r.temp, "%.2f");
   putNum("chip_temp_c", r.chipTemp, "%.1f");
   putNum("cap_temp_c", r.capTemp, "%.2f");

@@ -68,7 +68,7 @@ over SSH.
 
 | Page | Who | What |
 |---|---|---|
-| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), charts (state / defrost / heater / relay lanes, ice thickness, capacitance Δ%, resistance, temperatures, heater energy: cumulative over the range with the heater-on spans shaded, plus on-time and energy per heater), a "Heater energy in range" tile, state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
+| Dashboard | everyone signed in | Latest state and values, online dot, one time range for all charts (1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 24 h, 7 d, 30 d or custom; remembered per browser), tiles grouped as Ice / Sensors (latest capacitance change and resistance + pull-up) / Temperatures / Outputs, charts (state / defrost / heater / relay lanes, ice thickness, capacitance Δ%, resistance with each pull-up's line, temperatures, heater energy: cumulative over the range with the heater-on spans shaded, plus on-time and energy per heater), a "Heater energy in range" tile, state-change table, CSV export. Drag across a chart to zoom in, *Back* to return. Refreshes while the range ends at "now": every 10 s up to 1 h, else every 30 s. |
 | Raw captures | everyone signed in | Raw capture sessions per board: start time, rate, duration, samples, size, missing blocks; *CSV* / *.bin* download. Admins can delete a session. |
 | Import | everyone signed in | Upload a relay file saved on a board's page. |
 | Devices | admins | Boards, reading counts, owning token, rename, release a token claim, export, delete (readings and raw captures); database size. |
@@ -184,6 +184,13 @@ Energy = that on-time x the power (W) the board sent with the batch (`heater_pow
 each reading, last two export columns; 400 outside 0-10000 W). `api/series.php` returns `on_time` (ms), `energy_wh`
 (`heater`, `cap_heater`, `total`) and `series.energy` (Wh used since the range start, per bucket). An existing
 database gets the six new columns on the first request after the update (`PRAGMA user_version` 2).
+
+Live rows from boards with the resistive auto-range board also carry `res_10k_log10`, `res_100k_log10`, `res_1m_log10`
+(each pull-up's own reading, absent at a rail) and `res_pullup_ohm` (10000 / 100000 / 1000000, the range behind
+`res_log10`; any other value = 400 `bad_value`). Stored per reading (`PRAGMA user_version` 4, columns added on the
+first request), not in the CSV export. `api/series.php` returns `series.res10k/res100k/res1m` and `latest.cap_delta_pct`,
+`latest.res_log10`, `latest.res_pullup_ohm`; the dashboard draws the three as solid lines over the chosen value (a
+wide grey band) and shows the latest capacitance change and resistance (with the pull-up) in the Sensors tiles.
 
 So `lab/` tools that read the device log read it too. State codes are in `docs/outputs.md`:
 0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting.

@@ -96,6 +96,7 @@ static void testWriter() {
   Row r; r.boot = 7; r.uptimeMs = 2000; strcpy(r.trigger, "boot"); r.state = 0; r.thick = 0; r.defrost = 0; r.heater = 0;
   r.cap = NAN; r.counts = 1000000.04; r.resl = 6.5; r.temp = 21.5; r.chipTemp = INFINITY; r.capTemp = 1e15;
   r.capHeater = 1; r.relay = -1; r.heaterOnMs = 4294967295LL; r.capHeaterOnMs = -1;
+  r.resScan[0] = 4.123; r.resScan[2] = 3.5; r.resPullupOhm = 100000;   // live scan: 100k at a rail = left out
   CHECK(w.add(r));
   const size_t n = w.finish();
   const std::string s(buf, n);
@@ -109,7 +110,8 @@ static void testWriter() {
                "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"heater_power_w\":0.208,\"cap_heater_power_w\":null,"
                "\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
                "\"rows\":[{\"uptime_ms\":2000,\"time_utc\":null,\"trigger\":\"boot\",\"state\":0,") == 0);
-  CHECK(s.find("\"cap_delta_pct\":null,\"cap_counts\":1000000.0,\"res_log10\":6.5000,\"temp_c\":21.50,"
+  CHECK(s.find("\"cap_delta_pct\":null,\"cap_counts\":1000000.0,\"res_log10\":6.5000,\"res_10k_log10\":4.123,"
+               "\"res_1m_log10\":3.500,\"res_pullup_ohm\":100000,\"temp_c\":21.50,"
                "\"chip_temp_c\":null,\"cap_temp_c\":null,\"cap_heater_on\":1,\"relay_on\":null,"
                "\"heater_on_time_ms\":4294967295,\"cap_heater_on_time_ms\":null}]}") != std::string::npos);
   CHECK(s.find("\"defrost_request\":0,\"heater_on\":0,") != std::string::npos);
@@ -118,6 +120,8 @@ static void testWriter() {
   strcpy(big.trigger, "abcdefghijklmnop"); big.state = 5; big.defrost = big.heater = big.capHeater = big.relay = 1;
   big.thick = big.cap = big.counts = big.resl = big.temp = big.chipTemp = big.capTemp = -999999999999.0;
   big.heaterOnMs = big.capHeaterOnMs = 4294967295LL;
+  for (double& v : big.resScan) v = -999999999999.0;
+  big.resPullupOhm = 2147483647;
   char one[2048];
   BatchWriter wb(one, sizeof one);
   Batch bb = b; bb.boot = 1; wb.begin(bb);

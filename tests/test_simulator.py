@@ -73,6 +73,7 @@ def test_state_endpoint(dev, api):
     for k in ("heater", "cap_heater"):                                # main PCB and capacitive PCB heater
         assert s[k]["fitted"] and s[k]["on"] is False and "manual" not in s[k] and s[k]["on_time_ms"] == 0
     assert s["params"]["ice_pct"] == 20.0
+    assert s["raw"]["res_pullup_ohm"] in (10000, 100000, 1000000)     # pull-up range behind res_log10
     assert isinstance(s["internal_temp_c"], float)
     assert isinstance(s["cap_temp_c"], float)
     assert s["last_restart"] == {"reason": "power_on"}       # firmware adds "note" after a watchdog/software restart

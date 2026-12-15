@@ -80,9 +80,11 @@ most `RES_HOLD_MS` (3 intervals) old. Current always flows the same way (sensor 
 hardware. At most one Signal is LOW at a time. A window averages log10 R (`res_log10` = geometric mean), not volts.
 
 The page's resistance chart draws the chosen value as a wide translucent band and the three scan values as thin
-lines over it (10k solid, 100k dashed, 1M dotted): where two ranges can both measure, their lines should run
-together; a range at its rail has no line there. The scan columns are only in `/api/history.csv` (RAM, 30 min),
-not in the data log, the upload or MQTT.
+solid lines over it, one colour per range (10k green, 100k blue, 1M orange): where two ranges can both measure,
+their lines should run together; a range at its rail has no line there. The Overview shows the pull-up in use next
+to the value (`/api/state` `raw.res_pullup_ohm`, in that range's colour). The scan columns are in
+`/api/history.csv` (RAM) and in live server uploads (`res_10k_log10`, `res_100k_log10`, `res_1m_log10`,
+`res_pullup_ohm`, from the hist ring), not in the data log, phone-relay lines or MQTT.
 
 The ESP32-S3 ADC (12 dB) saturates near 3.1 V, so the 1M range ends at `RES_OPEN_V` 3.05 V = ~12 MOhm. At or above
 that is open circuit (dry, not a health fault). The design curves' 100 MOhm at 3.27 V is out of reach. At or below

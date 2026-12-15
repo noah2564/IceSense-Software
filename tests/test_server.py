@@ -291,6 +291,13 @@ def test_ingest_nulls_and_flags(srv):
     got, = srv.rdb("SELECT cap_heater_on, relay_on, heater_on_time_ms, cap_heater_on_time_ms FROM readings "
                    "WHERE device_id = 'esp32-test000001' AND uptime_ms = 62000")
     assert got == (1, None, 4294967295, 0)
+    # fw 0.12: resistive scan + the pull-up in use; any other pull-up value is refused
+    r = row(95000, res_10k_log10=4.1, res_100k_log10=None, res_1m_log10=3.2, res_pullup_ohm=10000)
+    bad = [row(96000, res_pullup_ohm=4700), row(97000, res_1m_log10="x")]
+    st, _, j = srv.anon.json("POST", "api/ingest.php", batch("esp32-test000001", [r, *bad]), bearer(tok))
+    assert j["stored"] == 1 and j["rejected_reasons"] == {"bad_value": 2}
+    assert srv.rdb("SELECT res_10k_log10, res_100k_log10, res_1m_log10, res_pullup_ohm FROM readings "
+                   "WHERE device_id = 'esp32-test000001' AND uptime_ms = 95000") == [(4.1, None, 3.2, 10000)]
     # each heater's power (W) is a batch field, stored with every reading of the batch; null = not fitted
     b = batch("esp32-test000001", [row(70000), row(72000)])
     b.update(heater_power_w=0.208, cap_heater_power_w=None)
@@ -471,7 +478,7 @@ def test_series_and_states(srv):
     assert st == 200 and j["ok"]
     s = j["series"]
     assert s["rows"] == 1800 and len(s["t"]) <= 320 and s["bucket_ms"] >= 6000
-    for k in ("thickness", "cap", "res", "temp", "chip", "captemp", "heater", "capheater", "relay", "defrost", "energy",
+    for k in ("thickness", "cap", "res", "res10k", "res100k", "res1m", "temp", "chip", "captemp", "heater", "capheater", "relay", "defrost", "energy",
               "gaps"):
         assert k in s and len(s[k]) == len(s["t"]) or k == "gaps"
     assert set(j["on_time"]) == {"heater", "cap_heater"} and j["on_time"]["heater"] > 0   # send_sample.py counts it
@@ -483,6 +490,8 @@ def test_series_and_states(srv):
     line = [v for v in s["energy"] if v is not None]
     assert line == sorted(line) and line[-1] == pytest.approx(e["total"], abs=1e-6)   # cumulative from the range start
     assert j["latest"]["heater_power_w"] == 0.208 and j["latest"]["cap_heater_power_w"] == 0.5
+    assert j["latest"]["res_pullup_ohm"] in (10000, 100000, 1000000) and j["latest"]["cap_delta_pct"] is not None
+    assert any(v is not None for v in s["res100k"])                    # send_sample.py sends the scan (fw 0.12.0)
     assert j["device"]["online"] and j["latest"]["state_name"] in ("unknown", "clear", "condensation", "frost", "ice", "melting")
     assert j["states"] and all(len(c) == 2 for c in j["states"])
     st, _, j = srv.web.json("GET", "api/series.php?device=nope")
@@ -539,9 +548,10 @@ def test_old_database_gets_the_new_columns(tmp_path):
     assert out.returncode == 0 and out.stdout.endswith("ok"), out.stdout + out.stderr
     with sqlite3.connect(db) as c:
         cols = [r[1] for r in c.execute("PRAGMA table_info(readings)")]
-        assert cols[-6:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms",
-                             "heater_power_w", "cap_heater_power_w"]
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert cols[-10:] == ["cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms",
+                              "heater_power_w", "cap_heater_power_w",                       # 2 (fw 0.11.0)
+                              "res_10k_log10", "res_100k_log10", "res_1m_log10", "res_pullup_ohm"]   # 4 (fw 0.12.0)
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 4
         assert c.execute("SELECT heater_on, cap_heater_on, heater_on_time_ms FROM readings").fetchall() == [(1, None, None)]
 
 
@@ -976,6 +986,10 @@ def test_firmware_batches_are_accepted(srv, tmp_path):
     [(live_on, pw, cpw)] = srv.rdb("SELECT heater_on_time_ms, heater_power_w, cap_heater_power_w FROM readings "
                                    "WHERE device_id = 'esp32-a4cf12345678' AND boot = 7")
     assert (live_on, pw, cpw) == (4294967295, 0.208, None)
+    assert srv.rdb("SELECT res_10k_log10, res_100k_log10, res_1m_log10, res_pullup_ohm FROM readings "
+                   "WHERE device_id = 'esp32-a4cf12345678' AND boot = 7") == [(4.123, None, 3.5, 100000)]   # live scan
+    assert srv.rdb("SELECT COUNT(*) FROM readings WHERE device_id = 'esp32-a4cf12345678' AND boot = 5 "
+                   "AND (res_pullup_ohm IS NOT NULL OR res_10k_log10 IS NOT NULL)") == [(0,)]   # relay rows: no scan
     st, _, j = srv.anon.json("POST", "api/relay.php", relay.read_bytes(), {"Content-Type": "text/plain"})
     assert j["stored"] == 0 and j["duplicates"] >= 5                  # sending twice is harmless
 

@@ -359,7 +359,10 @@ class VirtualDevice:
                 "thickness_mm": w["thickness_mm"], "thickness_calibrated": False,
                 "defrost_request": w["defrost_request"],
                 "raw": {"cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
-                        "res_log10": w["res_log10"], "temp_c": w["temp_c"]},
+                        "res_log10": w["res_log10"], "temp_c": w["temp_c"],
+                        # firmware: pull-up range behind res_log10 (the one closest to Vcc/2)
+                        "res_pullup_ohm": (int(RES_PULLUPS[res_scan(10 ** w["res_log10"])[2]])
+                                           if w["res_log10"] is not None else None)},
                 "baseline": {"captured": self.baseline_counts is not None,
                              "cap_counts": self.baseline_counts or 0},
                 "relay": {"enabled": self.relay_enabled, "on": self._relay_on(w["defrost_request"]), "fitted": True,

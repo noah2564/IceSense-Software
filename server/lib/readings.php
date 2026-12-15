@@ -29,6 +29,12 @@ const READING_VALUES = [
     'relay_on'              => 'int',
     'heater_on_time_ms'     => 'int',
     'cap_heater_on_time_ms' => 'int',
+    // fw 0.12.0, live rows only: the resistive board's scan (each pull-up's log10 ohm, null at a rail) and the
+    // pull-up behind res_log10 (10000 / 100000 / 1000000 ohm).
+    'res_10k_log10'  => 'float',
+    'res_100k_log10' => 'float',
+    'res_1m_log10'   => 'float',
+    'res_pullup_ohm' => 'int',
 ];
 
 /**
@@ -37,6 +43,11 @@ const READING_VALUES = [
  */
 const READING_COLUMNS_V2 = ['cap_heater_on' => 'INTEGER', 'relay_on' => 'INTEGER', 'heater_on_time_ms' => 'INTEGER',
     'cap_heater_on_time_ms' => 'INTEGER', 'heater_power_w' => 'REAL', 'cap_heater_power_w' => 'REAL'];
+
+/** Columns added in user_version 4 (fw 0.12.0): the resistive scan and the chosen pull-up. */
+const READING_COLUMNS_V4 = ['res_10k_log10' => 'REAL', 'res_100k_log10' => 'REAL', 'res_1m_log10' => 'REAL',
+    'res_pullup_ohm' => 'INTEGER'];
+const RES_PULLUPS_OHM = [10000, 100000, 1000000];
 
 /** Batch fields with each heater's power (W), stored per reading. */
 const BATCH_POWER = ['heater_power_w', 'cap_heater_power_w'];
@@ -102,7 +113,7 @@ function rdb(): PDO
 function rdb_schema(PDO $pdo): void
 {
     $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
-    if ($version >= 3) return;
+    if ($version >= 4) return;
     if ($version < 1) $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS devices (
     device_id  TEXT PRIMARY KEY,          -- e.g. esp32-1a2b3c4d5e6f (from the board)
@@ -195,8 +206,25 @@ CREATE TABLE IF NOT EXISTS raw_blocks (
     data        BLOB NOT NULL,            -- the whole block record (header, payload, CRC) as uploaded
     PRIMARY KEY (device_id, session, seq)
 );
-PRAGMA user_version = 3;
 SQL);
+    // Never lowers the version: a database at 4 that comes back through here stays at 4.
+    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 3) $pdo->exec('PRAGMA user_version = 3');
+
+    // 4 (fw 0.12.0): READING_COLUMNS_V4 on readings, like step 2 (under the write lock, checked again).
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 4) {
+            $have = array_column($pdo->query('PRAGMA table_info(readings)')->fetchAll(), 'name');
+            foreach (READING_COLUMNS_V4 as $c => $type) {
+                if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE readings ADD COLUMN $c $type");
+            }
+            $pdo->exec('PRAGMA user_version = 4');
+        }
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
 }
 
 function meta_get(string $k): ?string
@@ -413,6 +441,7 @@ function reading_from_row(mixed $r, int $batchBoot, int $batchUptime, int $refMs
     foreach (['defrost_request', 'heater_on', 'cap_heater_on', 'relay_on'] as $k) {
         if ($row[$k] !== null && $row[$k] > 1) return [null, 'bad_value'];
     }
+    if ($row['res_pullup_ohm'] !== null && !in_array($row['res_pullup_ohm'], RES_PULLUPS_OHM, true)) return [null, 'bad_value'];
     return [$row, null];
 }
 
@@ -502,6 +531,7 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
     $st = rdb()->prepare(
         'WITH r AS (
              SELECT ts, thickness_mm, cap_delta_pct, cap_counts, res_log10, temp_c, chip_temp_c, cap_temp_c,
+                    res_10k_log10, res_100k_log10, res_1m_log10,
                     heater_on, cap_heater_on, relay_on, defrost_request, heater_on_time_ms, cap_heater_on_time_ms,
                     heater_power_w, cap_heater_power_w,
                     MAX(0, heater_on_time_ms - LAG(heater_on_time_ms) OVER w) AS dh,
@@ -510,7 +540,8 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
              WINDOW w AS (PARTITION BY boot ORDER BY uptime_ms))
          SELECT (ts - :f1) / :b AS k, CAST(AVG(ts) AS INTEGER) AS t,
                 AVG(thickness_mm) AS thickness, AVG(cap_delta_pct) AS cap, AVG(cap_counts) AS counts,
-                AVG(res_log10) AS res, AVG(temp_c) AS temp, AVG(chip_temp_c) AS chip, AVG(cap_temp_c) AS captemp,
+                AVG(res_log10) AS res, AVG(res_10k_log10) AS res10k, AVG(res_100k_log10) AS res100k,
+                AVG(res_1m_log10) AS res1m, AVG(temp_c) AS temp, AVG(chip_temp_c) AS chip, AVG(cap_temp_c) AS captemp,
                 MAX(heater_on) AS heater, MAX(cap_heater_on) AS capheater, MAX(relay_on) AS relay,
                 MAX(defrost_request) AS defrost, COUNT(*) AS n,
                 SUM(dh) AS dh, SUM(dc) AS dc, SUM(dh * heater_power_w) AS eh, SUM(dc * cap_heater_power_w) AS ec,
@@ -525,7 +556,7 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
     $st->bindValue(':d', $dev);
     $st->execute();
 
-    $keys = ['thickness', 'cap', 'counts', 'res', 'temp', 'chip', 'captemp', 'heater', 'capheater', 'relay', 'defrost'];
+    $keys = ['thickness', 'cap', 'counts', 'res', 'res10k', 'res100k', 'res1m', 'temp', 'chip', 'captemp', 'heater', 'capheater', 'relay', 'defrost'];
     $out  = ['t' => []] + array_fill_keys($keys, []) + ['energy' => [], 'gaps' => []];
     $gap  = max(3 * $bucket, 180000);
     $prev = null;

@@ -102,7 +102,7 @@ details.help p{margin:8px 0 2px}
   <section class="card">
     <div class="mut" style="margin-bottom:4px">Live values</div>
     <div class="row"><span>Capacitance change</span><b><span id="cap">&ndash;</span> %</b></div>
-    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit">log10 &Omega;</span></b></div>
+    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit">log10 &Omega;</span> <span class="unit" id="resRange"></span></b></div>
     <div class="row"><span>Main PCB temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Capacitive temperature</span><b><span id="capT">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Main PCB heater</span><b id="heat">&ndash;</b></div>
@@ -322,6 +322,8 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 
 // Two heaters, each on its own PCB's temperature sensor:
 // [state key, Overview id, Output-test id, name, config.h suffix, sensor, CSV flag, CSV on-time (ms since boot), band colour]
+// resistive board ranges: pull-up ohm, label, chart line colour (CSS variable)
+const RES_RANGES=[[10000,"10k","--ok"],[100000,"100k","--ice"],[1000000,"1M","--warn"]];
 const HEATERS=[["heater","heat","oHeater","Main PCB heater","MAIN","main PCB","heater_on","heater_on_time_ms","--warn"],
   ["cap_heater","heatCap","oCapHeater","Capacitive PCB heater","CAP","capacitive PCB","cap_heater_on","cap_heater_on_time_ms","--ok"]];
 // energy in mWh -> "0.42 mWh", "12.3 mWh", "1.25 Wh"
@@ -343,6 +345,8 @@ function render(s){
   $("relayLine").textContent="Relay output: "+(!r.fitted?"not fitted on this board":r.manual?(r.on?"ON":"off")+" (manual test)":!r.enabled?"disabled":r.on?"ON":"open");
   $("cap").textContent=fmt(s.raw.cap_delta_pct,1);
   $("res").textContent=fmt(s.raw.res_log10,2);
+  const rr=RES_RANGES.find(x=>x[0]===s.raw.res_pullup_ohm),rg=$("resRange");   // pull-up in use, in its chart colour
+  rg.textContent=rr?"· "+rr[1]+" pull-up":"";rg.style.color=rr?"var("+rr[2]+")":"";
   $("temp").textContent=fmt(s.raw.temp_c,1);
   $("capT").textContent=fmt(s.cap_temp_c,1);
   for(const[k,id]of HEATERS){const h=s[k];
@@ -816,8 +820,10 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=fal
   const pts=rows.filter(r=>r[key]!=null);
   g.font="12px system-ui";g.fillStyle=ex.length?color:fg;g.fillText(label,48,13);   // right of the axis numbers
   const ep=ex.map(s=>rows.filter(r=>r[s.key]!=null));
+  // line labels top right; on a second line when they would run into the title (phones)
+  const legW=ex.reduce((a,s)=>a+g.measureText(s.label).width+12,0),wrap=ex.length&&48+g.measureText(label).width+12>w-6-legW;
   let lx=w-6;g.textAlign="right";
-  ex.forEach(s=>{g.fillStyle=s.color;g.fillText(s.label,lx,13);lx-=g.measureText(s.label).width+12;});
+  ex.forEach(s=>{g.fillStyle=s.color;g.fillText(s.label,lx,wrap?28:13);lx-=g.measureText(s.label).width+12;});
   g.textAlign="left";
   if(pts.length<2)return;
   const vals=pts.map(r=>r[key]).concat(...ex.map((s,i)=>ep[i].map(r=>r[s.key])));   // one shared axis for all lines
@@ -825,7 +831,7 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=fal
   if(fixed){lo=Math.min(lo,fixed[0]);hi=Math.max(hi,fixed[1]);}
   if(hi-lo<1e-9){hi=lo+1;}
   const pad=(hi-lo)*.08,lo0=lo;lo-=pad;hi+=pad;if(floor0&&lo0>=0&&lo<0)lo=0;
-  const t1=rows[rows.length-1].uptime_s,t0=t1-win,L=44,R=6,T=18,B=20;
+  const t1=rows[rows.length-1].uptime_s,t0=t1-win,L=44,R=6,T=wrap?33:18,B=20;
   const X=t=>L+(t-t0)/win*(w-L-R),Y=v=>T+(1-(v-lo)/(hi-lo))*(h-T-B);
   g.strokeStyle=line;g.lineWidth=1;
   for(let i=0;i<=3;i++){const v=lo+(hi-lo)*i/3,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=fg;g.fillText(v.toFixed(Math.abs(hi-lo)<10?2:0),2,y+4);}
@@ -895,9 +901,7 @@ async function drawCharts(get){   // get: fetch new rows first; else redraw from
     // each range's scan reading (thin lines) over the chosen, averaged value (wide grey band); where two ranges can
     // both measure, their lines run together; a range at its rail has no line there
     chart($("c2"),rows,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
-      [{key:"res_10k_log10",label:"10k",color:col("--ok"),w:1.6},   // solid / dashed / dotted: overlapping lines stay visible
-       {key:"res_100k_log10",label:"100k",color:col("--ice"),w:1.6,dash:[7,5]},
-       {key:"res_1m_log10",label:"1M",color:col("--warn"),w:1.8,dash:[2,4]}],win,null,false,7);
+      RES_RANGES.map(([o,l,c])=>({key:"res_"+l.toLowerCase()+"_log10",label:l,color:col(c),w:1.6})),win,null,false,7);
     chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
       [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
     energyChart(rows,win,col);

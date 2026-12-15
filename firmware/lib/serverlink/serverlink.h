@@ -23,6 +23,10 @@ struct Row {
   int8_t state = -1, defrost = -1, heater = -1, capHeater = -1, relay = -1;   // heater = main PCB heater
   int64_t heaterOnMs = -1, capHeaterOnMs = -1;   // total on-time since boot
   double thick, cap, counts, resl, temp, chipTemp, capTemp;   // set to NAN by the constructor
+  // Live rows only (the data log has no scan): each pull-up range's log10 ohm (10k, 100k, 1M; NAN = at a rail) and
+  // the pull-up behind resl (ohm, -1 = none). Written only when set, so relay rows stay as they were.
+  double resScan[3];
+  int32_t resPullupOhm = -1;
   Row();
 };
 
@@ -44,7 +48,7 @@ struct Batch {
 };
 
 // Upper bounds of the JSON text, for sizing buffers.
-static const size_t HEAD_BYTES_MAX = 448, ROW_BYTES_MAX = 512;
+static const size_t HEAD_BYTES_MAX = 448, ROW_BYTES_MAX = 640;
 inline size_t batchBytesMax(size_t rows) { return HEAD_BYTES_MAX + rows * ROW_BYTES_MAX; }
 
 // Writes one batch into a caller's buffer: begin(), add() per row, finish().

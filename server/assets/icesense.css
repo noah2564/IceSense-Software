@@ -6,6 +6,8 @@
     --series-1: #257de0;      /* thickness, capacitance, resistance, Main PCB temp */
     --series-2: #f47230;      /* Capacitive temp */
     --series-3: #00b894;      /* SoC temp */
+    /* resistance ranges reuse the palette: 10k = series-3, 100k = series-1, 1M = series-2 (as on the device page) */
+    --res-band: #8a8a8a;      /* chosen resistance: neutral wide band under the range lines */
     --st-0: #a3a3a3;          /* unknown */
     --st-1: #dfe4ea;          /* clear: recedes */
     --st-2: #00b894;          /* condensation */
@@ -21,6 +23,7 @@
         --series-1: #338ced;
         --series-2: #e76624;
         --series-3: #00a888;
+        --res-band: #94a3b8;
         --st-0: #6b7280;
         --st-1: #334155;
         --st-2: #00a888;
@@ -35,6 +38,7 @@
     --series-1: #338ced;
     --series-2: #e76624;
     --series-3: #00a888;
+    --res-band: #94a3b8;
     --st-0: #6b7280;
     --st-1: #334155;
     --st-2: #00a888;
@@ -73,7 +77,16 @@
 .conn .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--st-0); }
 .conn.online .dot { background: var(--online); }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .6rem; }
+/* tiles in labelled groups (Ice, Sensors, Temperatures, Outputs); groups wrap, one per row on a phone */
+.tile-groups { display: flex; flex-wrap: wrap; gap: .9rem 1.2rem; }
+/* each group grows with its tile count (n2/n3/n4), so a row of groups has even tiles */
+.tile-group { min-width: 0; flex: 3 1 min(100%, 24rem); }
+.tile-group.n2 { flex: 2 1 min(100%, 16rem); }
+.tile-group.n4 { flex: 4 1 min(100%, 32rem); }
+.tile-group-title { margin: 0 0 .35rem; font-size: .72rem; font-weight: 600; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); gap: .6rem; }
+.tile-sub { font-size: .78rem; color: var(--muted); font-weight: 500; }
 .tile { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: .55rem .7rem;
     display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
 .tile-label { font-size: .78rem; color: var(--muted); }

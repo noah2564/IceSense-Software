@@ -21,6 +21,12 @@
         { key: 'captemp', label: 'Capacitive', color: '--series-2' },
         { key: 'chip', label: 'SoC', color: '--series-3' },
     ];
+    // Resistive board (fw 0.12.0): each pull-up's own reading, drawn over the chosen value (a wide band).
+    const RES_SERIES = [
+        { key: 'res10k', label: '10k', ohm: 10000, color: '--series-3' },
+        { key: 'res100k', label: '100k', ohm: 100000, color: '--series-1' },
+        { key: 'res1m', label: '1M', ohm: 1000000, color: '--series-2' },
+    ];
     // Timeline lanes below the state band: [series key, colour, label]. Labels must fit the 58 px y axis.
     const OUT_LANES = [['defrost', '--lane-defrost', 'Defrost'], ['heater', '--lane-heater', 'Main htr'],
         ['capheater', '--lane-heater', 'Cap htr'], ['relay', '--lane-heater', 'Relay']];
@@ -72,6 +78,11 @@
         if (wh == null) return 'no data';
         const [v, u] = wh < 1 ? [wh * 1000, 'mWh'] : wh < 1000 ? [wh, 'Wh'] : [wh / 1000, 'kWh'];
         return v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0) + ' ' + u;
+    }
+    /** Resistance in ohm -> "154 Ω", "43.2 kΩ", "12.2 MΩ". */
+    function fmtOhm(o) {
+        const [v, u] = o >= 1e6 ? [o / 1e6, 'MΩ'] : o >= 1e3 ? [o / 1e3, 'kΩ'] : [o, 'Ω'];
+        return v.toPrecision(3) + ' ' + u;
     }
     /** Unit for the energy chart, from the range total: [multiplier from Wh, name]. */
     function energyUnit() {
@@ -173,6 +184,12 @@
         chip.style.setProperty('--chip', stateColor(l ? l.state : null));
         $('t-thick').textContent = l && num(l.thickness_mm, 2) !== null ? num(l.thickness_mm, 2) + ' mm' : '–';
         $('t-defrost').textContent = !l || l.state === 0 || l.defrost_request == null ? '–' : l.defrost_request ? 'yes' : 'no';
+        $('t-cap').textContent = l && num(l.cap_delta_pct, 1) !== null ? num(l.cap_delta_pct, 1) + ' %' : '–';
+        $('t-res').textContent = l && l.res_log10 != null ? fmtOhm(Math.pow(10, l.res_log10)) : '–';
+        const rr = l ? RES_SERIES.find((x) => x.ohm === l.res_pullup_ohm) : null;   // pull-up in use, in its line colour
+        const rs = $('t-res-range');
+        rs.textContent = rr ? rr.label + ' pull-up' : '';
+        rs.style.color = rr ? css(rr.color) : '';
         $('t-temp').textContent = l && num(l.temp_c, 1) !== null ? num(l.temp_c, 1) + ' °C' : '–';
         $('t-captemp').textContent = l && num(l.cap_temp_c, 1) !== null ? num(l.cap_temp_c, 1) + ' °C' : '–';
         $('t-chip').textContent = l && num(l.chip_temp_c, 1) !== null ? num(l.chip_temp_c, 1) + ' °C' : '–';
@@ -231,7 +248,7 @@
             timeline: [s.t, s.t.map(() => null)],
             thick: [s.t, s.thickness],
             cap: [s.t, s.cap],
-            res: [s.t, s.res],
+            res: [s.t, s.res, ...RES_SERIES.map((x) => s[x.key] || s.t.map(() => null))],
             temp: [s.t, ...TEMP_SERIES.map((x) => s[x.key])],
             energy: [s.t, s.energy.map((v) => (v == null ? null : v * energyUnit()[0]))],
         };
@@ -314,7 +331,11 @@
         capOpts.scales.y = { range: (u, min, max) => uPlot.rangeNum(Math.min(0, min ?? 0), Math.max(1, max ?? 1), 0.1, true) };
         charts.cap = make('c-cap', capOpts, d.cap);
 
-        charts.res = make('c-res', baseOpts(170, { series: [{}, line('log10 resistance', '--series-1')] }), d.res);
+        // chosen value: a wide translucent band; the three pull-up ranges: thin solid lines on top
+        const band = { ...line('chosen', '--res-band'), width: 9, alpha: 0.35 };
+        charts.res = make('c-res', baseOpts(190, {
+            series: [{}, band, ...RES_SERIES.map((x) => ({ ...line(x.label, x.color), width: 1.6 }))],
+        }), d.res);
 
         charts.temp = make('c-temp', baseOpts(190, {
             series: [{}, ...TEMP_SERIES.map((x, i) => line(x.label, x.color, tempShow[i]))],
@@ -433,6 +454,17 @@
             sl.append(item);
         });
 
+        const rl = $('res-legend');
+        rl.textContent = '';
+        [['chosen', '--res-band', 'sw band'], ...RES_SERIES.map((x) => [x.label + ' pull-up', x.color, 'sw line'])]
+            .forEach(([label, v, cls]) => {
+                const item = el('span');
+                const sw = el('span', null, cls);
+                sw.style.setProperty('--sw', css(v));
+                item.append(sw, label);
+                rl.append(item);
+            });
+
         const egl = $('energy-legend');
         egl.textContent = '';
         const eLine = el('span');
@@ -506,6 +538,7 @@
         if (num(s.thickness[i], 2) !== null) add(num(s.thickness[i], 2) + ' mm', 'ice');
         if (num(s.cap[i], 2) !== null) add(num(s.cap[i], 2) + ' %', 'ΔC');
         if (num(s.res[i], 2) !== null) add(num(s.res[i], 2), 'log₁₀ R');
+        RES_SERIES.forEach((x) => { const v = s[x.key] ? num(s[x.key][i], 2) : null; if (v !== null) add(v, x.label, x.color); });
         TEMP_SERIES.forEach((x) => { if (num(s[x.key][i], 1) !== null) add(num(s[x.key][i], 1) + ' °C', x.label, x.color); });
         if (s.defrost[i] === 1) add('defrost', 'requested');
         if (s.heater[i] != null) add(s.heater[i] ? 'on' : 'off', 'main PCB heater');
