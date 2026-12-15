@@ -343,12 +343,8 @@ function render(s){
   d.className="defrost"+(s.defrost_request?" on":"");
   const r=s.relay;
   $("relayLine").textContent="Relay output: "+(!r.fitted?"not fitted on this board":r.manual?(r.on?"ON":"off")+" (manual test)":!r.enabled?"disabled":r.on?"ON":"open");
-  $("cap").textContent=fmt(s.raw.cap_delta_pct,1);
-  $("res").textContent=fmt(s.raw.res_log10,2);
-  const rr=RES_RANGES.find(x=>x[0]===s.raw.res_pullup_ohm),rg=$("resRange");   // pull-up in use, in its chart colour
-  rg.textContent=rr?"· "+rr[1]+" pull-up":"";rg.style.color=rr?"var("+rr[2]+")":"";
-  $("temp").textContent=fmt(s.raw.temp_c,1);
-  $("capT").textContent=fmt(s.cap_temp_c,1);
+  if(Date.now()-liveAt>LIVE_FRESH_MS)   // the 4 Hz live poll shows these while it runs; else the 5 s window values
+    showVals(s.raw.cap_delta_pct,s.raw.res_log10,s.raw.res_pullup_ohm,s.raw.temp_c,s.cap_temp_c);
   for(const[k,id]of HEATERS){const h=s[k];
     $(id).textContent=!h.fitted?"not fitted":(h.on?"on":"off")+(h.manual?" (manual test)":!h.enabled?" (disabled)":"");}
   const es=HEATERS.map(x=>heaterMwh(s[x[0]])).filter(x=>x!=null);
@@ -831,7 +827,7 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=fal
   if(fixed){lo=Math.min(lo,fixed[0]);hi=Math.max(hi,fixed[1]);}
   if(hi-lo<1e-9){hi=lo+1;}
   const pad=(hi-lo)*.08,lo0=lo;lo-=pad;hi+=pad;if(floor0&&lo0>=0&&lo<0)lo=0;
-  const t1=rows[rows.length-1].uptime_s,t0=t1-win,L=44,R=6,T=wrap?33:18,B=20;
+  const t1=chartEnd??rows[rows.length-1].uptime_s,t0=t1-win,L=44,R=6,T=wrap?33:18,B=20;
   const X=t=>L+(t-t0)/win*(w-L-R),Y=v=>T+(1-(v-lo)/(hi-lo))*(h-T-B);
   g.strokeStyle=line;g.lineWidth=1;
   for(let i=0;i<=3;i++){const v=lo+(hi-lo)*i/3,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=fg;g.fillText(v.toFixed(Math.abs(hi-lo)<10?2:0),2,y+4);}
@@ -894,18 +890,61 @@ async function drawCharts(get){   // get: fetch new rows first; else redraw from
   try{
     const all=hist;if(all.length<2)return;
     $("span").textContent=hms(all[all.length-1].uptime_s-all[0].uptime_s);
-    const win=+$("win").value,tEnd=all[all.length-1].uptime_s;
-    const rows=all.filter((r,i)=>r.uptime_s>=tEnd-win||(all[i+1]&&all[i+1].uptime_s>=tEnd-win));   // keep one row before the window so lines reach the left edge
+    const win=+$("win").value,fast=withLive(all),tEnd=Math.max(all[all.length-1].uptime_s,fast[fast.length-1].uptime_s);
+    chartEnd=tEnd;   // every chart ends at the same moment, also the 5 s-only energy chart
+    const cut=a=>a.filter((r,i)=>r.uptime_s>=tEnd-win||(a[i+1]&&a[i+1].uptime_s>=tEnd-win));   // keep one row before the window so lines reach the left edge
+    const rows=cut(all),live=cut(fast);
     const col=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
-    chart($("c1"),rows,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
+    chart($("c1"),live,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
     // each range's scan reading (thin lines) over the chosen, averaged value (wide grey band); where two ranges can
     // both measure, their lines run together; a range at its rail has no line there
-    chart($("c2"),rows,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
+    chart($("c2"),live,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
       RES_RANGES.map(([o,l,c])=>({key:"res_"+l.toLowerCase()+"_log10",label:l,color:col(c),w:1.6})),win,null,false,7);
-    chart($("c3"),rows,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
+    chart($("c3"),live,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
       [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
     energyChart(rows,win,col);
   }catch(e){}
+  finally{chartEnd=null;}
+}
+
+// ---- live view: GET /api/live every 250 ms while the Overview is visible (values + capacitance, resistance and
+// temperature charts). Kept in the browser only (lost on reload); the 5 s history fills every other stretch.
+// Resistance still changes every 2 s: the board powers the sensor only for one measurement per interval.
+const LIVE_MS=250,LIVE_MAX=8000,LIVE_FRESH_MS=1500,LIVE_GAP_S=2;   // 8000 points = 33 min at 4 Hz
+let live=[],liveBoot=null,liveBusy=false,liveAt=0,chartEnd=null;
+function showVals(cap,res,pull,temp,capT){
+  $("cap").textContent=fmt(cap,1);
+  $("res").textContent=fmt(res,2);
+  const rr=RES_RANGES.find(x=>x[0]===pull),rg=$("resRange");   // pull-up in use, in its chart colour
+  rg.textContent=rr?"· "+rr[1]+" pull-up":"";rg.style.color=rr?"var("+rr[2]+")":"";
+  $("temp").textContent=fmt(temp,1);
+  $("capT").textContent=fmt(capT,1);
+}
+async function pollLive(){
+  if(tab!=="overview"||document.hidden||liveBusy)return;
+  liveBusy=true;
+  try{
+    const j=await api("/api/live",undefined,2000),t=j.uptime_ms/1000;
+    if(j.boot_count!==liveBoot||live.length&&t<live[live.length-1].uptime_s)live=[];   // restarted
+    liveBoot=j.boot_count;j.uptime_s=t;live.push(j);
+    if(live.length>LIVE_MAX)live.splice(0,live.length-LIVE_MAX);
+    liveAt=Date.now();
+    showVals(j.cap_delta_pct,j.res_log10,j.res_pullup_ohm,j.temp_c,j.cap_temp_c);
+    drawCharts();
+  }catch(e){}
+  finally{liveBusy=false;}
+}
+// History rows outside the stretches the live poll covered, plus the live points, in time order. Live points take
+// the defrost flag of the window before them, so the shaded spans carry on.
+function withLive(all){
+  if(!live.length||liveBoot!==(cur&&cur.boot_count))return all;
+  const seg=[];let a=live[0].uptime_s,b=a;
+  for(const p of live){if(p.uptime_s-b>LIVE_GAP_S){seg.push([a,b]);a=p.uptime_s;}b=p.uptime_s;}
+  seg.push([a,b]);
+  const out=all.filter(r=>!seg.some(([x,y])=>r.uptime_s>=x&&r.uptime_s<=y)).concat(live).sort((p,q)=>p.uptime_s-q.uptime_s);
+  let d=null;
+  for(const r of out){if("state" in r)d=r.defrost_request;else r.defrost_request=d;}   // history rows have a state
+  return out;
 }
 
 // ---- tabs: Overview / Diagnostics / Settings (remembered in the address as #diag, #settings; old #raw = #diag)
@@ -1051,7 +1090,7 @@ document.querySelectorAll("#theme button").forEach(b=>b.onclick=()=>setTheme(b.d
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change",()=>drawCharts());
 setTheme(localStorage.icsTheme);
 poll();showTab(h0==="raw"?"diag":TABS.includes(h0)?h0:"overview");pollCon();
-setInterval(poll,1000);setInterval(pollCon,1000);setInterval(()=>drawCharts(true),5000);
+setInterval(poll,1000);setInterval(pollCon,1000);setInterval(()=>drawCharts(true),5000);setInterval(pollLive,LIVE_MS);
 addEventListener("resize",()=>drawCharts());
 </script>
 </body>

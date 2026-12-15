@@ -96,6 +96,27 @@ def test_raw_endpoint(dev, api):
     assert {"ohm_10k", "ohm_100k", "ohm_1m"} <= set(s["res"]["values"])   # the scan: every range's reading
 
 
+LIVE_KEYS = {"boot_count", "uptime_ms", "cap_counts", "cap_delta_pct", "res_log10", "res_pullup_ohm",
+             "res_10k_log10", "res_100k_log10", "res_1m_log10", "res_age_ms", "temp_c", "cap_temp_c", "chip_temp_c"}
+
+
+def test_live_endpoint(dev, api):
+    """GET /api/live (firmware liveJson(), the page's 4 Hz view): same keys, time between windows, resistance
+    from the latest 2 s measurement."""
+    ws = run_windows(dev, 30)
+    r = json.loads(call(api + "/api/live")[1])
+    assert set(r) == LIVE_KEYS and r["boot_count"] == dev.boot_count
+    last = ws[-1]["uptime_s"] * 1000
+    assert last <= r["uptime_ms"] <= last + dev.window_s * 1000     # after the newest window, before the next
+    assert r["res_pullup_ohm"] in (10000, 100000, 1000000) and 0 <= r["res_age_ms"] < 2000
+    assert isinstance(r["cap_delta_pct"], float) and isinstance(r["temp_c"], float)
+    dev._tick_wall -= 0.3 / dev.speed                                 # 300 ms later: same 2 s measurement or the next
+    r2 = json.loads(call(api + "/api/live")[1])
+    assert r2["uptime_ms"] >= r["uptime_ms"]
+    if r2["uptime_ms"] // 2000 == r["uptime_ms"] // 2000:
+        assert r2["res_log10"] == r["res_log10"]
+
+
 def test_res_hold_test(dev, api):
     run_windows(dev, 3)
     assert call(api + "/api/res/hold", {"range": "2k"})[0] == 400

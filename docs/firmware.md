@@ -329,15 +329,18 @@ HTTP basic auth (`curl -u service:<pass>`). Plain HTTP: the WPA2 access point is
 
 The page only fetches JSON and CSV; charts and everything else are drawn in the browser. On every tab it polls
 `/api/state` once a second and `/api/console` every 5 s. It also sends the browser's clock (`/api/time`) while the
-device has none.
+device has none. The Overview's live values and its capacitance, resistance and temperature charts come from
+`/api/live` at 4 Hz (`liveJson()`: capacitance = mean of the newest `LIVE_CAP_SAMPLES` samples, resistance = latest
+2 s measurement, latest temperatures); the browser keeps those points (lost on reload) and the 5 s history fills
+the rest. Detection, the history, log, upload and MQTT still use the 5 s window means.
 
 | Tab | Shows | Extra polling while open |
 |---|---|---|
-| Overview | state, thickness, defrost, live values, charts, Commissioning (baseline, relay) | `/api/history.csv?since=<last row>` every 5 s (new chart rows only) |
+| Overview | state, thickness, defrost, live values, charts, Commissioning (baseline, relay) | `/api/history.csv?since=<last row>` every 5 s (new chart rows only), `/api/live` every 250 ms while the browser tab is visible |
 | Diagnostics | raw sensor readings, raw data capture, output test, serial console | `/api/raw` every 0.5 s, `/api/rawcap` every 2 s, `/api/console` every 1 s |
 | Settings | network, data server, phone relay, data log, detection parameters, device (LED, restart, log out) | — |
 
-Main routes: `GET /api/state`, `GET /api/raw`, `GET /api/history.csv`, `GET /api/log.csv`, `GET/POST /api/console`,
+Main routes: `GET /api/state`, `GET /api/live`, `GET /api/raw`, `GET /api/history.csv`, `GET /api/log.csv`, `GET/POST /api/console`,
 `POST /api/baseline`, `/api/params`, `/api/params/defaults`, `/api/relay` (the defrost relay), `/api/manual`
 (output test, 10 min), `/api/res/hold` (hold one pull-up on, 2 min), `/api/log`, `/api/log/clear`, `/api/wifi`, `GET /api/wifi/scan`, `POST /api/time`, `/api/led`,
 `/api/led/identify`, `/api/restart`, `GET/POST /api/server`, `POST /api/server/test`, `GET /api/phone-relay`,

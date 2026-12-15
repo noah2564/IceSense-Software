@@ -155,6 +155,11 @@ sensor, read every 1 s, raw; the chip runs above ambient, so it is a health valu
 LM75A on Wire1, "Capacitive temperature" on the page; latest raw reading every 300 ms, omitted when the read fails; also in
 MQTT status `system` and the column after `chip_temp_c` in the CSVs), `log`, `clock` and `net`
 (`sta_ssid`, `sta_status`, `sta_connected`, `sta_ip`, `rssi_dbm`, `ap_ssid`, `ap_ip`, `hostname`, `device_name` = also answers as `<device_name>.local`; never the password).
+`GET /api/live` (Overview, polled every 250 ms while the browser tab is visible): `boot_count`, `uptime_ms`,
+`cap_counts` (mean of the newest `LIVE_CAP_SAMPLES` = 3 samples, 300 ms), `cap_delta_pct` (null without baseline),
+`res_log10`, `res_pullup_ohm`, `res_10k_log10`/`res_100k_log10`/`res_1m_log10` (latest measurement, one every
+`RES_MEASURE_INTERVAL_MS`; null when older than `RES_HOLD_MS`), `res_age_ms`, `temp_c`, `cap_temp_c`, `chip_temp_c`
+(null when older than `LIVE_STALE_MS` 3 s). For the page only: nothing else uses it.
 `GET /api/raw` (Diagnostics tab, polled every 0.5 s while open): the latest single sample of each sensor, not averaged:
 `sensors[]` = `temp_main`, `temp_cap`, `temp_chip`, `cap`, `res`, each with `name`, `part` (chip, bus,
 address), `ok` (latest attempt), `error`, `age_ms` (of the last good reading, null = never) and `values` (from the last good

@@ -46,6 +46,9 @@
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10
+// ---- Live view (GET /api/live, the page polls it every 250 ms while the Overview is visible)
+#define LIVE_CAP_SAMPLES          3       // capacitance = mean of the newest samples (3 at 10 Hz = 300 ms, <= ROLL_LEN)
+#define LIVE_STALE_MS             3000UL  // a temperature older than this is left out (null)
 #define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~2.5 min at 5 s; a long
                                           // log download blocks the loop, the sensor task keeps measuring)
 #define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heaters, console printf buffers

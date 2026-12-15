@@ -77,6 +77,16 @@ check(raw["temp_main"]["values"]["temp_c"] is not None and raw["cap"]["values"][
       and raw["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000),
       "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC volts, pull-up, ohms)")
 check(find(12, "GET", "/api/raw", "noauth")[4] == "401", "/api/raw needs login")
+live = json.loads(find(12, "GET", "/api/live")[5])
+check(set(live) == {"boot_count", "uptime_ms", "cap_counts", "cap_delta_pct", "res_log10", "res_pullup_ohm",
+                    "res_10k_log10", "res_100k_log10", "res_1m_log10", "res_age_ms", "temp_c", "cap_temp_c",
+                    "chip_temp_c"}, "/api/live has the live-view keys")
+check(abs(live["cap_counts"] - raw["cap"]["values"]["code"]) <= 0.01 * raw["cap"]["values"]["code"]
+      and live["temp_c"] is not None and live["chip_temp_c"] is not None
+      and live["res_pullup_ohm"] == raw["res"]["values"]["pullup_ohm"] and 0 <= live["res_age_ms"] <= 6000
+      and abs(10 ** live["res_log10"] - raw["res"]["values"]["ohm"]) <= 0.01 * raw["res"]["values"]["ohm"],
+      "/api/live: capacitance = mean of the newest samples, resistance = latest 2 s measurement, temperatures")
+check(find(12, "GET", "/api/live", "noauth")[4] == "401", "/api/live needs login")
 check(any(m["status"]["system"].get("cap_temp_c") is not None for _, m, _ in msgs if m["message_type"] == "status"),
       "capacitive temperature in a later MQTT status (the boot one comes before the first read)")
 for path in ("/generate_204", "/hotspot-detect.html", "/connecttest.txt"):

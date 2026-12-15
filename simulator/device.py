@@ -219,6 +219,9 @@ class VirtualDevice:
         self.raw_active = None                 # session hex of the running capture
         self.raw_rate = 1
         self._raw_rng = random.Random(seed + 1000)   # own stream: the windows stay as without a capture
+        self._live_rng = random.Random(seed + 2000)  # /api/live: own stream too
+        self._tick_wall = time.monotonic()          # when the last window was made (live time in between)
+        self._live_res = None                       # (2 s step, value): resistance is measured every 2 s
         self.raw_up = {"sent_blocks": 0, "lost_blocks": 0, "last_ok_utc": "", "last_error": "", "retry_at": 0.0,
                        "max_blocks": 1000}
         self._load_state()
@@ -338,6 +341,7 @@ class VirtualDevice:
                            f"cap={cap}% R={w['res_log10']:.2f} temp={w['temp_c']:.1f} counts={counts:.0f}\n")
             self.t += self.window_s
             self.seq += 1
+            self._tick_wall = time.monotonic()
         for fn in list(self.listeners):
             fn(w)
         return w
@@ -460,6 +464,28 @@ class VirtualDevice:
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
                                "tank_pf": None, "sensor_pf": None, "status": "0x0008"}),
                         entry("res", "Resistance", "10k/100k/1M scan, ADC (simulated)", res)]}
+
+    def live_json(self) -> dict:
+        """Firmware liveJson() (GET /api/live, the page polls it at 4 Hz): capacitance and temperatures now,
+        resistance from the latest 2 s measurement. Time = the last window + the real time since (x speed)."""
+        with self.lock:
+            t0 = self.t - self.window_s if self.last else self.t
+            tl = t0 + min(self.window_s, (time.monotonic() - self._tick_wall) * self.speed)
+            v = scenario.at(tl, self.cycle_s, self._live_rng)
+            counts = CLEAN_COUNTS * (1.0 + v["cap_delta_pct"] / 100.0)
+            step = int(tl * 1000 // RES_MEASURE_INTERVAL_MS)
+            if not self._live_res or self._live_res[0] != step:
+                rv = scenario.at(step * RES_MEASURE_INTERVAL_MS / 1000, self.cycle_s, self._live_rng)["log10_ohm"]
+                self._live_res = (step, rv)
+            rl = self._live_res[1]
+            _, logs, best = res_scan(10 ** rl)
+            base = self.baseline_counts
+            return {"boot_count": self.boot_count, "uptime_ms": int(tl * 1000), "cap_counts": round(counts, 1),
+                    "cap_delta_pct": round((counts - base) / base * 100.0, 3) if base else None,
+                    "res_log10": round(rl, 3), "res_pullup_ohm": int(RES_PULLUPS[best]),
+                    **{k: None if l is None else round(l, 3) for k, l in zip(RES_SCAN_KEYS, logs)},
+                    "res_age_ms": int(tl * 1000) - step * RES_MEASURE_INTERVAL_MS,
+                    "temp_c": round(v["temp_c"], 2), "cap_temp_c": round(v["temp_c"], 2), "chip_temp_c": SIM_CHIP_TEMP_C}
 
     # ---- serial console mirror (firmware: conRing + /api/console*) ----
     def con_print(self, text: str) -> None:
@@ -1262,6 +1288,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                 self._send(200, dev.history_csv(since).encode(), "text/csv")
             elif self.path == "/api/raw":
                 self._json(dev.raw_json())
+            elif self.path == "/api/live":
+                self._json(dev.live_json())
             elif self.path == "/api/log.csv":
                 self._send(200, dev.log_csv().encode(), "text/csv")
             elif self.path == "/api/wifi/scan":

@@ -189,6 +189,20 @@
   orange = ERR_AHW/ALW, grey = no result.
 - The simulator's `/api/raw` reports the last window (no sample stream). FDC freq/pF and the ADC code/volts are null there.
 
+## Live view at 4 Hz (feat/live-4hz, user asked 2026-12-15)
+- `GET /api/live` (`liveJson()` in main.cpp): capacitance = mean of the newest `LIVE_CAP_SAMPLES` (3) entries of the
+  `rollCap` ring (NAN = failed read, skipped), resistance = latest measurement from `rawNow` (still every 2 s: user
+  said keep it, the sensor must not be powered more often), temperatures latest (`LIVE_STALE_MS` 3 s). Page only:
+  detection / history / log / upload / MQTT keep the 5 s window means.
+- Page `pollLive()` every 250 ms while the Overview tab is open and `!document.hidden`, one request at a time
+  (`liveBusy`). `live[]` (<= 8000 points, ~33 min) is kept in the browser only; reset on `boot_count` change or uptime
+  going back. `withLive()` merges: history rows inside a live stretch (gap > 2 s splits stretches) are replaced by the
+  live points; live points copy the previous window's `defrost_request` so the shaded spans carry on. c1-c3 use the
+  merged rows, the energy chart the 5 s rows; `chartEnd` gives all charts one right edge. `render()` leaves the
+  Overview values (`showVals()`) to the live poll while it is fresh (`LIVE_FRESH_MS` 1.5 s).
+- Simulator `live_json()`: time = last window + real time since (x `--speed`), own random stream, resistance per 2 s
+  step. Host check: event 12 (did index 33) also GETs `/api/live` (keys, cap = raw code, res = raw ohm, 401).
+
 ## Chart time axis (feat/chart-time-axis)
 - Charts show a fixed window (select: 5 / 15 / 30 min, default 5, saved in localStorage `icsWin`) ending at the newest
   row; the CSV still has the full HISTORY_LEN (75 min at 5 s windows). X ticks are browser clock time (HH:MM, newest row = now),

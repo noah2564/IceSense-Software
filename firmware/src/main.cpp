@@ -2634,6 +2634,39 @@ static void rawJson(JsonDocument& d) {
     h["left_ms"] = (int32_t)(r.testUntilMs - now) > 0 ? r.testUntilMs - now : 0;
   }
 }
+// GET /api/live: the page's 4 Hz view. Capacitance = mean of the newest LIVE_CAP_SAMPLES good samples (rollCap),
+// resistance = the latest measurement (still one every RES_MEASURE_INTERVAL_MS, the sensor is not powered more
+// often), temperatures = latest reads. Detection, chart history, log, upload and MQTT keep the window means.
+static_assert(LIVE_CAP_SAMPLES >= 1 && LIVE_CAP_SAMPLES <= ROLL_LEN, "LIVE_CAP_SAMPLES must be 1..ROLL_LEN");
+static void liveJson(JsonDocument& d) {
+  double sum = 0;
+  int n = 0;
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  for (int i = 1; i <= LIVE_CAP_SAMPLES && i <= rollN; i++) {   // newest ticks only; failed reads are NAN
+    const float c = rollCap[(rollPos - i + ROLL_LEN) % ROLL_LEN];
+    if (!isnan(c)) { sum += c; n++; }
+  }
+  const RawNow r = rawNow;
+  xSemaphoreGive(sensorMux);
+  const uint32_t now = millis();
+  const double counts = n ? sum / n : NAN;
+  JsonObject o = d.to<JsonObject>();
+  o["boot_count"] = bootCount;
+  o["uptime_ms"] = now;
+  setNum(o, "cap_counts", counts, 1);
+  setNum(o, "cap_delta_pct", haveBaseline() ? capacitiveDeltaPct(cfg.capBase, counts) : NAN, 3);
+  const bool resFresh = RES_WIRED && r.resMs && now - r.resMs <= RES_HOLD_MS;
+  setNum(o, "res_log10", resFresh && r.resOhm > 0 ? log10(r.resOhm) : NAN, 3);
+  setNum(o, "res_pullup_ohm", resFresh ? RES_CFG.pullupOhm[r.resRange] : NAN, 0);
+  static const char* const SCAN_KEY[3] = {"res_10k_log10", "res_100k_log10", "res_1m_log10"};
+  for (int i = 0; i < 3; i++)   // the scan of that measurement, null at a rail (like history.csv)
+    setNum(o, SCAN_KEY[i], resFresh && r.resScanOhm[i] > 0 ? log10(r.resScanOhm[i]) : NAN, 3);
+  if (r.resMs) o["res_age_ms"] = now - r.resMs; else o["res_age_ms"] = nullptr;
+  const char* const T_KEY[2] = {"temp_c", "cap_temp_c"};
+  for (int i = 0; i < 2; i++) setNum(o, T_KEY[i], r.tMs[i] && now - r.tMs[i] <= LIVE_STALE_MS ? r.tC[i] : NAN, 2);
+  const float chipT = chipTempC;
+  setNum(o, "chip_temp_c", chipTempMs && now - chipTempMs <= LIVE_STALE_MS ? chipT : NAN, 1);
+}
 static void sendJson(const JsonDocument& d, int code = 200) { String s; serializeJson(d, s); web.send(code, "application/json", s); }
 static void sendState() { String s; stateJson(s); web.send(200, "application/json", s); }
 static bool bodyJson(JsonDocument& d) {
@@ -2961,6 +2994,10 @@ static void setupWeb() {
   web.on("/api/raw", HTTP_GET, []() {
     if (!authed()) return;
     JsonDocument d; rawJson(d); sendJson(d);
+  });
+  web.on("/api/live", HTTP_GET, []() {
+    if (!authed()) return;
+    JsonDocument d; liveJson(d); sendJson(d);
   });
   web.on("/api/history.csv", HTTP_GET, []() { if (authed()) historyCsv(); });
   web.on("/api/baseline", HTTP_POST, []() {
