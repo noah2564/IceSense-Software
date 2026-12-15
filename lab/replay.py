@@ -27,6 +27,25 @@ def replay(rows, params: Params):
     return [det.step(num(r["cap_delta_pct"]), num(r["res_log10"])) for r in rows]
 
 
+def parse_sets(sets) -> dict:
+    """["name=value", ...] -> {name: float}; SystemExit with the reason when a name or value is not allowed."""
+    try:
+        over = {k.strip(): float(v) for k, v in (s.split("=", 1) for s in sets)}
+    except ValueError:
+        raise SystemExit("--set needs NAME=NUMBER, e.g. --set ice_pct=25") from None
+    err = validate_params(over)
+    if err:
+        raise SystemExit(err)
+    return over
+
+
+def make_params(over: dict, base: dict | None = None) -> Params:
+    """Params from `base` (e.g. the parameters a device reported; unknown keys ignored) with `over` on top."""
+    d = {k: v for k, v in (base or {}).items() if k in PARAM_LIMITS}
+    d.update(over)
+    return Params(**{k: (int(v) if PARAM_LIMITS[k][2] else float(v)) for k, v in d.items()})
+
+
 def fit_mm_per_pct(rows, ref_col):
     """Least squares through the origin: mm = k * |cap_delta_pct| for rows with a reference thickness."""
     pairs = [(abs(num(r["cap_delta_pct"])), num(r[ref_col])) for r in rows
@@ -44,11 +63,7 @@ def main() -> None:
     ap.add_argument("--reference-col")
     a = ap.parse_args()
     rows = list(csv.DictReader(open(a.csv, encoding="utf-8")))
-    over = {k: float(v) for k, v in (s.split("=", 1) for s in a.set)}
-    err = validate_params(over)
-    if err:
-        raise SystemExit(err)
-    p = Params(**{k: (int(v) if PARAM_LIMITS[k][2] else v) for k, v in over.items()})
+    p = make_params(parse_sets(a.set))
     if a.reference_col:
         k, n = fit_mm_per_pct(rows, a.reference_col)
         print(f"mm_per_pct = {k:.4f} (least squares over {n} reference points)")

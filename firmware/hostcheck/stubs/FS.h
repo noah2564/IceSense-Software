@@ -37,6 +37,8 @@ class File {
   size_t read(uint8_t* b, size_t n);
   int read() { uint8_t c; return read(&c, 1) == 1 ? c : -1; }
   int available() { return (int)(size() - pos_); }
+  bool seek(uint32_t pos) { if (!fs_ || dir_ || pos > size()) return false; pos_ = pos; return true; }
+  size_t position() const { return pos_; }
   File openNextFile(const char* = FILE_READ);
   void close() { fs_ = nullptr; }
   std::string stubReadAll();   // host helper (WebServer::streamFile)

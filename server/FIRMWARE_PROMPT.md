@@ -3,6 +3,9 @@
 > **Status: implemented** in firmware 0.10.0 (branch `feat/server-upload`): `firmware/lib/serverlink/`, the
 > "data server upload" section of `main.cpp`, Settings cards *Data server* and *Phone relay*. Differences from this
 > text: the relay position is NVS `rly_boot` + `rly_up`; the status LED does not show upload errors. Kept as the spec.
+>
+> Raw captures (on-demand single-sample recordings) upload to `api/raw.php` in the same upload round; that contract
+> is in [`schema/rawcapture-format.md`](../schema/rawcapture-format.md) ("Data server upload"), not here.
 
 Everything below the line is the prompt. Start it from the IceSense repo root on `main` (`cbg` is defined in your
 global CLAUDE.md):

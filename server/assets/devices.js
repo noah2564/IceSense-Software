@@ -48,7 +48,7 @@
         });
 
         tr.querySelector('[data-action="delete"]').addEventListener('click', async () => {
-            const typed = prompt('Delete ' + device + ' and ALL its readings? This cannot be undone.\n\n'
+            const typed = prompt('Delete ' + device + ' and ALL its readings and raw captures? This cannot be undone.\n\n'
                 + 'Type the device id to confirm:');
             if (typed === null) return;
             try {

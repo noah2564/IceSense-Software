@@ -35,6 +35,45 @@ static const LedWrite* ledAt(uint32_t ms) {   // the colour showing at `ms`
 }
 static std::string sessionCookie;   // browser cookie jar: set by POST /login, sent with every "auth" request
 
+// ---- raw capture: decode a file / upload body / download with lib/rawcapture
+struct RawDec {
+  bool ok = false;                     // every record readable, first one the session record, all blocks of it
+  int sessionRecords = 0;
+  uint32_t session = 0;
+  std::string json;
+  std::vector<rawcapture::BlockHead> heads;
+  std::vector<rawcapture::Sample> samples;
+};
+static RawDec rawDecode(const std::string& d) {
+  RawDec r;
+  size_t at = 0;
+  bool good = true;
+  while (at < d.size() && good) {
+    uint8_t type, ver; const uint8_t* pl; uint16_t len;
+    const size_t n = rawcapture::readRecord((const uint8_t*)d.data() + at, d.size() - at, type, ver, pl, len);
+    if (!n) { good = false; break; }
+    if (type == rawcapture::TYPE_SESSION) {
+      if (at) good = false;            // only at the start
+      r.sessionRecords++;
+      r.json.assign((const char*)pl, len);
+      JsonDocument j;
+      good = good && !deserializeJson(j, r.json) && rawParseSes(j["session"] | "", r.session);
+    } else if (type == rawcapture::TYPE_BLOCK) {
+      rawcapture::BlockHead h; rawcapture::Sample sm[RAW_BLOCK_SAMPLES];
+      good = good && r.sessionRecords == 1 && rawcapture::decodeBlock(pl, len, h, sm, RAW_BLOCK_SAMPLES) && h.session == r.session;
+      if (good) { r.heads.push_back(h); r.samples.insert(r.samples.end(), sm, sm + h.n); }
+    }
+    at += n;
+  }
+  r.ok = good && r.sessionRecords == 1;
+  return r;
+}
+static bool seqsFrom(const RawDec& r, uint32_t first) {   // blocks first, first+1, ... without gaps
+  for (size_t i = 0; i < r.heads.size(); i++) if (r.heads[i].seq != first + i) return false;
+  return true;
+}
+static std::string rawFile(uint32_t ses, int part) { char p[40]; rawPath(p, sizeof p, ses, (uint16_t)part); return LogFS.files.count(p) ? LogFS.files[p] : std::string(); }
+
 #if SERVER_UPLOAD_ENABLED
 // ---- scripted data server (stubs/HTTPClient.h): the harness switches the mode over the run
 static const char* SRV_TOKEN = "AT-hostcheck0123456789abcdef0123456789abcd";
@@ -42,8 +81,29 @@ static const char* SRV_TIME = "2026-12-13T10:15:00Z";
 enum SrvMode { M_OK, M_500, M_401, M_413_ONCE, M_400_ONCE, M_TIMEOUT, M_HTML };
 static SrvMode srvMode = M_OK;
 static std::set<uint32_t> srvStored;      // uptime_ms of rows the fake server keeps
+enum RawMode { R_OK, R_413_ONCE, R_400_ONCE };
+static RawMode rawMode = R_OK;
+static std::set<std::pair<uint32_t, uint32_t>> rawStored;   // (session, seq) the fake server keeps
+static HttpReply rawFake(const HttpReq& r) {      // <url>/api/raw.php
+  const std::string J = "application/json";
+  if (rawMode == R_413_ONCE) { rawMode = R_OK; return {413, R"({"ok":false,"error":"Body too large."})", J}; }
+  if (rawMode == R_400_ONCE) { rawMode = R_OK; return {400, R"x({"ok":false,"error":"block 0: bad CRC (test)"})x", J}; }
+  const RawDec d = rawDecode(r.body);
+  if (!d.ok || d.heads.empty()) return {400, R"({"ok":false,"error":"malformed raw upload"})", J};
+  int stored = 0, dup = 0;
+  for (auto& h : d.heads) (rawStored.insert({h.session, h.seq}).second ? stored : dup)++;
+  char b[200];
+  snprintf(b, sizeof b, R"({"ok":true,"session":"%08x","stored":%d,"duplicates":%d,"server_time":"%s"})", d.session, stored, dup, SRV_TIME);
+  return {200, b, J};
+}
+static std::vector<HttpReq> rawReqs() {
+  std::vector<HttpReq> v;
+  for (auto& q : g_http.log) if (q.url.find("/api/raw.php") != std::string::npos) v.push_back(q);
+  return v;
+}
 static HttpReply fakeServer(const HttpReq& r) {
   const std::string J = "application/json";
+  if (r.url.find("/api/raw.php") != std::string::npos) return rawFake(r);
   if (r.url.find("/api/ping.php") != std::string::npos)
     return {200, std::string(R"({"ok":true,"token":"Board 1","server_time":")") + SRV_TIME + "\"}", J};
   switch (srvMode) {
@@ -79,6 +139,15 @@ static void http(const char* method, const char* path, const char* body = "", bo
   for (auto& c : o) if (c == '\n' || c == '\t') c = ' ';
   fprintf(httpLog, "%u\t%s\t%s\t%s\t%d\t%s\n", g_millis / 1000, method, path, auth ? "auth" : "noauth", web.code, o.c_str());
 }
+// Like http(), for binary replies: http.tsv gets the size instead of the bytes.
+static void httpBin(const char* path) {
+  web.request("GET", path, "", true, sessionCookie);
+  std::string h = web.headers;
+  for (auto& c : h) if (c == '\n' || c == '\t') c = ' ';
+  fprintf(httpLog, "%u\tGET\t%s\tauth\t%d\t%s<%zu bytes>\n", g_millis / 1000, path, web.code, h.c_str(), web.out.size());
+}
+static JsonDocument rawStatus() { http("GET", "/api/rawcap"); JsonDocument d; deserializeJson(d, web.out); return d; }
+static bool consoleHas(const char* t);
 // Reads /api/console from `from` to the end like the page does (follows "next" while "more").
 static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr) {
   std::string all; bool first = true;
@@ -94,6 +163,7 @@ static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr)
   }
   return all;
 }
+static bool consoleHas(const char* t) { return consoleText().find(t) != std::string::npos; }
 static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
   const Row& r = trace[i];
@@ -133,6 +203,7 @@ int main() {
   http("POST", "/login", good.c_str(), false);                                      // sets the session cookie
   sendStatus();
   uint32_t nextSensor = 0, nextSrv = 0; bool did[80] = {};
+  uint32_t rawSesA = 0, rawSesB = 0, rawBLost = 0;                // raw capture scenario
 #if SERVER_UPLOAD_ENABLED
   g_http.reply = fakeServer;
 #endif
@@ -222,6 +293,192 @@ int main() {
     if (at(612, 61)) srvMode = M_HTML;                                   // URL now points at a web page
     if (at(614, 62)) http("GET", "/api/state");
 #endif
+    // ---- raw data capture (Diagnostics > Raw data capture; lib/rawcapture, schema/rawcapture-format.md)
+    if (at(41, 66)) {                                                    // session A: 1 Hz, until stopped
+      http("POST", "/api/rawcap", R"({"action":"start","rate_hz":3})");
+      http("POST", "/api/rawcap", R"({"action":"start","duration_s":-1})");
+      http("POST", "/api/rawcap", R"({"action":"stop"})");                // idle: nothing to do, 200
+      http("POST", "/api/rawcap", R"({"action":"start","rate_hz":1})");
+      http("POST", "/api/rawcap", R"({"action":"start","rate_hz":1})");   // already running: 409
+      http("GET", "/api/rawcap", "", false);
+      if (!rawCap.active || prefs.getUInt("raw_on", 0) != 1 || prefs.getUInt("raw_rate", 0) != 1 || prefs.getUInt("raw_end", 9) != 0)
+        { fprintf(stderr, "raw: capture not started or not saved for resuming (NVS raw_on/raw_rate/raw_end)\n"); return 1; }
+      rawSesA = rawCap.session;
+    }
+    if (at(43, 67)) {
+      JsonDocument d = rawStatus();
+      char hex[9]; rawHex(hex, rawSesA);
+      if (!d["active"].as<bool>() || d["session"] != hex || d["rate_hz"] != 1 || d["samples"].as<int>() < 2 ||
+          !d["ends_in_s"].isNull() || d["bytes_max"] != RAW_MAX_BYTES || !consoleHas("[raw] capture started: session"))
+        { fprintf(stderr, "raw: status while recording wrong: %s\n", web.out.c_str()); return 1; }
+    }
+#if SERVER_UPLOAD_ENABLED
+    if (at(185, 68)) rawMode = R_413_ONCE;
+#endif
+    if (at(191, 69)) {                                                   // stop: the partial block is written too
+      http("POST", "/api/rawcap", R"({"action":"stop"})");
+      const RawDec f = rawDecode(rawFile(rawSesA, 0));
+      const bool rowsOk = f.ok && f.heads.size() == 3 && seqsFrom(f, 0) && f.heads[0].n == 60 && f.heads[1].n == 60 &&
+                          f.heads[2].n >= 28 && f.heads[2].n <= 32 && f.heads[1].uptimeMs - f.heads[0].uptimeMs == 60000 &&
+                          f.heads[0].periodMs == 1000 && f.heads[0].boot == 1 && f.heads[0].utcMs > 1700000000000ULL &&
+                          rawFile(rawSesA, 1).empty();
+      bool vals = rowsOk;
+      for (auto& x : f.samples)
+        vals = vals && (x.flags & 0x3D) == 0x3D && x.cap > 1000000 && x.t0 > -20 * 256 && x.t0 < 30 * 256;   // all read fine in the harness
+      JsonDocument j; deserializeJson(j, f.json);
+      const bool meta = j["format"] == 1 && j["fw"] == FW_VERSION && j["rate_hz"] == 1 && j["period_ms"] == 1000 &&
+                        j["block_samples"] == RAW_BLOCK_SAMPLES && j["boot"] == 1 && j["cap"]["rcount"] == FDC2214_RCOUNT_CH0 &&
+                        j["cap"]["baseline_counts"].as<double>() == (double)cfg.capBase && j["res"]["bits"] == MCP3426_RESOLUTION_BITS &&
+                        j["params"].size() == (size_t)NPARAMS && j["start_utc"].is<const char*>() &&
+                        j["device_id"] == deviceId && j["temp"]["lsb_c"] == 1.0 / 256;
+      JsonDocument d; deserializeJson(d, web.out);
+      if (!meta) fprintf(stderr, "session record: %s\n", f.json.c_str());
+      if (!rowsOk || !vals || !meta || d["active"].as<bool>() || !d["session"].isNull() || d["samples"] != 0 ||
+          d["rate_hz"] != 1 || prefs.getUInt("raw_on", 1) != 0 || !consoleHas("[raw] capture stopped (stopped from the web page)")) {
+        fprintf(stderr, "raw: session A file/stop wrong: ok %d blocks %zu rows %d vals %d meta %d: %s\n", f.ok, f.heads.size(),
+                rowsOk, vals, meta, web.out.c_str());
+        return 1;
+      }
+    }
+#if SERVER_UPLOAD_ENABLED
+    if (at(215, 70)) {                                                   // ended session uploaded: 413 -> smaller, at once
+      const std::vector<HttpReq> q = rawReqs();
+      char boot[12]; snprintf(boot, sizeof boot, "%lu", (unsigned long)bootCount);
+      bool hdr = q.size() == 2;
+      for (auto& r : q)
+        hdr = hdr && r.method == "POST" && r.url == "https://data.example.com/icesense/api/raw.php" &&
+              r.headers.at("Authorization") == std::string("Bearer ") + SRV_TOKEN && r.headers.at("X-Api-Token") == SRV_TOKEN &&
+              r.headers.at("Content-Type") == "application/octet-stream" && r.headers.at("X-Ice-Boot") == boot &&
+              r.headers.at("X-Ice-Uptime-Ms") == std::to_string(r.ms);
+      const bool shrink = hdr && q[0].code == 413 && q[1].code == 200 && q[1].ms == q[0].ms && rawUpBytes == RAW_UPLOAD_MAX_BYTES / 2 &&
+                          q[1].body.size() <= rawUpBytes && q[1].body == rawFile(rawSesA, 0);
+      JsonDocument d = rawStatus();
+      if (!shrink || d["upload"]["sent_blocks"] != 3 || d["upload"]["pending_blocks"] != 0 || d["upload"]["lost_blocks"] != 0 ||
+          !d["upload"]["enabled"].as<bool>() || !strstr(d["upload"]["last_ok_utc"] | "", "Z") || prefs.getUInt("rawup_ses", 0) != RAW_CAUGHT_UP) {
+        fprintf(stderr, "raw: upload of session A: %zu requests, headers %d, 413 shrink %d: %s\n", q.size(), hdr, shrink, web.out.c_str());
+        return 1;
+      }
+    }
+#endif
+    if (at(216, 78)) {                                                   // download of A = its part file
+      httpBin("/api/rawcap/download?session=ffffff01");
+      const int unknown = web.code;
+      httpBin("/api/rawcap/download");
+      const int missing = web.code;
+      char path[64]; snprintf(path, sizeof path, "/api/rawcap/download?session=%08lx", (unsigned long)rawSesA);
+      httpBin(path);
+      const bool a = web.code == 200 && web.out == rawFile(rawSesA, 0) && web.ctype == "application/octet-stream" &&
+                     web.headers.find("-raw-") != std::string::npos;
+      if (unknown != 404 || missing != 400 || !a) { fprintf(stderr, "raw: download: unknown %d, missing %d, A %d\n", unknown, missing, a); return 1; }
+      http("GET", "/api/rawcap/download?session=00000001", "", false);   // login needed
+    }
+    if (at(236, 71)) {                                                   // session B: 10 Hz, small parts and budget
+      rawPartMax = 1400; rawBudget = 8000;
+      http("POST", "/api/rawcap", R"({"action":"start","rate_hz":10,"duration_s":0})");
+      rawSesB = rawCap.session;
+#if SERVER_UPLOAD_ENABLED
+      rawMode = R_400_ONCE;
+#endif
+    }
+#if SERVER_UPLOAD_ENABLED
+    if (at(256, 72) && rawReqs().size() != 2) { fprintf(stderr, "raw: uploaded while recording with < %d blocks\n", RAW_UPLOAD_MIN_BLOCKS); return 1; }
+#endif
+    if (at(300, 73)) {                                                   // over the budget: oldest parts deleted
+      http("POST", "/api/rawcap", R"({"action":"stop"})");
+      JsonDocument d; deserializeJson(d, web.out);
+      int parts = 0; uint32_t blocks = 0, first = 0;
+      for (int i = 0; i < rawNParts; i++) if (rawParts[i].session == rawSesB) { if (!parts++) first = rawParts[i].firstSeq; blocks += rawParts[i].blocks; }
+      const bool trimmed = parts >= 3 && first > 0 && first + blocks == 11 && d["bytes_used"].as<uint32_t>() <= 8000 &&
+                           d["sessions"].size() == 1 && d["sessions"][0]["blocks"] == blocks && consoleHas("[raw] storage full: oldest part") &&
+                           rawFile(rawSesB, 0).empty() && rawFile(rawSesA, 0).empty();   // A (oldest, already sent) went first
+#if SERVER_UPLOAD_ENABLED
+      const bool lost = d["upload"]["lost_blocks"] == first && d["upload"]["pending_blocks"] == blocks;   // 401 hold: nothing sent
+#else
+      const bool lost = d["upload"]["lost_blocks"] == 0 && !d["upload"]["enabled"].as<bool>();
+#endif
+      if (!trimmed || !lost) { fprintf(stderr, "raw: budget trim: %d parts from seq %u: %s\n", parts, (unsigned)first, web.out.c_str()); return 1; }
+      rawBLost = first;
+    }
+#if SERVER_UPLOAD_ENABLED
+    if (at(595, 74)) {                                                   // after the 401 hold: B uploaded, one 400 dropped
+      const std::vector<HttpReq> q = rawReqs();
+      int c400 = 0; bool bodies = true;
+      for (size_t i = 2; i < q.size(); i++) {
+        c400 += q[i].code == 400;
+        const RawDec b = rawDecode(q[i].body);
+        bodies = bodies && b.ok && b.session == rawSesB && !b.heads.empty();
+      }
+      JsonDocument d = rawStatus();
+      const uint32_t sentB = 11 - rawBLost - 1;
+      if (c400 != 1 || !bodies || q.size() < 4 || d["upload"]["lost_blocks"] != rawBLost + 1 || d["upload"]["sent_blocks"] != 3 + sentB ||
+          d["upload"]["pending_blocks"] != 0 || rawStored.size() != 3 + sentB || !consoleHas("[raw] 1 blocks dropped: HTTP 400")) {
+        fprintf(stderr, "raw: upload of session B: %zu requests, %d x 400, bodies %d: %s\n", q.size(), c400, bodies, web.out.c_str());
+        return 1;
+      }
+    }
+#endif
+    if (at(596, 75)) {                                                   // download of B: parts joined, one session record
+      char path[64]; snprintf(path, sizeof path, "/api/rawcap/download?session=%08lx", (unsigned long)rawSesB);
+      httpBin(path);
+      const RawDec b = rawDecode(web.out);
+      if (!b.ok || b.heads.size() != 11 - rawBLost || !seqsFrom(b, rawBLost) || b.heads.back().n != 40) {
+        fprintf(stderr, "raw: download of B: ok %d with %zu blocks\n", b.ok, b.heads.size());
+        return 1;
+      }
+    }
+    if (at(597, 76)) {                                                   // delete
+      http("POST", "/api/rawcap", R"({"action":"start"})");             // session C, defaults (1 Hz, until stopped)
+      const uint32_t sesC = rawCap.session;
+      char b[80];
+      snprintf(b, sizeof b, R"({"action":"delete","session":"%08lx"})", (unsigned long)sesC);
+      http("POST", "/api/rawcap", b);                                     // recording: 409
+      const int active = web.code;
+      http("POST", "/api/rawcap", R"({"action":"delete","session":"ffffff02"})");
+      const int unknown = web.code;
+      snprintf(b, sizeof b, R"({"action":"delete","session":"%08lx"})", (unsigned long)rawSesB);
+      http("POST", "/api/rawcap", b);
+      bool aGone = web.code == 200 && rawFind(rawSesB) < 0;
+      for (auto& kv : LogFS.files) aGone = aGone && kv.first.find(RAW_DIR "/") != 0;   // C has no part yet
+      http("POST", "/api/rawcap", R"({"action":"delete","session":"all"})");   // skips the active session
+      JsonDocument d; deserializeJson(d, web.out);
+      char hc[9]; rawHex(hc, sesC);
+      if (active != 409 || unknown != 404 || !aGone || d["sessions"].size() != 1 || d["sessions"][0]["session"] != hc ||
+          !d["sessions"][0]["active"].as<bool>() || d["sessions"][0]["blocks"] != 0 || !rawCap.active) {
+        fprintf(stderr, "raw: delete: active %d unknown %d A gone %d: %s\n", active, unknown, aGone, web.out.c_str());
+        return 1;
+      }
+    }
+    if (at(599, 77)) {                                                   // restart while recording: new session after boot
+      auto restart = [&]() {
+        rawStop("restart", true);                                         // as loop() does before ESP.restart()
+        rawCap = {}; rawNParts = 0; rawRun = {}; rawEnc.reset(); rawUp = {};
+        bootCount++;
+        rawBegin();
+        bootCount--;                                                      // the rest of the run stays boot 1 (upload checks)
+      };
+      const uint32_t sesC = rawCap.session;
+      restart();
+      const int c = rawFind(sesC);
+      const bool resumed = rawCap.active && rawCap.session != sesC && c >= 0 && rawParts[c].blocks == 1 &&
+                           consoleHas("[raw] capture resumed after the restart");
+      http("POST", "/api/rawcap", R"({"action":"stop"})");
+      http("POST", "/api/rawcap", R"({"action":"start","rate_hz":2,"duration_s":3600})");
+      const uint32_t end = prefs.getUInt("raw_end", 0), now = (uint32_t)time(nullptr);
+      g_millis += 5000;                                                   // 5 s later the device restarts
+      restart();
+      const bool waits = !rawCap.active && rawResumeEnd == end;           // a timed capture waits for the clock
+      rawService(g_millis);                                               // (set here): resumes with the time left
+      JsonDocument d = rawStatus();
+      const bool timed = waits && end >= now + 3599 && end <= now + 3601 && rawCap.active && rawCap.rate == 2 &&
+                         d["ends_in_s"].as<int>() >= 3590 && d["ends_in_s"].as<int>() <= 3601;
+      http("POST", "/api/rawcap", R"({"action":"stop"})");
+      prefs.putUInt("raw_on", 1); prefs.putUInt("raw_end", now - 10);   // a timed capture whose end has passed
+      restart();
+      rawService(g_millis);
+      const bool expired = !rawCap.active && prefs.getUInt("raw_on", 1) == 0 && consoleHas("[raw] capture not resumed");
+      if (!resumed || !timed || !expired) { fprintf(stderr, "raw: resume: %d timed %d (end %u now %u) expired %d\n", resumed, timed, (unsigned)end, (unsigned)now, expired); return 1; }
+      g_millis -= 5000;
+    }
     if (at(1, 0))  { http("GET", "/api/state"); http("POST", "/api/baseline"); }   // LED still "no baseline"; then captured
     if (at(2, 18)) http("POST", "/api/log", R"({"interval_s":10,"retention_h":1})");
     if (at(3, 19)) { http("POST", "/api/log", R"({"interval_s":1})"); http("POST", "/api/log", R"({"enabled":"yes"})");
@@ -476,7 +733,9 @@ int main() {
     JsonDocument d;
     d["t"] = r.ms; d["method"] = r.method; d["url"] = r.url; d["code"] = r.code; d["new_conn"] = r.newConn; d["reply"] = r.reply;
     for (auto& kv : r.headers) d["headers"][kv.first] = kv.second;
-    if (r.body.empty()) d["body"] = nullptr; else d["body"] = serialized(r.body);
+    if (r.body.empty()) d["body"] = nullptr;
+    else if (r.url.find("/api/raw.php") != std::string::npos) { d["body"] = nullptr; d["body_bytes"] = r.body.size(); }
+    else d["body"] = serialized(r.body);
     std::string line; serializeJson(d, line);
     fprintf(up, "%s\n", line.c_str());
   }

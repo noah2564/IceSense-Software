@@ -34,7 +34,7 @@ footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt
 <header>
   <div><h1>ICE-SENSE <span>guide for the lab and project team</span></h1>
   <p>ESP32-S3 frost and ice detector: detection, web page, data log and LED all run on the device.</p></div>
-  <div class="meta">Firmware 0.10.1 &middot; algorithm 0.2<br>December 2026</div>
+  <div class="meta">Firmware 0.11.0 &middot; algorithm 0.2<br>December 2026</div>
 </header>
 
 <div class="cols">
@@ -122,7 +122,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
   <code>/api/console?from=</code> &middot; <code>POST /api/baseline</code> &middot; <code>/api/params</code> &middot; <code>/api/relay</code> &middot;
   <code>/api/manual</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
   <code>/api/led/identify</code> &middot; <code>/api/restart</code> &middot; <code>/api/server[/test|/defaults]</code> &middot;
-  <code>/api/phone-relay[/ack]</code>. Details: <code>docs/architecture.md</code>. MQTT (schema 1.1.0) optional, off in <code>secrets.h</code>.</p>
+  <code>/api/phone-relay[/ack]</code> &middot; <code>/api/rawcap[/download]</code>. Details: <code>docs/architecture.md</code>. MQTT (1.1.0): off in <code>secrets.h</code>.</p>
 
   <div class="box warn"><b>Open items:</b> thresholds and thickness are placeholders until calibrated on the real evaporator;
   FDC2214 reference clock (43.4 MHz) is out of spec in single-channel mode (TODO in <code>config.h</code>); recheck the tank

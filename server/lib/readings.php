@@ -69,10 +69,15 @@ function rdb(): PDO
     return $pdo;
 }
 
+/**
+ * Creates or upgrades the tables; PRAGMA user_version is the schema version.
+ * Every step is CREATE … IF NOT EXISTS, so two requests upgrading at once are harmless.
+ */
 function rdb_schema(PDO $pdo): void
 {
-    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 1) return;
-    $pdo->exec(<<<'SQL'
+    $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($version >= 2) return;
+    if ($version < 1) $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS devices (
     device_id  TEXT PRIMARY KEY,          -- e.g. esp32-1a2b3c4d5e6f (from the board)
     label      TEXT NOT NULL DEFAULT '',  -- name given on the Devices page
@@ -112,6 +117,41 @@ CREATE TABLE IF NOT EXISTS readings (
 CREATE INDEX IF NOT EXISTS idx_readings_dev_ts ON readings (device_id, ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 PRAGMA user_version = 1;
+SQL);
+    // 2: raw captures (api/raw.php, lib/rawstore.php, schema/rawcapture-format.md)
+    $pdo->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS raw_sessions (
+    device_id  TEXT NOT NULL,
+    session    INTEGER NOT NULL,          -- the session record's "session" (8 hex digits) as a number
+    boot       INTEGER,                   -- from the session JSON
+    rate_hz    REAL,
+    period_ms  INTEGER,
+    meta       TEXT NOT NULL,             -- the session JSON, exact bytes (rebuilds the 'S' record for .bin)
+    first_ms   INTEGER,                   -- ms UTC of the first sample that has a time
+    last_ms    INTEGER,                   -- ms UTC of the last sample that has a time
+    blocks     INTEGER NOT NULL DEFAULT 0,
+    samples    INTEGER NOT NULL DEFAULT 0,
+    bytes      INTEGER NOT NULL DEFAULT 0,  -- block records as stored
+    max_seq    INTEGER,                   -- blocks < max_seq + 1 means gaps
+    created    INTEGER NOT NULL,          -- ms UTC, first upload
+    updated    INTEGER NOT NULL,          -- ms UTC, last upload that added a block
+    PRIMARY KEY (device_id, session)
+);
+CREATE TABLE IF NOT EXISTS raw_blocks (
+    device_id   TEXT NOT NULL,
+    session     INTEGER NOT NULL,
+    seq         INTEGER NOT NULL,
+    boot        INTEGER NOT NULL,
+    uptime_ms   INTEGER NOT NULL,         -- sample 0
+    period_ms   INTEGER NOT NULL,
+    n           INTEGER NOT NULL,         -- samples
+    utc_ms      INTEGER,                  -- ms UTC of sample 0 as placed by the server, NULL = no time
+    time_source TEXT,                     -- 'device' | 'server' | 'session' | NULL
+    received_at INTEGER NOT NULL,
+    data        BLOB NOT NULL,            -- the whole block record (header, payload, CRC) as uploaded
+    PRIMARY KEY (device_id, session, seq)
+);
+PRAGMA user_version = 2;
 SQL);
 }
 
