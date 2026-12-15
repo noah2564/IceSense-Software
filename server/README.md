@@ -2,7 +2,7 @@
 
 A small PHP + SQLite web app that collects data from IceSense boards, charts it and exports it.
 
-- Boards upload their 2 s detection windows in batches (every 30 s by default), authenticated with a per-board
+- Boards upload their 5 s detection windows in batches (every 30 s by default), authenticated with a per-board
   **API token**.
 - People sign in (username + password) to see the dashboard, export CSV and import relay files.
 - A board without internet can still deliver its data log through a phone (**phone relay**) or a saved file.
@@ -17,7 +17,7 @@ The login system is the reusable `loginpage` template; its own documentation is 
 
 - PHP **8.1 or newer** with `pdo_sqlite` (almost every host has it), Apache with `.htaccess` (`AllowOverride All`).
 - HTTPS. The board's token travels in a header, and pages refuse plain http unless `FORCE_HTTPS` is turned off.
-- About 9 MB of disk per board per day (2 s windows, ~200 bytes per reading; ~3 GB a year). The Devices page
+- About 3.5 MB of disk per board per day (5 s windows, ~200 bytes per reading; ~1.3 GB a year). The Devices page
   shows the database size; `DATA_RETENTION_DAYS` limits it.
 
 ## Deploy on shared hosting (cPanel, Plesk, any FTP host)
@@ -170,7 +170,7 @@ python -m pytest tests/test_server.py                        # end-to-end tests 
 | Board: "cannot connect (server name, internet access or TLS certificate)" | Check the address and the factory network's internet access. The board trusts the public CAs built into the firmware (Mozilla list); a self-made certificate needs *Server certificate: not checked* |
 | Board: "the reply is not from the IceSense data server" | The address points at another page (wrong folder): use the folder that contains `api/` |
 | Board ignores a new `SERVER_URL`/`SERVER_TOKEN` after reflashing | Settings saved on its page win and survive flashing (also `uploadfs`): press *Use firmware defaults* on the Data server card |
-| Board: windows "lost" | It was offline for more than 30 min (its buffer); the data log keeps them: send them with the phone relay |
+| Board: windows "lost" | It was offline for more than 75 min (its buffer); the data log keeps them: send them with the phone relay |
 | "Too many failed attempts" | 5 failures from one address in 15 min (wrong passwords, tokens or relay signatures). Wait, or delete the `login_fail` rows in `auth.sqlite` |
 | Relay "signature does not match" | The token was revoked or replaced after the file was saved: save a new file on the board |
 | Times are off by hours on the dashboard | Charts use the browser's time zone; the export uses UTC (`time_utc`) |

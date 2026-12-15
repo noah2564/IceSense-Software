@@ -29,7 +29,7 @@
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10
-#define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~1 min at 2 s; a long
+#define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~2.5 min at 5 s; a long
                                           // log download blocks the loop, the sensor task keeps measuring)
 #define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heater, console printf buffers
 #define CHIP_TEMP_INTERVAL_MS     1000UL  // ESP32 on-die temperature sensor read interval (internal_temp_c)
@@ -55,7 +55,7 @@
 #define CONSOLE_FLUSH_MS          2000UL  // how often new output is appended to the file
 
 // ---- Technician web page and login
-#define HISTORY_LEN               900     // windows kept in RAM for the charts / CSV (30 min at 2 s)
+#define HISTORY_LEN               900     // windows kept in RAM for the charts / CSV (75 min at 5 s)
 #define SESSION_SLOTS             4       // browsers that can stay logged in at once (phone, laptop, ...)
 #define SESSION_DAYS              7       // login cookie lifetime; a reboot logs everyone out
 #define LOGIN_MAX_FAILS           5       // wrong passwords in a row before a short lockout

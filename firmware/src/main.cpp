@@ -435,7 +435,8 @@ static void setNum(JsonObject o, const char* k, double v, int dec) {
 static float prefFloat(const char* key, float def) { return prefs.isKey(key) ? prefs.getFloat(key, def) : def; }
 static void loadSettings() {
   cfg.version = prefs.getUInt("cfgver", 0);
-  cfg.windowMs = prefs.getUInt("winms", DEFAULT_WINDOW_S * 1000UL);
+  // "win_ms", not the old "winms": every settings save stored the former 2 s default there (ignored since 2026-12-15).
+  cfg.windowMs = prefs.getUInt("win_ms", DEFAULT_WINDOW_S * 1000UL);
   if (cfg.windowMs < MIN_WINDOW_S * 1000UL || cfg.windowMs > MAX_WINDOW_S * 1000UL) cfg.windowMs = DEFAULT_WINDOW_S * 1000UL;
   cfg.capBase = prefFloat("capbase", NAN);
   if (!(cfg.capBase > 0)) cfg.capBase = NAN;
@@ -538,7 +539,7 @@ static void staStart() {
 static void saveConfig() {
   cfg.version++;
   prefs.putUInt("cfgver", cfg.version);
-  prefs.putUInt("winms", cfg.windowMs);
+  prefs.putUInt("win_ms", cfg.windowMs);
   prefs.putUInt("relayen", cfg.relayEnabled ? 1 : 0);
   prefs.putUInt("log_en", cfg.logEnabled ? 1 : 0);
   prefs.putUInt("log_int", cfg.logIntervalS);

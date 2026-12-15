@@ -7,7 +7,7 @@ The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid 
 ## 1. What it does, in one paragraph
 
 The board measures a sensing electrode on the evaporator coil ten times a second: **capacitance** (FDC2214) and
-**resistance** on a front and a back channel (MCP3426), plus two **temperatures** (LM75A). Every 2 s it averages
+**resistance** on a front and a back channel (MCP3426), plus two **temperatures** (LM75A). Every 5 s it averages
 those samples into one **window**, compares the capacitance with a **baseline** captured while the sensor was clean,
 and decides the coil state: *clear, condensation, frost, ice, melting* (or *unknown* without a baseline). From the
 capacitance change it estimates a deposit **thickness** and latches a **defrost request** when that stays high.
@@ -48,8 +48,8 @@ flowchart LR
 
   HW --> RD --> ACC
   RD --> HEAT --> PIN["GPIO36<br/>heater MOSFET"]
-  ACC -- "every 2 s: one RawWindow<br/>through a queue of 32" --> DET
-  DET --> HIST["chart history<br/>RAM, 30 min"]
+  ACC -- "every 5 s: one RawWindow<br/>through a queue of 32" --> DET
+  DET --> HIST["chart history<br/>RAM, 75 min"]
   DET --> LOG["data log<br/>flash, logfs"]
   DET --> RELAY["relay<br/>not fitted on this board"]
   DET --> MQ
@@ -82,7 +82,7 @@ ESP-IDF tasks on core 0.
 
 How data crosses between them:
 
-- **Windows**: a FreeRTOS queue (`winQueue`, 32 entries, about 1 min at 2 s). If `loop()` is blocked longer, new
+- **Windows**: a FreeRTOS queue (`winQueue`, 32 entries, about 2.5 min at 5 s). If `loop()` is blocked longer, new
   windows are dropped and counted (`winDropped`, shown as an LED warning).
 - **Latest samples, baseline ring, heater state**: plain structs guarded by one mutex (`sensorMux`).
 - **Sensor-board temperature**: one `volatile float` (`capTempC`).
@@ -186,7 +186,7 @@ flowchart TD
   E -- no --> G
   F --> G["Store the latest raw values for the Diagnostics tab<br/>+ capacitance code in the baseline ring of 20"]
   G --> H["Heater thermostat, then drive GPIO36"]
-  H --> I{"Window time up?<br/>default 2 s"}
+  H --> I{"Window time up?<br/>default 5 s"}
   I -- no --> W["Wait for the next 100 ms tick"]
   I -- yes --> J["Pack mean, min, max, std, failures<br/>into a RawWindow and queue it"]
   J --> W
@@ -274,7 +274,7 @@ flowchart TD
 | `spiffs` | 256 kB | LittleFS: web pages `index.html.gz`, `login.html.gz`. Must stay the **last** data partition: `pio run -t uploadfs` writes the last one, so the log survives page uploads. |
 | `coredump` | 64 kB | Crash dump |
 
-**NVS keys** (survive power cycles and firmware updates): `cfgver` (config version), `winms` (window length),
+**NVS keys** (survive power cycles and firmware updates): `cfgver` (config version), `win_ms` (window length; the old `winms` held the former 2 s default and is ignored),
 `capbase` (baseline), `relayen`, `log_en`, `log_int`, `log_ret_h`, `p_*` (the ten detection parameters),
 `sta_ssid`, `sta_pass`, `mdns_host` (WiFi), `con_save`, `led_mode`, `led_bri`, `boot` (boot counter),
 `srv_en`, `srv_ins`, `srv_int`, `srv_url`, `srv_tok` (data server; the token is never printed or sent back),
@@ -284,8 +284,8 @@ the config version.
 **RAM that survives a reset** (not a power cycle), in `.noinit`: the 32 kB console ring, the watchdog trace and the
 upload back-off (so a boot loop cannot hammer the server).
 
-**RAM only** (lost at restart): chart history (900 windows = 30 min at 2 s; also what the upload sends, so windows
-not uploaded within 30 min are lost to the live upload, but still in the data log), login sessions (4), output-test
+**RAM only** (lost at restart): chart history (900 windows = 75 min at 5 s; also what the upload sends, so windows
+not uploaded within 75 min are lost to the live upload, but still in the data log), login sessions (4), output-test
 state, the MQTT out queue (20 messages).
 
 **Data log**: one CSV row per interval (default 60 s, 2-3600 s), plus one at every state or defrost change; the first
@@ -413,7 +413,7 @@ messages wait in RAM while offline.
 |---|---|---|
 | Sensor sample | 100 ms (10 Hz) | `SAMPLE_RATE_HZ` |
 | LM75A reads | 300 ms | `TEMP_READ_INTERVAL_MS` |
-| Detection window | 2 s (1-60 s) | `DEFAULT_WINDOW_S`, MQTT `set_config` |
+| Detection window | 5 s (1-60 s) | `DEFAULT_WINDOW_S`, MQTT `set_config` |
 | ESP32 chip temperature | 1 s | `CHIP_TEMP_INTERVAL_MS` |
 | LED frame | 20 ms | `LED_SERVICE_MS` |
 | Console saved to flash (opt-in) | 2 s | `CONSOLE_FLUSH_MS` |

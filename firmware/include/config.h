@@ -108,7 +108,11 @@
 // Sampling and detection window
 // =====================================================================================================
 #define SAMPLE_RATE_HZ            10    // 10 Hz; MCP3426 one-shot at 14-bit is 60 SPS
-#define DEFAULT_WINDOW_S          2     // one detection result (and one MQTT telemetry message) per window
+// Each window = the mean of its samples: one detection result, chart point, upload row and MQTT telemetry message.
+// A data-log row is one window, so its values are 5 s averages (user, 2026-12-15; was 2 s).
+#ifndef DEFAULT_WINDOW_S
+#define DEFAULT_WINDOW_S          5
+#endif
 #define MIN_WINDOW_S              1
 #define MAX_WINDOW_S              60
 

@@ -77,7 +77,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
   </table>
 
   <h2>Detection (algorithm 0.2)</h2>
-  <p>Per window (2 s): capacitance change vs. the baseline &rarr; deposit (<code>deposit_pct</code>, <code>ice_pct</code>);
+  <p>Per window (5 s): capacitance change vs. the baseline &rarr; deposit (<code>deposit_pct</code>, <code>ice_pct</code>);
   a conducting deposit (<code>liquid_log10</code>) = condensation, or melting after a solid state; a non-conducting one = frost/ice.
   Temperature is logged but <b>not used</b> (all chips sit on heated PCBs). Thickness = <code>mm_per_pct</code> &times; change.
   Algorithm changed: <code>python -m algorithm.gen_testvectors</code>.</p>
@@ -110,8 +110,8 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
       (green ok, red watchdog, orange amplitude), MCP3426 code / volts / ohm.</li>
     <li><b>Output test</b> forces the heater on/off for 10 min (RAM only); the hard max of 35 &deg;C still applies.</li>
-    <li><b>Data</b>: <code>/api/history.csv</code> (30 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
-      <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 30 min buffer), console <code>[server]</code>.</li>
+    <li><b>Data</b>: <code>/api/history.csv</code> (75 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
+      <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 75 min buffer), console <code>[server]</code>.</li>
     <li><b>Self-restart</b>: task watchdog (<code>WDT_TIMEOUT_S</code> 60 s) on loop() and the sensor task, plus low free heap
       for 60 s. <i>Last restart</i> (Settings &rsaquo; Device, <code>/api/state.last_restart</code>) names the hung task / loop() step.</li>
     <li>Boot loop after a partition change: the old LittleFS is erased automatically (<code>dropOversizedFs</code>); the log is lost.</li>
