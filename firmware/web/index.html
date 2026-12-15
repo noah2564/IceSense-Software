@@ -102,7 +102,7 @@ details.help p{margin:8px 0 2px}
   <section class="card">
     <div class="mut" style="margin-bottom:4px">Live values</div>
     <div class="row"><span>Capacitance change</span><b><span id="cap">&ndash;</span> %</b></div>
-    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit">log10 &Omega;</span> <span class="unit" id="resRange"></span></b></div>
+    <div class="row"><span>Resistance</span><b><span id="res">&ndash;</span> <span class="unit" id="resLog"></span> <span class="unit" id="resRange"></span></b></div>
     <div class="row"><span>Main PCB temperature</span><b><span id="temp">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Capacitive temperature</span><b><span id="capT">&ndash;</span> &deg;C</b></div>
     <div class="row"><span>Main PCB heater</span><b id="heat">&ndash;</b></div>
@@ -808,7 +808,8 @@ function spans(rows,flag,ms){
 // bands: shaded spans [{flag,ms,color}] behind the lines; default = windows with a defrost request
 // floor0: never below 0 on the axis (values that cannot be negative, e.g. energy)
 // mw: main line width; a wide main line (> 2) is drawn first and translucent, as a band under the extra lines
-function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=false,mw=1.6){
+// logOhm: values are log10 Ω; grid on whole decades (when 2+ fit) labelled in Ω (10k, 1M ...)
+function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=false,mw=1.6,logOhm=false){
   const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
   const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
   const css=getComputedStyle(document.body);
@@ -830,7 +831,10 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300,bands=null,floor0=fal
   const t1=chartEnd??rows[rows.length-1].uptime_s,t0=t1-win,L=44,R=6,T=wrap?33:18,B=20;
   const X=t=>L+(t-t0)/win*(w-L-R),Y=v=>T+(1-(v-lo)/(hi-lo))*(h-T-B);
   g.strokeStyle=line;g.lineWidth=1;
-  for(let i=0;i<=3;i++){const v=lo+(hi-lo)*i/3,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=fg;g.fillText(v.toFixed(Math.abs(hi-lo)<10?2:0),2,y+4);}
+  let gv=[0,1,2,3].map(i=>lo+(hi-lo)*i/3);
+  if(logOhm){const d=[];for(let v=Math.ceil(lo);v<=hi;v++)d.push(v);if(d.length>=2)gv=d;}
+  for(const v of gv){const y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=fg;
+    g.fillText(logOhm?ohmsP(Math.pow(10,v),2,""):v.toFixed(Math.abs(hi-lo)<10?2:0),2,y+4);}
   // time axis: newest row = now (browser clock); ticks on whole minutes
   const now=Date.now()/1000,step=win<=300?60:win<=900?180:300;
   g.textAlign="center";g.setLineDash([2,3]);
@@ -898,8 +902,8 @@ async function drawCharts(get){   // get: fetch new rows first; else redraw from
     chart($("c1"),live,"cap_delta_pct","capacitance change (%)",col("--ice"),[0,10],[],win);
     // each range's scan reading (thin lines) over the chosen, averaged value (wide grey band); where two ranges can
     // both measure, their lines run together; a range at its rail has no line there
-    chart($("c2"),live,"res_log10","resistance (log10 Ω): chosen = band",col("--fg"),null,
-      RES_RANGES.map(([o,l,c])=>({key:"res_"+l.toLowerCase()+"_log10",label:l,color:col(c),w:1.6})),win,null,false,7);
+    chart($("c2"),live,"res_log10","resistance (Ω, log scale): chosen = band",col("--fg"),null,
+      RES_RANGES.map(([o,l,c])=>({key:"res_"+l.toLowerCase()+"_log10",label:l,color:col(c),w:1.6})),win,null,false,7,true);
     chart($("c3"),live,"temp_c","main PCB temperature (°C)",col("--ok"),[-5,5],
       [{key:"chip_temp_c",label:"SoC °C",color:col("--ice")},{key:"cap_temp_c",label:"capacitive °C",color:col("--warn")}],win);
     energyChart(rows,win,col);
@@ -914,7 +918,8 @@ const LIVE_MS=250,LIVE_MAX=8000,LIVE_FRESH_MS=1500,LIVE_GAP_S=2;   // 8000 point
 let live=[],liveBoot=null,liveBusy=false,liveAt=0,chartEnd=null;
 function showVals(cap,res,pull,temp,capT){
   $("cap").textContent=fmt(cap,1);
-  $("res").textContent=fmt(res,2);
+  $("res").textContent=res==null?"–":ohms3(Math.pow(10,res));   // normal value; the log10 one (chart scale) next to it
+  $("resLog").textContent=res==null?"":"(log10 "+fmt(res,2)+")";
   const rr=RES_RANGES.find(x=>x[0]===pull),rg=$("resRange");   // pull-up in use, in its chart colour
   rg.textContent=rr?"· "+rr[1]:"";rg.style.color=rr?"var("+rr[2]+")":"";
   $("temp").textContent=fmt(temp,1);
@@ -976,6 +981,9 @@ const RAW_FMT={   // value key -> [label, formatter]
   on_ms:["powered",v=>v+" ms per reading"],
   interval_ms:["reading every",v=>(v/1000)+" s"],
 };
+// short Ω labels: 3 significant digits on the Overview, 2 on chart axes
+function ohmsP(v,p,sp=" "){v=Number(v.toPrecision(p));const u=[[1e9,"G"],[1e6,"M"],[1e3,"k"]].find(x=>Math.abs(v)>=x[0]);return Number((u?v/u[0]:v).toPrecision(p))+sp+(u?u[1]:"")+"Ω";}
+const ohms3=v=>ohmsP(v,3);
 function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(v)>=x[0]);return u?(v/u[0]).toPrecision(4)+" "+u[1]:v.toFixed(1)+" Ω";}
 // FDC2214 STATUS (datasheet 7.6.15): bit 11 ERR_WD, 10 ERR_AHW, 9 ERR_ALW, bit 3 CH0_UNREADCONV.
 // Green = a channel-0 result was waiting and no error flag; red = watchdog; orange = amplitude; grey = no result.
