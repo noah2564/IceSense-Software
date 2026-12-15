@@ -10,6 +10,8 @@ data/
 server/data/*
 !server/data/.htaccess
 server/config.local.php
+# test fixtures (raw-capture golden files) are part of the repo
+!tests/data/
 
 # macOS Finder files and clangd index cache (per machine)
 .DS_Store

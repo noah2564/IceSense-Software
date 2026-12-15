@@ -947,7 +947,7 @@ class VirtualDevice:
             res.append(code)
             sat = sat or s
         t = round(v["temp_c"] * 2) * 128                    # LM75A 9 bit: 0.5 C steps, stored in 1/256 C
-        flags = rc.FLAGS_ALL_OK | (rc.FLAG_HEATER_ON if self._heater_on() else 0) | (rc.FLAG_RES_SATURATED if sat else 0)
+        flags = rc.FLAGS_ALL_OK | (rc.FLAG_HEATER_ON if self._heater_on("heater") or self._heater_on("cap_heater") else 0) | (rc.FLAG_RES_SATURATED if sat else 0)
         return rc.Sample(flags, cap, res[0], res[1], t, t)
 
     def _raw_flush(self, ses: dict) -> None:
