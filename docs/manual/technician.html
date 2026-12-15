@@ -33,7 +33,7 @@ footer{margin-top:7pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.5pt
 <header>
   <div><h1>ICE-SENSE <span>quick guide for the technician</span></h1>
   <p>Frost and ice detector for evaporator coils. It works on its own: no server, app or internet needed.</p></div>
-  <div class="meta">Firmware 0.10.1<br>December 2026</div>
+  <div class="meta">Firmware 0.11.0<br>December 2026</div>
 </header>
 
 <div class="cols">
@@ -70,7 +70,8 @@ footer{margin-top:7pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.5pt
   <p><b>Data server</b> (Settings, address and API token from the lab): the status line shows the last upload;
   <b>Use firmware defaults</b> drops the settings saved there. No internet
   on site: Settings &rsaquo; Phone relay &rsaquo; <b>Send via this phone</b>, then switch the phone to mobile data and keep the page open.</p>
-  <p><b>Board heater</b> keeps the electronics warm (on below 5 &deg;C, off above 8 &deg;C); LED <b>D1</b> lights while it heats.</p>
+  <p><b>Heaters</b>: one on the main board, one on the sensor board, each keeps its own board warm (on below 5 &deg;C,
+  off above 8 &deg;C). Overview shows each as on / off or <i>not fitted</i>, the energy used since start-up and a chart of it.</p>
   <p><b>Restart</b>: Settings &rsaquo; Device &rsaquo; Restart device, or switch the power off and on. Baseline and all settings are kept.</p>
 
   <div class="box warn"><b>Before relying on it:</b> detection thresholds are placeholders until calibrated on the real

@@ -1,7 +1,7 @@
 # ICE-SENSE firmware: how it works
 
 A self-contained overview of the ESP32-S3 firmware in `firmware/`: what it does, where each part lives, and how the
-pieces run together. Written for firmware version 0.10.1 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
+pieces run together. Written for firmware version 0.11.0 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
 The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid preview extension.
 
 ## 1. What it does, in one paragraph
@@ -13,8 +13,8 @@ and decides the coil state: *clear, condensation, frost, ice, melting* (or *unkn
 capacitance change it estimates a deposit **thickness** and latches a **defrost request** when that stays high.
 It shows all of this on its own **web page** over its own WiFi access point, on the DevKit's **RGB LED**, writes a
 **data log** to flash, can **upload** every window to the IceSense **data server** over HTTPS (or hand the log to
-the technician's phone, which forwards it later), and can optionally publish over **MQTT**. It also runs a small
-**heater thermostat** for the board. It works alone: the server, MQTT and a laptop are all optional.
+the technician's phone, which forwards it later), and can optionally publish over **MQTT**. It also runs two small
+**heater thermostats**, for the main PCB and the capacitive PCB. It works alone: the server, MQTT and a laptop are all optional.
 
 ## 2. Big picture
 
@@ -35,7 +35,7 @@ flowchart LR
   subgraph SENS["Sensor task, 10 Hz"]
     RD["read every sensor"]
     ACC["add to window statistics"]
-    HEAT["heater thermostat"]
+    HEAT["two heater thermostats<br/>main PCB + capacitive PCB"]
   end
 
   subgraph LOOP["loop(), main task"]
@@ -47,7 +47,7 @@ flowchart LR
   end
 
   HW --> RD --> ACC
-  RD --> HEAT --> PIN["GPIO36<br/>heater MOSFET"]
+  RD --> HEAT --> PIN["PIN_HEATER_MAIN, PIN_HEATER_CAP<br/>-1 = not fitted yet"]
   ACC -- "every 5 s: one RawWindow<br/>through a queue of 32" --> DET
   DET --> HIST["chart history<br/>RAM, 75 min"]
   DET --> LOG["data log<br/>flash, logfs"]
@@ -72,11 +72,11 @@ Three tasks do all the work:
 
 | Task | Runs | Does | Never does |
 |---|---|---|---|
-| **Sensor task** (`sensorTask()`, FreeRTOS, core 1, priority 3) | every 100 ms, fixed rate | all I2C traffic, window statistics, heater output | networking, flash writes |
+| **Sensor task** (`sensorTask()`, FreeRTOS, core 1, priority 3) | every 100 ms, fixed rate | all I2C traffic, window statistics, both heater outputs | networking, flash writes |
 | **Main loop** (Arduino `loop()`, core 1, priority 1) | as fast as it can, ~2 ms pause per pass | detection, web, WiFi, MQTT, LED, data log, console saving | I2C |
 | **Upload task** (`srvTask()`, FreeRTOS, core 0, priority 1) | every 200 ms checks if an upload round is due | data-server HTTPS uploads, the Test button | I2C, flash writes |
 
-The sensor task has the higher priority, so a slow web request cannot delay sampling or freeze the heater. The
+The sensor task has the higher priority, so a slow web request cannot delay sampling or freeze the heaters. The
 upload task has its own core, so DNS, TLS and a slow server never stall the web page. The WiFi stack itself runs in
 ESP-IDF tasks on core 0.
 
@@ -147,7 +147,7 @@ config:
 ---
 flowchart TD
   A(["Power on or reset"]) --> B["Console ring: keep it after a reset,<br/>clear it after power-on or brownout"]
-  B --> C["LED dim white = starting<br/>heater pin and relay pin OFF"]
+  B --> C["LED dim white = starting<br/>fitted heater and relay pins OFF"]
   C --> D["NVS: load settings and parameters<br/>boot counter + 1, device ID from MAC"]
   D --> E["Print how the previous run ended<br/>watchdog trace in .noinit RAM"]
   E --> F["Mount flash: spiffs = web page<br/>logfs = data log, open the data log"]
@@ -185,7 +185,7 @@ flowchart TD
   E -- yes --> F["Read both LM75A"]
   E -- no --> G
   F --> G["Store the latest raw values for the Diagnostics tab<br/>+ capacitance code in the baseline ring of 20"]
-  G --> H["Heater thermostat, then drive GPIO36"]
+  G --> H["Each heater: own thermostat on its own LM75A,<br/>drive its pin, add up the exact on-time"]
   H --> I{"Window time up?<br/>default 5 s"}
   I -- no --> W["Wait for the next 100 ms tick"]
   I -- yes --> J["Pack mean, min, max, std, failures<br/>into a RawWindow and queue it"]
@@ -292,7 +292,10 @@ state, the MQTT out queue (20 messages).
 row after power-up is marked `boot`. Retention default 7 days, counted in records (the device often has no clock);
 the oldest whole segment files are deleted first, also when free flash drops below 64 kB. Columns:
 `boot, uptime_s, time_utc, trigger, state, state_name, thickness_mm, defrost_request, heater_on, cap_delta_pct,
-cap_counts, res_log10, temp_c, chip_temp_c, cap_temp_c`.
+cap_counts, res_log10, temp_c, chip_temp_c, cap_temp_c, cap_heater_on, relay_on, heater_on_time_ms,
+cap_heater_on_time_ms` (the last four since 0.11.0; older rows end at `cap_temp_c`). `heater_on` = main PCB heater.
+An output with pin -1 leaves its columns empty. The on-time columns are milliseconds on since boot, counted where the
+pin switches (exact to 1 ms, not sampled per row): the difference of two rows of one boot is the on-time between them.
 
 **Clock**: NTP when the device has joined a network with internet; else the browser sends its time when the page is
 open; else the data server's reply sets it (only while nothing else has); else there is no wall clock and rows only
@@ -384,13 +387,18 @@ messages wait in RAM while offline.
 
 ### Outputs on the board
 
-- **Heater** (GPIO36 → BS107 → 120 Ω from 5 V, LED D1): thermostat on the main-PCB LM75A. On at ≤ 5 °C, off at
-  ≥ 8 °C, minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when the last
-  good reading is older than 5 s. Values are placeholders in `config.h`.
+- **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; GPIO36 → BS107 → 120 Ω from 5 V
+  on the current PCB) and capacitive PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A). Both pins
+  are -1 (not defined yet): the pin is never touched, the page says "not fitted". Each: on at ≤ 5 °C, off at ≥ 8 °C,
+  minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
+  reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
+  (`heaterApply()` adds `now - last switch` while on). Energy = on-time × `HEATER_*_POWER_W` (W while on; the build
+  stops if a fitted heater has none): `/api/state` `power_w` + `energy_wh`, the page's heater energy chart (since boot,
+  heater-on spans shaded), and every upload batch sends the powers so the server can do the same per range.
 - **Relay** (defrost request): code exists, but this board has none (`PIN_RELAY -1`). Disabled by default even when
   fitted; the technician enables it.
-- **Output test** (Diagnostics): forces heater or relay on/off for 10 min, RAM only. A forced-on heater still obeys
-  the 35 °C limit and the stale-reading rule.
+- **Output test** (Diagnostics): forces either heater or the relay on/off for 10 min, RAM only (409 when the pin is
+  -1). A forced-on heater still obeys the 35 °C limit and the stale-reading rule.
 
 ## 9. Safety nets
 
@@ -401,7 +409,7 @@ messages wait in RAM while offline.
 | Data server down, or the board boot-loops | Upload back-off up to 5 min, kept across software resets. |
 | Memory leak | Free heap below 20 kB for 60 s → planned restart. |
 | Anything above | Next boot prints why: `[wdt] previous run ended: ...`, also in `/api/state.last_restart` and the MQTT boot event. |
-| Temperature sensor dead | Heater off (stale reading > 5 s). |
+| Temperature sensor dead | Its heater off (stale reading > 5 s); the other heater keeps running. |
 | No baseline / no capacitance | State *unknown*, no defrost request, LED yellow / red. |
 | Web page not uploaded | Device works, API works, LED 2 red ticks. |
 | Old oversized filesystem | Erased and reformatted instead of boot-looping. |
@@ -449,7 +457,8 @@ The native USB port is unusable on this board (GPIO19/20 are driven by the J3 bu
 | I want to change... | Edit | Also keep in step |
 |---|---|---|
 | a pin or I2C address | `config.h` (pin block) | README and `docs/architecture.md` tables |
-| heater temperatures/times | `config.h` `HEATER_*` | — |
+| heater pins | `config.h` `PIN_HEATER_MAIN` / `PIN_HEATER_CAP` (-1 = not fitted) | README and `docs/architecture.md` tables |
+| heater temperatures/times | `config.h` `HEATER_MAIN_*`, `HEATER_CAP_*`, shared `HEATER_MIN_*`/`MAX_ON`/`COOLDOWN` | — |
 | detection thresholds on one device | web page, Settings | nothing (stored in NVS) |
 | detection logic or default parameters | `algorithm/icedetect.py` first, then `lib/icedetect` | regenerate `algorithm/testvectors.csv`; `PARAMS[]` limits in `main.cpp` |
 | window length default | `config.h` `DEFAULT_WINDOW_S` | — |

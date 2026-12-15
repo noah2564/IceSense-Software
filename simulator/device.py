@@ -12,14 +12,15 @@ HTTP API (identical on the firmware):
     GET  /api/state             current values, state, parameters
     GET  /api/history.csv       ring buffer of recent windows (?since=<uptime_s>: only newer rows), columns
                                 uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,
-                                cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c (missing value = empty field)
+                                cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c,cap_heater_on,relay_on,
+                                heater_on_time_ms,cap_heater_on_time_ms (missing value = empty field)
     GET  /api/raw               latest single sample of every sensor ("Raw readings" tab; firmware may add
                                 "amplitude_warning": true to the cap values, the simulator never does)
     POST /api/baseline          capture the clean-sensor baseline
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
     POST /api/relay {"enabled"} enable / disable the defrost-request relay output
-    POST /api/manual {"output", "mode"}  output test: relay|heater forced on|off, or auto (ends after 10 min)
+    POST /api/manual {"output", "mode"}  output test: relay|heater|cap_heater forced on|off, or auto (ends after 10 min)
     POST /api/restart           restart the device (simulator: only logged)
     GET  /api/log.csv           on-device data log (firmware: LittleFS, survives power cycles)
     POST /api/log               {"enabled", "interval_s", "retention_h"} (partial)
@@ -79,10 +80,11 @@ CONSOLE_CHUNK = 3072
 CONSOLE_FILE_MAX = 256 * 1024
 CONSOLE_KEEP_FILES = 4
 LOG_COLUMNS = ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
-               "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"]
+               "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c",
+               "cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"]
 LOG_LIMITS = {"interval_s": (2, 3600), "retention_h": (1, 24 * 366)}   # firmware: DataLog::kMin*/kMax*
 LOG_FS_BYTES = 0x4A0000 - 64 * 1024                                    # firmware "logfs" partition minus reserve
-LOG_BYTES_PER_RECORD = 95
+LOG_BYTES_PER_RECORD = 115
 SIM_NETWORKS = [{"ssid": "FactoryNet", "rssi_dbm": -52, "open": False},     # what /api/wifi/scan finds
                 {"ssid": "Office", "rssi_dbm": -67, "open": False},
                 {"ssid": "Guest", "rssi_dbm": -80, "open": True}]
@@ -91,7 +93,12 @@ SIM_CHIP_TEMP_C = 41.3                                                      # no
 MANUAL_OUTPUT_S = 600                                                       # firmware config.h MANUAL_OUTPUT_MS
 LED_MODES = ("on", "auto", "off")                                          # status LED: firmware statusled::Mode
 LED_AWAKE_S, LED_BOOT_SHOW_S, LED_IDENTIFY_S = 600, 15, 10                  # firmware config_advanced.h LED_*_MS
-HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}   # firmware config.h HEATER_*
+# The two heaters (firmware config.h HEATER_MAIN_* / HEATER_CAP_*; /api/state keys). The simulator reports both as
+# fitted, like the relay, so the page can be tried (the firmware has PIN_HEATER_* -1 until they are wired).
+HEATERS = ("heater", "cap_heater")
+HEATER = {"enabled": True, "on_below_c": 5.0, "off_above_c": 8.0, "hard_max_c": 35.0}
+# Power while on (config.h HEATER_*_POWER_W; the firmware's cap value is still unknown, 0.5 W stands in for it here).
+HEATER_POWER_W = {"heater": 0.208, "cap_heater": 0.5}
 # Sensor-board LM75A (cap_temp_c): the board sits on the coil, so the simulator reports the scenario's
 # coil temperature for it, as the firmware host check does (both LM75s read the same stub value).
 SERVER_INTERVAL = (10, 300)                                                 # firmware SERVER_INTERVAL_MIN/MAX_S
@@ -100,7 +107,8 @@ TOKEN_RE = re.compile(r'^[!#-\[\]-~]{8,64}$')                                # f
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")          # firmware validHostname()
 # /api/history.csv columns and number formats (firmware historyCsv()); None = empty field
 CSV_COLUMNS = ["uptime_s", "state", "state_name", "thickness_mm", "defrost_request", "heater_on",
-               "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"]
+               "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c", "cap_heater_on",
+               "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"]
 CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": "{:.3f}", "cap_counts": "{:.1f}",
                "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}"}
 
@@ -122,7 +130,10 @@ class VirtualDevice:
         self.boot_count = 1
         self.baseline_counts = None
         self.relay_enabled = False
-        self.manual = {"relay": None, "heater": None}   # (mode, until uptime_s); RAM only, like the firmware
+        self.manual = {"relay": None, "heater": None, "cap_heater": None}   # (mode, until uptime_s); RAM only
+        self.heater_on_ms = dict.fromkeys(HEATERS, 0)   # total on-time since boot (firmware HeaterNow.onMs)
+        self._heater_was_on = dict.fromkeys(HEATERS, False)
+        self._heater_t = 0.0
         self.history = collections.deque(maxlen=HISTORY_LEN)
         self.last = None
         self.log_enabled, self.log_interval_s, self.log_retention_h = True, 60, 168
@@ -219,9 +230,12 @@ class VirtualDevice:
         self.log.append({"boot": self.boot_count, "uptime_s": w["uptime_s"], "time_utc": self._utc(),
                          "trigger": trigger, "state": w["state"], "state_name": w["state_name"],
                          "thickness_mm": w["thickness_mm"], "defrost_request": w["defrost_request"],
-                         "heater_on": self._heater_on(), "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
+                         "heater_on": w["heater_on"], "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
                          "res_log10": w["res_log10"], "temp_c": w["temp_c"],
-                         "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"]})
+                         "chip_temp_c": SIM_CHIP_TEMP_C, "cap_temp_c": w["temp_c"],
+                         "cap_heater_on": w["cap_heater_on"], "relay_on": w["relay_on"],
+                         "heater_on_time_ms": w["heater_on_time_ms"],
+                         "cap_heater_on_time_ms": w["cap_heater_on_time_ms"]})
         while len(self.log) > self._log_max_records():
             self.log.popleft()
         if trigger != "change":
@@ -239,9 +253,12 @@ class VirtualDevice:
                 cap_pct = float("nan")
             out = self.det.step(cap_pct, v["log10_ohm"])
             relay_on = self._relay_on(out.defrost_request)
+            self._heater_account()
             w = {"uptime_s": round(self.t, 3), "seq": self.seq, "state": int(out.state),
                  "state_name": out.state.label, "thickness_mm": round(out.thickness_mm, 3),
-                 "defrost_request": out.defrost_request, "relay_on": relay_on, "heater_on": self._heater_on(),
+                 "defrost_request": out.defrost_request, "relay_on": relay_on, "heater_on": self._heater_on("heater"),
+                 "cap_heater_on": self._heater_on("cap_heater"), "heater_on_time_ms": self.heater_on_ms["heater"],
+                 "cap_heater_on_time_ms": self.heater_on_ms["cap_heater"],
                  "cap_delta_pct": None if math.isnan(cap_pct) else round(cap_pct, 3),
                  "res_log10": round(v["log10_ohm"], 4), "temp_c": round(v["temp_c"], 3),
                  "cap_counts": round(counts, 1)}
@@ -284,7 +301,10 @@ class VirtualDevice:
                              "cap_counts": self.baseline_counts or 0},
                 "relay": {"enabled": self.relay_enabled, "on": self._relay_on(w["defrost_request"]), "fitted": True,
                           **self._manual_json("relay")},
-                "heater": {"on": self._heater_on(), **HEATER, **self._manual_json("heater")},
+                **{k: {"fitted": True, "on": self._heater_on(k), **HEATER, "on_time_ms": self.heater_on_ms[k],
+                       "power_w": HEATER_POWER_W[k],
+                       "energy_wh": round(self.heater_on_ms[k] * HEATER_POWER_W[k] / 3.6e6, 6),
+                       **self._manual_json(k)} for k in HEATERS},
                 "params": asdict(self.params),
                 "net": self.net_status(),
                 "clock": {"set": self.clock_source != "none", "source": self.clock_source,
@@ -304,7 +324,7 @@ class VirtualDevice:
             main = "defrost"
         else:
             main = w["state_name"]
-        health = ["attention"] if self._manual_mode("relay") or self._manual_mode("heater") else []
+        health = ["attention"] if any(self._manual_mode(k) for k in ("relay",) + HEATERS) else []
         identify = self.t < self._led_identify_until
         woken = self.t < self._led_wake_until
         lit = (self.led_mode == "on" or identify or woken or
@@ -574,17 +594,28 @@ class VirtualDevice:
         mode = self._manual_mode("relay")
         return mode == "on" if mode else bool(self.relay_enabled and defrost_request)
 
-    def _heater_on(self) -> bool:       # no thermostat model: off unless forced on
-        return self._manual_mode("heater") == "on"
+    def _heater_on(self, k: str) -> bool:       # no thermostat model: off unless forced on
+        return self._manual_mode(k) == "on"
+
+    def _heater_account(self) -> None:
+        """Firmware heaterApply(): the state held since the previous call adds its time to the on-time."""
+        dt_ms = round(max(0.0, self.t - self._heater_t) * 1000)
+        for k in HEATERS:
+            if self._heater_was_on[k]:
+                self.heater_on_ms[k] += dt_ms
+            self._heater_was_on[k] = self._heater_on(k)
+        self._heater_t = self.t
 
     def set_manual(self, body: dict) -> dict:
         output, mode = body.get("output"), body.get("mode")
         if not isinstance(mode, str) or mode not in ("auto", "on", "off"):
             raise ValueError("'mode' must be auto, on or off")
         if not isinstance(output, str) or output not in self.manual:
-            raise ValueError("'output' must be relay or heater")
+            raise ValueError("'output' must be relay, heater or cap_heater")
         with self.lock:
+            self._heater_account()
             self.manual[output] = None if mode == "auto" else (mode, self.t + MANUAL_OUTPUT_S)
+            self._heater_account()
             self.con_print(f"[out] manual {output} test: {mode}\n")
         return self.state_json()
 
@@ -725,12 +756,14 @@ class VirtualDevice:
                 "state": w["state"], "thickness_mm": w["thickness_mm"], "defrost_request": int(w["defrost_request"]),
                 "heater_on": int(w["heater_on"]), "cap_delta_pct": w["cap_delta_pct"], "cap_counts": w["cap_counts"],
                 "res_log10": w["res_log10"], "temp_c": w["temp_c"], "chip_temp_c": SIM_CHIP_TEMP_C,
-                "cap_temp_c": w["temp_c"]}
+                "cap_temp_c": w["temp_c"], "cap_heater_on": int(w["cap_heater_on"]), "relay_on": int(w["relay_on"]),
+                "heater_on_time_ms": w["heater_on_time_ms"], "cap_heater_on_time_ms": w["cap_heater_on_time_ms"]}
 
     def _batch_head(self, source: str | None = None, window_s: float | None = None) -> dict:
         return {"schema": 1, **({"source": source} if source else {}), "device_id": self.device_id, "fw": "sim",
                 "boot": self.boot_count, "uptime_ms": int(self.t * 1000), "time_utc": self._utc() or None,
-                "clock": self.clock_source, "window_s": window_s or self.window_s}
+                "clock": self.clock_source, "window_s": window_s or self.window_s,
+                "heater_power_w": HEATER_POWER_W["heater"], "cap_heater_power_w": HEATER_POWER_W["cap_heater"]}
 
     def upload_step(self) -> None:
         """One pass of the upload task (--upload): test request, then an upload round when due."""
@@ -799,7 +832,8 @@ class VirtualDevice:
                "state": r["state"], "thickness_mm": r["thickness_mm"], "defrost_request": int(r["defrost_request"]),
                "heater_on": int(r["heater_on"]), "cap_delta_pct": r["cap_delta_pct"], "cap_counts": r["cap_counts"],
                "res_log10": r["res_log10"], "temp_c": r["temp_c"], "chip_temp_c": r["chip_temp_c"],
-               "cap_temp_c": r["cap_temp_c"]}
+               "cap_temp_c": r["cap_temp_c"], "cap_heater_on": int(r["cap_heater_on"]), "relay_on": int(r["relay_on"]),
+               "heater_on_time_ms": r["heater_on_time_ms"], "cap_heater_on_time_ms": r["cap_heater_on_time_ms"]}
         return {**({"boot": r["boot"]} if r["boot"] != batch_boot else {}), **row}
 
     def phone_relay(self, since: str) -> tuple[str, dict]:

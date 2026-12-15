@@ -30,10 +30,34 @@ baseline, enable the relay); a banner asks for a baseline while none is captured
 (polled only while open), Output test, serial console. **Settings**: Network, data log, detection parameters, Device
 (versions, status LED, restart). The header line shows uptime, device clock and SoC (ESP32-S3) temperature.
 
-Output test switches the board heater (and the relay, on boards that have one: this board has `PIN_RELAY -1`) to
-Auto / On / Off by hand to check the wiring (the heater LED D1 lights while it is on). It is not saved: each output goes back
+Output test switches the two heaters (main PCB, capacitive PCB) and the relay to Auto / On / Off by hand to check the
+wiring; outputs whose pin is still `-1` are greyed out ("not fitted"). It is not saved: each output goes back
 to automatic after 10 minutes (`MANUAL_OUTPUT_MS` in `config.h`) or at a restart. A forced-on heater still switches off
-at `HEATER_HARD_MAX_C` and without a valid temperature reading.
+at its `HEATER_*_HARD_MAX_C` and without a valid reading from its own temperature sensor.
+
+### Heaters
+Two heaters, one output pin each, each with its own thermostat on its own LM75A (`config.h`):
+
+| Heater | Pin | Thermostat sensor | Settings |
+|---|---|---|---|
+| Main PCB heater | `PIN_HEATER_MAIN` | main-board LM75A (Wire, "Main PCB temperature") | `HEATER_MAIN_*` |
+| Capacitive PCB heater | `PIN_HEATER_CAP` | sensor-board LM75A (Wire1, "Capacitive temperature") | `HEATER_CAP_*` |
+
+Both pins (and `PIN_RELAY`) are `-1` = not defined yet: the firmware never touches a pin that is `-1`, the page shows
+"not fitted", the data columns stay empty. Set the GPIO in `config.h` (or `-DPIN_HEATER_MAIN=36` in `build_flags`) once
+the hardware is fixed; GPIO36 is the BS107 heater driver on the current main PCB.
+
+Each heater counts its exact on-time since boot (milliseconds, added up where the pin is switched, not sampled per log
+row). Every data-log / history row and every upload carries `heater_on_time_ms` and `cap_heater_on_time_ms`, so the
+difference between any two rows of one boot is the on-time between them, whatever the log interval.
+
+**Energy** = on-time x heater power. Each heater's power while on is `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` in
+`config.h` (main: 5 V over 120 ohm = 0.208 W on the current PCB; capacitive: not known yet). Set it together with the
+pin: the build stops if a fitted heater has no power. The device page shows the energy since boot per heater and in
+total (Overview, Output test) and a **heater energy** chart: the total since boot as a line, with the spans where each
+heater was on shaded behind it (span edges from the on-time counters, so exact). Each upload carries the powers
+(`heater_power_w`, `cap_heater_power_w`); the data server stores them with every reading and shows the energy used in
+the chosen range as a tile, a cumulative chart with the heater-on spans, and a total per heater.
 
 ### Status LED
 The RGB LED on the ESP32 DevKit (GPIO38 on the DevKitC-1 v1.1) shows the device status without a phone. It repeats a
@@ -115,13 +139,15 @@ LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a s
 | Wire SDA / SCL | 2 / 1 | U5 LM75A, J2 pins 6 / 4 (MCP3426 board) |
 | Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
-| Heater | 36 | Active-HIGH BS107 gate; switches R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
+| Main PCB heater | -1 (36) | `PIN_HEATER_MAIN`, not defined yet. GPIO36 on the current PCB: active-HIGH BS107 gate, R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
+| Capacitive PCB heater | -1 | `PIN_HEATER_CAP`, not defined yet |
+| Relay | -1 | `PIN_RELAY` (defrost request), not fitted |
 | J3 ADC pins 2 / 4 | 19 / 20 | Via U4 buffers; unused (USB D-/D+, ADC2) |
 | Spare J6 pin 1 | 3 | Unused (J6 pin 3 is the Vin supply input) |
 | Status LED | 38 | The DevKit's own RGB LED (WS2812-type, DevKitC-1 v1.1; 48 on v1.0); not routed to the main board |
 
-GPIO36 is one of the octal-PSRAM pins (GPIO33-37) of N8R8 modules. The PCB is already made, so the heater stays there
-and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is set. Check the module with
+GPIO36 is one of the octal-PSRAM pins (GPIO33-37) of N8R8 modules. The PCB is already made, so the main PCB heater
+driver stays there and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is set. Check the module with
 `esptool.py --chip esp32s3 flash_id` ("Embedded PSRAM 8MB" = R8). See [docs/architecture.md](docs/architecture.md)
 for open hardware items.
 

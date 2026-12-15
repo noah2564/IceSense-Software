@@ -98,7 +98,8 @@ check(s450["defrost_request"] and relay(s450) == (True, True), "relay closes on 
 check(s450["state_name"] == "ice" and s450["thickness_calibrated"] is False, "state 'ice', thickness flagged uncalibrated")
 s630 = state_at(630)
 check(s630["state_name"] == "clear" and not s630["relay"]["on"], "cycle ends clear, relay open")
-hist_cols = "uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c"
+hist_cols = ("uptime_s,state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts,res_log10,temp_c,"
+             "chip_temp_c,cap_temp_c,cap_heater_on,relay_on,heater_on_time_ms,cap_heater_on_time_ms")
 csv = find(630, "GET", "/api/history.csv")[5]
 check(csv.startswith(hist_cols), "history CSV has the agreed columns (same order as the data log)")
 def hist_uptimes(text): return [float(l.split(",")[0]) for l in text.split(" ")[1:] if l]
@@ -137,7 +138,12 @@ log_rows = log_resp[log_resp.index("boot,uptime_s"):].split(" ")
 header = log_rows[0].split(",")
 recs = [dict(zip(header, l.split(","))) for l in log_rows[1:] if l]
 check(header == ["boot", "uptime_s", "time_utc", "trigger", "state", "state_name", "thickness_mm", "defrost_request",
-                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"], "data log CSV has the agreed columns")
+                 "heater_on", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c",
+                 "cap_heater_on", "relay_on", "heater_on_time_ms", "cap_heater_on_time_ms"], "data log CSV has the agreed columns")
+check(recs and all(r["relay_on"] == "" for r in recs), "relay state column empty in every record (PIN_RELAY -1: not fitted)")
+check(recs and all(r["heater_on"] in "01" and r["cap_heater_on"] in "01" and r["heater_on"] and r["cap_heater_on"] and
+                   r["heater_on_time_ms"].isdigit() and r["cap_heater_on_time_ms"].isdigit() for r in recs),
+      "both heaters' state and on-time in every record (host check builds with heater pins 36 and 21)")
 check(recs and all(r.get("chip_temp_c") for r in recs), "chip temperature in every data log record")
 check(recs and all(r.get("cap_temp_c") for r in recs), "capacitive temperature in every data log record")
 check(recs and recs[0]["trigger"] == "boot", "first data log record after power-up is marked 'boot'")
@@ -154,16 +160,29 @@ check(cleared and json.loads(cleared[0][5])["log"]["records"] == 0 and
       find(634, "GET", "/api/log.csv")[5].strip().endswith(" " + ",".join(header)), "clearing the log leaves only the header")
 # ---- output test (manual heater / relay) and restart
 man = posts("/api/manual", 35)
-check([r[4] for r in man] == ["200", "409", "400", "400"],
-      "manual output: heater accepted, relay refused without a relay pin (409), bad mode / output rejected")
-before = [r["heater_on"] for r in recs if 20 <= float(r["uptime_s"]) < 35]
-check(before and all(h == "1" for h in before), "thermostat has the heater on below 5 C (log, before the test)")
-h36 = state_at(36)["heater"]
-check(not h36["on"] and h36["manual"] == "off" and 0 < h36["manual_left_s"] <= 600 and h36["hard_max_c"] == 35,
-      "heater forced off over the thermostat, with the time left until automatic")
-check(all(r["heater_on"] == "0" for r in recs if 37 <= float(r["uptime_s"]) <= 630), "data log records the forced-off heater")
-h637 = state_at(637)["heater"]
-check("manual" not in h637 and h637["on"], "heater back to the thermostat (on) after 10 min")
+check([r[4] for r in man] == ["200", "200", "409", "400", "400"],
+      "manual output: both heaters accepted, relay refused without a relay pin (409), bad mode / output rejected")
+before = [(r["heater_on"], r["cap_heater_on"]) for r in recs if 20 <= float(r["uptime_s"]) < 35]
+check(before and all(h == ("1", "0") for h in before),
+      "each heater on its own LM75A: main PCB heater on (main PCB < 5 C), capacitive PCB heater off (sensor board 20 C)")
+s36 = state_at(36)
+h36, c36 = s36["heater"], s36["cap_heater"]
+check(not h36["on"] and h36["manual"] == "off" and 0 < h36["manual_left_s"] <= 600 and h36["hard_max_c"] == 35 and h36["fitted"],
+      "main PCB heater forced off over the thermostat, with the time left until automatic")
+check(c36["on"] and c36["manual"] == "on" and c36["fitted"] and c36["temp_c"] == 20 and 900 <= c36["on_time_ms"] <= 1100,
+      "capacitive PCB heater forced on over its thermostat (its own sensor reads 20 C); on-time counts from the switch")
+def energy_ok(h, w): return h["power_w"] == w and abs(h["energy_wh"] - round(h["on_time_ms"] * w / 3.6e6, 6)) < 1e-9
+check(energy_ok(h36, 0.208) and energy_ok(c36, 0.5) and h36["energy_wh"] > 0,
+      f"each heater reports its power and energy = on-time x power ({h36['energy_wh']} Wh, {c36['energy_wh']} Wh)")
+check(all(r["heater_on"] == "0" and r["cap_heater_on"] == "1" for r in recs if 37 <= float(r["uptime_s"]) <= 630),
+      "data log records the forced heaters")
+s637 = state_at(637)
+h637, c637 = s637["heater"], s637["cap_heater"]
+check("manual" not in h637 and h637["on"] and "manual" not in c637 and c637["on"],
+      "both heaters back to their thermostats (on: both PCBs below 5 C now) after 10 min")
+ot = [int(r["heater_on_time_ms"]) for r in recs if 37 <= float(r["uptime_s"]) <= 630]
+check(ot and len(set(ot)) == 1 and ot[0] == h36["on_time_ms"] and 10000 <= ot[0] <= 34000,
+      f"main PCB heater on-time frozen while forced off ({ot[0] if ot else None} ms, = /api/state)")
 check(state_at(12)["last_restart"] == {"reason": "power_on"}, "/api/state reports the power-on start")
 check(state_at(45)["last_restart"] == {"reason": "task_watchdog", "note": "loop() hung in: web request"},
       "/api/state reports a task-watchdog reset and where loop() hung")
@@ -210,9 +229,26 @@ if bad: print("  invalid upload:", bad[0])
 check(not bad, f"all {len(ingest)} upload bodies valid against schema/upload.schema.json")
 check(all(r["body"]["device_id"] == "esp32-a4cf12345678" and r["body"]["boot"] == 1 and r["body"]["window_s"] == 2 and
           r["body"]["status"]["free_heap"] > 0 for r in ingest), "batch carries device id, boot, window length and board status")
+check(all(r["body"]["heater_power_w"] == 0.208 and r["body"]["cap_heater_power_w"] == 0.5 for r in ingest),
+      "batch carries each heater's power (HEATER_MAIN_POWER_W, HEATER_CAP_POWER_W) for the server's energy")
 rows_all = [row for r in ingest for row in r["body"]["rows"]]
 check(ingest[0]["body"]["rows"][0]["trigger"] == "boot" and {x["trigger"] for x in rows_all} == {"boot", "change", "periodic"}
       and all(x["time_utc"] for x in rows_all), "rows carry trigger boot/change/periodic and time_utc once the clock is set")
+# heater on-time (heater_on_time_ms, cap_heater_on_time_ms): total since boot, exact to the ms. Uptime is exact in the rows.
+urows = sorted({x["uptime_ms"]: x for x in rows_all}.values(), key=lambda x: x["uptime_ms"])
+def on_time_ok(flag, ms):
+    for a, b in zip(urows, urows[1:]):
+        du, dn = b["uptime_ms"] - a["uptime_ms"], b[ms] - a[ms]
+        if du > 2200: continue
+        want = (dn == du) if a[flag] and b[flag] else (dn == 0) if not a[flag] and not b[flag] else 0 <= dn <= du
+        if not want or b[ms] > b["uptime_ms"]: return False
+    return True
+check(len(urows) > 250 and on_time_ok("heater_on", "heater_on_time_ms") and on_time_ok("cap_heater_on", "cap_heater_on_time_ms"),
+      f"heater on-time exact to the ms: + the uptime between two rows while on, + 0 while off ({len(urows)} rows)")
+cap_since = {x["uptime_ms"] - x["cap_heater_on_time_ms"] for x in urows if x["uptime_ms"] > 36000}
+check(len(cap_since) == 1 and 35000 <= min(cap_since) < 35100 and
+      all(x["cap_heater_on_time_ms"] == 0 for x in urows if x["uptime_ms"] < 35000),
+      f"capacitive PCB heater on-time = time since the output test switched it on ({cap_since})")
 def accepted_req(r): return r["code"] == 200 and r["reply"].startswith("{")
 acc = [x["uptime_ms"] for r in ingest if accepted_req(r) for x in r["body"]["rows"]]
 dropped = [x["uptime_ms"] for r in ingest if r["code"] == 400 for x in r["body"]["rows"]]
@@ -267,8 +303,9 @@ for ln in rl[:-1]:
     lines.append(json.loads(body))
 check(lines and sig_ok, f"every relay line ({len(lines)}) verifies: HMAC-SHA256 keyed with SHA-256(token), over the exact JSON")
 rbad = [e.message[:120] for b in lines for e in up_v.iter_errors(b)]
-check(not rbad and all(b["source"] == "relay" and b["time_utc"] and b["window_s"] == 10 for b in lines),
-      "relay lines valid against the upload schema, source relay, with the board time")
+check(not rbad and all(b["source"] == "relay" and b["time_utc"] and b["window_s"] == 10 and b["heater_power_w"] == 0.208 and
+                       b["cap_heater_power_w"] == 0.5 for b in lines),
+      "relay lines valid against the upload schema, source relay, with the board time and heater power")
 check(all(len({x.get("boot", b["boot"]) for x in b["rows"]}) == 1 and len(b["rows"]) <= 60 for b in lines), "at most 60 rows per line, no mixed boots")
 rrows = [x for b in lines for x in b["rows"]]
 log_now = [dict(zip(header, l.split(","))) for l in log_resp[log_resp.index("boot,uptime_s"):].split(" ")[1:] if l]
@@ -276,6 +313,8 @@ def num(v): return None if v == "" else float(v)
 same = len(rrows) == len(log_now) and all(
     x["uptime_ms"] == round(float(r["uptime_s"]) * 1000) and x["trigger"] == r["trigger"] and x["time_utc"] == r["time_utc"] and
     x["state"] == int(r["state"]) and x["heater_on"] == int(r["heater_on"]) and x["defrost_request"] == int(r["defrost_request"]) and
+    x["cap_heater_on"] == int(r["cap_heater_on"]) and x["relay_on"] is None and r["relay_on"] == "" and
+    x["heater_on_time_ms"] == int(r["heater_on_time_ms"]) and x["cap_heater_on_time_ms"] == int(r["cap_heater_on_time_ms"]) and
     all(x[k] == num(r[k]) for k in ("thickness_mm", "cap_delta_pct", "cap_counts", "res_log10", "temp_c", "chip_temp_c", "cap_temp_c"))
     for x, r in zip(rrows, log_now))
 check(same, f"relay rows = the data log records, value for value ({len(rrows)} rows)")

@@ -23,7 +23,24 @@ const READING_VALUES = [
     'temp_c'          => 'float',
     'chip_temp_c'     => 'float',
     'cap_temp_c'      => 'float',
+    // fw 0.11.0: capacitive PCB heater and relay state (heater_on = main PCB heater), and each heater's total
+    // on-time since boot in ms (exact; the difference of two readings of one boot = on-time between them).
+    'cap_heater_on'         => 'int',
+    'relay_on'              => 'int',
+    'heater_on_time_ms'     => 'int',
+    'cap_heater_on_time_ms' => 'int',
 ];
+
+/**
+ * Columns added after the first schema (user_version 2), for rdb_schema(). The power columns come from the batch
+ * (heater_power_w, cap_heater_power_w: W while on), stored with each of its readings: energy = on-time x power.
+ */
+const READING_COLUMNS_V2 = ['cap_heater_on' => 'INTEGER', 'relay_on' => 'INTEGER', 'heater_on_time_ms' => 'INTEGER',
+    'cap_heater_on_time_ms' => 'INTEGER', 'heater_power_w' => 'REAL', 'cap_heater_power_w' => 'REAL'];
+
+/** Batch fields with each heater's power (W), stored per reading. */
+const BATCH_POWER = ['heater_power_w', 'cap_heater_power_w'];
+const POWER_MAX_W = 10000;
 
 /** Device times before this are an unset clock (the board starts at 1970). */
 const TIME_MIN_MS = 1704067200000;   // 2024-01-01T00:00:00Z
@@ -56,6 +73,15 @@ function rdb(): PDO
 
     $dir = dirname(DATA_DB_PATH);
     if (!is_dir($dir)) mkdir($dir, 0775, true);
+    // SQLite creates the -wal and -shm files with the database file's mode. If the database was read-only at that
+    // moment (a permission slip, a backup or FTP tool), they stay read-only and every later write fails with
+    // "attempt to write a readonly database", even after the database is writable again. Give them its mode back.
+    if (is_file(DATA_DB_PATH) && is_writable(DATA_DB_PATH)) {
+        foreach (['-shm', '-wal'] as $sfx) {
+            $f = DATA_DB_PATH . $sfx;
+            if (is_file($f) && !is_writable($f)) @chmod($f, fileperms(DATA_DB_PATH) & 0777);
+        }
+    }
     $pdo = new PDO('sqlite:' . DATA_DB_PATH, null, null, [
         PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -71,8 +97,9 @@ function rdb(): PDO
 
 function rdb_schema(PDO $pdo): void
 {
-    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 1) return;
-    $pdo->exec(<<<'SQL'
+    $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($version >= 2) return;
+    if ($version < 1) $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS devices (
     device_id  TEXT PRIMARY KEY,          -- e.g. esp32-1a2b3c4d5e6f (from the board)
     label      TEXT NOT NULL DEFAULT '',  -- name given on the Devices page
@@ -113,6 +140,23 @@ CREATE INDEX IF NOT EXISTS idx_readings_dev_ts ON readings (device_id, ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 PRAGMA user_version = 1;
 SQL);
+
+    // 2 (fw 0.11.0): READING_COLUMNS_V2 on readings. Existing rows keep NULL there. Under the write lock and
+    // checked again, so two first requests after an update do not both add the columns.
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() < 2) {
+            $have = array_column($pdo->query('PRAGMA table_info(readings)')->fetchAll(), 'name');
+            foreach (READING_COLUMNS_V2 as $c => $type) {
+                if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE readings ADD COLUMN $c $type");
+            }
+            $pdo->exec('PRAGMA user_version = 2');
+        }
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
 }
 
 function meta_get(string $k): ?string
@@ -190,6 +234,15 @@ function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): 
     $uptime = json_uint($b['uptime_ms'] ?? null);
     if ($boot === null || $uptime === null) throw new IngestError('boot and uptime_ms (integers) are required.');
 
+    $power = [];
+    foreach (BATCH_POWER as $k) {
+        $v = $b[$k] ?? null;
+        if ($v !== null && (!(is_int($v) || is_float($v)) || !is_finite((float)$v) || $v < 0 || $v > POWER_MAX_W)) {
+            throw new IngestError("$k must be the heater power in W (0-" . POWER_MAX_W . ') or null.');
+        }
+        $power[] = $v === null ? null : (float)$v;
+    }
+
     $now = now_ms();
     // The moment the batch's uptime_ms refers to: the board's own clock for a
     // relay (export time, possibly days ago), the arrival time for a live upload.
@@ -211,7 +264,8 @@ function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): 
 
         $cols = array_keys(READING_VALUES);
         $ins  = $pdo->prepare('INSERT OR IGNORE INTO readings (device_id, boot, uptime_ms, ts, ts_source, received_at, trig, '
-              . implode(', ', $cols) . ') VALUES (' . implode(',', array_fill(0, 7 + count($cols), '?')) . ')');
+              . implode(', ', [...$cols, ...BATCH_POWER]) . ') VALUES ('
+              . implode(',', array_fill(0, 7 + count($cols) + count(BATCH_POWER), '?')) . ')');
 
         $stored = $dup = 0;
         $rejected = [];
@@ -219,7 +273,7 @@ function ingest_batch(mixed $b, int $tokenId, string $source, string $ip = ''): 
             [$row, $why] = reading_from_row($r, $boot, $uptime, $refMs, $source);
             if ($why !== null) { $rejected[$why] = ($rejected[$why] ?? 0) + 1; continue; }
             $ins->execute([$dev, $row['boot'], $row['uptime_ms'], $row['ts'], $row['ts_source'], $now, $row['trig'],
-                           ...array_map(fn($c) => $row[$c], $cols)]);
+                           ...array_map(fn($c) => $row[$c], $cols), ...$power]);
             $ins->rowCount() ? $stored++ : $dup++;
         }
 
@@ -316,7 +370,7 @@ function reading_from_row(mixed $r, int $batchBoot, int $batchUptime, int $refMs
         $row[$k] = $v;
     }
     if ($row['state'] !== null && !isset(STATE_NAMES[$row['state']])) return [null, 'bad_value'];
-    foreach (['defrost_request', 'heater_on'] as $k) {
+    foreach (['defrost_request', 'heater_on', 'cap_heater_on', 'relay_on'] as $k) {
         if ($row[$k] !== null && $row[$k] > 1) return [null, 'bad_value'];
     }
     return [$row, null];
@@ -393,7 +447,7 @@ function data_db_bytes(): int
 
 /**
  * Bucketed averages for the charts: at most $points buckets in [from, to).
- * Heater and defrost take the bucket's MAX so a short pulse still shows.
+ * Heaters, relay and defrost take the bucket's MAX so a short pulse still shows.
  * A null row is put into gaps longer than 3 buckets (and 3 min), so lines
  * break where the board sent nothing.
  *
@@ -402,13 +456,28 @@ function data_db_bytes(): int
 function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_POINTS): array
 {
     $bucket = max(1000, (int)ceil(max(1, $to - $from) / max(10, $points)));
+    // dh/dc: each heater's on-time since the previous reading of the same boot (the boards count it since boot,
+    // exact to the ms); x the power stored with the reading = energy in mJ. A boot's first reading in the range has
+    // no previous one, so on-time before it is left out (at most one row interval).
     $st = rdb()->prepare(
-        'SELECT (ts - :f1) / :b AS k, CAST(AVG(ts) AS INTEGER) AS t,
+        'WITH r AS (
+             SELECT ts, thickness_mm, cap_delta_pct, cap_counts, res_log10, temp_c, chip_temp_c, cap_temp_c,
+                    heater_on, cap_heater_on, relay_on, defrost_request, heater_on_time_ms, cap_heater_on_time_ms,
+                    heater_power_w, cap_heater_power_w,
+                    MAX(0, heater_on_time_ms - LAG(heater_on_time_ms) OVER w) AS dh,
+                    MAX(0, cap_heater_on_time_ms - LAG(cap_heater_on_time_ms) OVER w) AS dc
+               FROM readings WHERE device_id = :d AND ts >= :f2 AND ts < :t
+             WINDOW w AS (PARTITION BY boot ORDER BY uptime_ms))
+         SELECT (ts - :f1) / :b AS k, CAST(AVG(ts) AS INTEGER) AS t,
                 AVG(thickness_mm) AS thickness, AVG(cap_delta_pct) AS cap, AVG(cap_counts) AS counts,
                 AVG(res_log10) AS res, AVG(temp_c) AS temp, AVG(chip_temp_c) AS chip, AVG(cap_temp_c) AS captemp,
-                MAX(heater_on) AS heater, MAX(defrost_request) AS defrost, COUNT(*) AS n
-           FROM readings WHERE device_id = :d AND ts >= :f2 AND ts < :t
-          GROUP BY k ORDER BY k');
+                MAX(heater_on) AS heater, MAX(cap_heater_on) AS capheater, MAX(relay_on) AS relay,
+                MAX(defrost_request) AS defrost, COUNT(*) AS n,
+                SUM(dh) AS dh, SUM(dc) AS dc, SUM(dh * heater_power_w) AS eh, SUM(dc * cap_heater_power_w) AS ec,
+                COUNT(heater_on_time_ms) AS nh, COUNT(cap_heater_on_time_ms) AS nc,
+                COUNT(heater_on_time_ms * heater_power_w) AS neh,
+                COUNT(cap_heater_on_time_ms * cap_heater_power_w) AS nec
+           FROM r GROUP BY k ORDER BY k');
     $st->bindValue(':f1', $from, PDO::PARAM_INT);
     $st->bindValue(':f2', $from, PDO::PARAM_INT);
     $st->bindValue(':t', $to, PDO::PARAM_INT);
@@ -416,25 +485,39 @@ function chart_series(string $dev, int $from, int $to, int $points = CHART_MAX_P
     $st->bindValue(':d', $dev);
     $st->execute();
 
-    $keys = ['thickness', 'cap', 'counts', 'res', 'temp', 'chip', 'captemp', 'heater', 'defrost'];
-    $out  = ['t' => []] + array_fill_keys($keys, []) + ['gaps' => []];
+    $keys = ['thickness', 'cap', 'counts', 'res', 'temp', 'chip', 'captemp', 'heater', 'capheater', 'relay', 'defrost'];
+    $out  = ['t' => []] + array_fill_keys($keys, []) + ['energy' => [], 'gaps' => []];
     $gap  = max(3 * $bucket, 180000);
     $prev = null;
     $rows = 0;
+    $sum  = ['dh' => 0, 'dc' => 0, 'eh' => 0.0, 'ec' => 0.0, 'nh' => 0, 'nc' => 0, 'neh' => 0, 'nec' => 0];
+    $cum  = [];                                           // cumulative energy (mJ) after each bucket
     foreach ($st as $r) {
         $t = (int)$r['t'];
         if ($prev !== null && $t - $prev > $gap) {          // break the lines
             $out['t'][] = ($prev + 1) / 1000;
             foreach ($keys as $k) $out[$k][] = null;
+            $cum[] = null;
             $out['gaps'][] = [$prev, $t];
         }
         $out['t'][] = $t / 1000;
         foreach ($keys as $k) $out[$k][] = $r[$k] === null ? null : round((float)$r[$k], 4);
+        foreach ($sum as $k => $_) $sum[$k] += (float)($r[$k] ?? 0);
+        $cum[] = $sum['eh'] + $sum['ec'];
         $prev = $t;
         $rows += (int)$r['n'];
     }
+    // Energy line: Wh used by both heaters since the start of the range; none without any power and on-time.
+    $haveE = $sum['neh'] + $sum['nec'] > 0;
+    $out['energy'] = array_map(fn($v) => $haveE && $v !== null ? round($v / 3.6e6, 7) : null, $cum);
     $out['bucket_ms'] = $bucket;
     $out['rows'] = $rows;
+    // Totals in the range: on-time (ms) and energy (Wh) per heater; null = no count / no power in the range.
+    $eh = $sum['neh'] ? round($sum['eh'] / 3.6e6, 7) : null;
+    $ec = $sum['nec'] ? round($sum['ec'] / 3.6e6, 7) : null;
+    $out['on_time'] = ['heater' => $sum['nh'] ? (int)$sum['dh'] : null, 'cap_heater' => $sum['nc'] ? (int)$sum['dc'] : null];
+    $out['energy_wh'] = ['heater' => $eh, 'cap_heater' => $ec,
+                         'total' => $eh === null && $ec === null ? null : round(($eh ?? 0) + ($ec ?? 0), 7)];
     return $out;
 }
 
@@ -474,7 +557,8 @@ function last_ts_in(string $dev, int $from, int $to): ?int
 /** CSV columns: the device data log's (LOG_CSV_HEADER) + where each row came from. */
 const EXPORT_COLUMNS = ['boot', 'uptime_s', 'time_utc', 'trigger', 'state', 'state_name', 'thickness_mm',
     'defrost_request', 'heater_on', 'cap_delta_pct', 'cap_counts', 'res_log10', 'temp_c', 'chip_temp_c',
-    'cap_temp_c', 'device_id', 'time_source'];
+    'cap_temp_c', 'cap_heater_on', 'relay_on', 'heater_on_time_ms', 'cap_heater_on_time_ms', 'device_id', 'time_source',
+    'heater_power_w', 'cap_heater_power_w'];
 
 /** Rows of a device in [from, to), oldest first, formatted like the board's CSV. */
 function export_rows(string $dev, int $from, int $to): Generator
@@ -499,8 +583,14 @@ function export_rows(string $dev, int $from, int $to): Generator
             $f($r['temp_c'], 2),
             $f($r['chip_temp_c'], 1),
             $f($r['cap_temp_c'], 2),
+            $r['cap_heater_on'] ?? '',
+            $r['relay_on'] ?? '',
+            $r['heater_on_time_ms'] ?? '',
+            $r['cap_heater_on_time_ms'] ?? '',
             $r['device_id'],
             $r['ts_source'],
+            $r['heater_power_w'] === null ? '' : (string)(float)$r['heater_power_w'],
+            $r['cap_heater_power_w'] === null ? '' : (string)(float)$r['cap_heater_power_w'],
         ];
     }
 }

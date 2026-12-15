@@ -6,7 +6,7 @@
 #include "config.h"
 #include "resistive_model.h"
 
-extern double g_temperature_c;
+extern double g_temperature_c, g_cap_temperature_c;   // main LM75A; sensor-board LM75A (NAN = same as main)
 extern double g_cap_delta_pct;
 extern double g_trace_log10r;
 
@@ -43,7 +43,8 @@ class TwoWire {
   uint8_t requestFrom(uint8_t address, uint8_t count) {
     rxPos_ = rxCount_ = 0;
     if (!present(address) || address != address_) return 0;
-    if (address == 0x48) fillLm75(count);                 // main LM75A on Wire, sensor-board LM75A on Wire1
+    if (address == 0x48) fillLm75(count, secondBus_ && !std::isnan(g_cap_temperature_c) ? g_cap_temperature_c
+                                                                                         : g_temperature_c);
     else if (secondBus_) fillFdc(count);
     else if (address == 0x68) fillMcp(count);
     return rxCount_;
@@ -58,9 +59,9 @@ class TwoWire {
   }
   void push(uint8_t value) { if (rxCount_ < sizeof(rx_)) rx_[rxCount_++] = value; }
   void pushWord(uint16_t value) { push((uint8_t)(value >> 8)); push((uint8_t)value); }
-  void fillLm75(uint8_t count) {
+  void fillLm75(uint8_t count, double tempC) {   // main LM75A on Wire, sensor-board LM75A on Wire1
     if (register_ != 0 || count != 2) return;
-    const int16_t code = (int16_t)std::lround(g_temperature_c * 2.0);   // 9 bits, 0.5 C steps (the driver's decode)
+    const int16_t code = (int16_t)std::lround(tempC * 2.0);   // 9 bits, 0.5 C steps (the driver's decode)
     pushWord((uint16_t)((uint16_t)code << 7));
   }
   void fillMcp(uint8_t count) {

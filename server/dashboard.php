@@ -58,7 +58,10 @@ page_start('Dashboard', 'dashboard', $auth,
             <div class="tile"><span class="tile-label">Main PCB</span><span class="tile-value" id="t-temp">–</span></div>
             <div class="tile"><span class="tile-label">Capacitive</span><span class="tile-value" id="t-captemp">–</span></div>
             <div class="tile"><span class="tile-label">SoC</span><span class="tile-value" id="t-chip">–</span></div>
-            <div class="tile"><span class="tile-label">Heater</span><span class="tile-value" id="t-heater">–</span></div>
+            <div class="tile"><span class="tile-label">Main PCB heater</span><span class="tile-value" id="t-heater">–</span></div>
+            <div class="tile"><span class="tile-label">Capacitive heater</span><span class="tile-value" id="t-capheater">–</span></div>
+            <div class="tile"><span class="tile-label">Relay</span><span class="tile-value" id="t-relay">–</span></div>
+            <div class="tile"><span class="tile-label">Heater energy in range</span><span class="tile-value" id="t-energy">–</span></div>
         </div>
         <p class="muted small" id="t-meta"></p>
     </section>
@@ -90,7 +93,7 @@ page_start('Dashboard', 'dashboard', $auth,
 
         <div class="charts" id="charts">
             <div class="chart-box">
-                <h3>State, defrost request, heater</h3>
+                <h3>State, defrost request, heaters, relay</h3>
                 <div id="c-timeline"></div>
                 <div class="legend" id="state-legend"></div>
             </div>
@@ -101,6 +104,12 @@ page_start('Dashboard', 'dashboard', $auth,
                 <h3>Temperatures <span class="unit">°C</span></h3>
                 <div id="c-temp"></div>
                 <div class="legend" id="temp-legend"></div>
+            </div>
+            <div class="chart-box">
+                <h3>Heater energy <span class="unit" id="energy-unit">both heaters, from the start of the range</span></h3>
+                <div id="c-energy"></div>
+                <div class="legend" id="energy-legend"></div>
+                <p class="muted small" id="energy-total"></p>
             </div>
             <p class="chart-empty" id="empty" hidden>No readings in this time range.</p>
         </div>

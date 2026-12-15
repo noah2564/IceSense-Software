@@ -18,13 +18,18 @@ build() {   # build <output> <extra -D flags...>
     ../lib/mcp3426/mcp3426.cpp ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp ../lib/statusled/statusled.cpp ../lib/serverlink/serverlink.cpp -o "$out"
 }
 pids=()
+# .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked; .harness0 keeps
+# config.h's pins (-1: no heater, no relay fitted) and checks that by itself.
 # The frost/defrost scenario and check_out.py are timed in 2 s windows, so these two keep the former window.
-for MQ in 1 0; do build .harness$MQ -DMQTT_ENABLED=$MQ -DSERVER_UPLOAD_ENABLED=$MQ -DDEFAULT_WINDOW_S=2 & pids+=($!); done
+build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=36 -DPIN_HEATER_CAP=21 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
+build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 -DDEFAULT_WINDOW_S=2 & pids+=($!)
 # data-server defaults (and the real 5 s default window, old NVS "winms" ignored) from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \
   '-DSERVER_URL="https://data.example.com/icesense/"' '-DSERVER_TOKEN="AT-defaults0123456789abcdef"' & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
-./.harness0 > /dev/null 2> err0.log      # same firmware with MQTT and the server upload compiled out must also build and run
+# same firmware with MQTT and the server upload compiled out must also build and run; no heater / relay pins fitted
+if ./.harness0 > /dev/null 2> err0.log; then echo "ok   MQTT and upload compiled out; no heater or relay fitted: no pin touched, output test 409, empty columns"
+else tail -3 err0.log; echo "FAIL build without MQTT / upload / heater pins"; exit 1; fi
 if ./.harness2 > /dev/null 2> err2.log; then echo "ok   data server settings from secrets.h: upload on from boot, page settings win, \"Use firmware defaults\" restores them"
   echo "ok   default window 5 s, old NVS winms (2 s) ignored"
 else grep "^defaults" err2.log; echo "FAIL data server settings from secrets.h"; exit 1; fi

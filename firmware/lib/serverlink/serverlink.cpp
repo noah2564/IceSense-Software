@@ -46,6 +46,16 @@ void BatchWriter::putNum(const char* key, double v, const char* fmt) {
   else putf(fmt, v);
 }
 
+void BatchWriter::putFlag(const char* key, int8_t v) {
+  putf(",\"%s\":", key);
+  if (v >= 0) put(v ? "1" : "0"); else put("null");
+}
+
+void BatchWriter::putMs(const char* key, int64_t v) {
+  putf(",\"%s\":", key);
+  if (v >= 0 && v <= 0xFFFFFFFFLL) putf("%lu", (unsigned long)v); else put("null");
+}
+
 void BatchWriter::begin(const Batch& b) {
   len_ = rows_ = 0; over_ = false; boot_ = b.boot;
   if (cap_) buf_[0] = 0;
@@ -57,6 +67,8 @@ void BatchWriter::begin(const Batch& b) {
   putStr(b.timeUtc);
   put(",\"clock\":"); putStr(b.clock);
   putf(",\"window_s\":%g", b.windowS > 0 ? b.windowS : 2.0);
+  putNum("heater_power_w", b.heaterPowerW >= 0 ? b.heaterPowerW : NAN, "%.6g");
+  putNum("cap_heater_power_w", b.capHeaterPowerW >= 0 ? b.capHeaterPowerW : NAN, "%.6g");
   if (b.status)
     putf(",\"status\":{\"rssi_dbm\":%d,\"free_heap\":%lu}", b.rssi < 0 && b.rssi >= -127 ? b.rssi : -127,
          (unsigned long)b.freeHeap);
@@ -73,14 +85,18 @@ bool BatchWriter::add(const Row& r) {
   put(",\"trigger\":"); putStr(r.trigger);
   if (r.state >= 0 && r.state <= 5) putf(",\"state\":%d", r.state); else put(",\"state\":null");
   putNum("thickness_mm", r.thick, "%.3f");
-  if (r.defrost >= 0) putf(",\"defrost_request\":%d", r.defrost ? 1 : 0); else put(",\"defrost_request\":null");
-  if (r.heater >= 0) putf(",\"heater_on\":%d", r.heater ? 1 : 0); else put(",\"heater_on\":null");
+  putFlag("defrost_request", r.defrost);
+  putFlag("heater_on", r.heater);
   putNum("cap_delta_pct", r.cap, "%.3f");
   putNum("cap_counts", r.counts, "%.1f");
   putNum("res_log10", r.resl, "%.4f");
   putNum("temp_c", r.temp, "%.2f");
   putNum("chip_temp_c", r.chipTemp, "%.1f");
   putNum("cap_temp_c", r.capTemp, "%.2f");
+  putFlag("cap_heater_on", r.capHeater);
+  putFlag("relay_on", r.relay);
+  putMs("heater_on_time_ms", r.heaterOnMs);
+  putMs("cap_heater_on_time_ms", r.capHeaterOnMs);
   put("}");
   if (over_ || len_ + 3 > cap_) {             // keep room for "]}" and the '\0'
     over_ = false; len_ = mark; buf_[len_] = 0;
@@ -158,16 +174,16 @@ static bool validTrigger(const char* s, size_t n) {
 
 bool parseLogLine(const char* s, size_t n, Row& r) {
   while (n && (s[n - 1] == '\r' || s[n - 1] == '\n')) n--;
-  const char* f[16];
-  size_t len[16], k = 0;
+  const char* f[19];
+  size_t len[19], k = 0;
   size_t start = 0;
   for (size_t i = 0; i <= n; i++) {
     if (i < n && s[i] != ',') continue;
-    if (k == 16) return false;
+    if (k == 19) return false;
     f[k] = s + start; len[k] = i - start; k++;
     start = i + 1;
   }
-  if (k < 13 || k > 15) return false;          // up to temp_c is required; chip_temp_c, cap_temp_c optional
+  if (k < 13) return false;   // up to temp_c is required; chip_temp_c .. relay_on are newer (optional)
   Row x;
   if (!parseU32(f[0], len[0], x.boot) || !parseUptimeMs(f[1], len[1], x.uptimeMs)) return false;
   if (validIso(f[2], len[2])) { memcpy(x.timeUtc, f[2], 20); x.timeUtc[20] = 0; }
@@ -177,6 +193,13 @@ bool parseLogLine(const char* s, size_t n, Row& r) {
   // f[5] = state_name: dropped (the number is the value)
   x.defrost = parseFlag(f[7], len[7]);
   x.heater = parseFlag(f[8], len[8]);
+  if (k > 15) x.capHeater = parseFlag(f[15], len[15]);
+  if (k > 16) x.relay = parseFlag(f[16], len[16]);
+  uint32_t ms;
+  if (k > 17 && len[17] && !parseU32(f[17], len[17], ms)) return false;
+  if (k > 17 && len[17]) x.heaterOnMs = ms;
+  if (k > 18 && len[18] && !parseU32(f[18], len[18], ms)) return false;
+  if (k > 18 && len[18]) x.capHeaterOnMs = ms;
   double* num[] = {&x.thick, &x.cap, &x.counts, &x.resl, &x.temp, &x.chipTemp, &x.capTemp};
   const int col[] = {6, 9, 10, 11, 12, 13, 14};
   for (int i = 0; i < 7; i++)

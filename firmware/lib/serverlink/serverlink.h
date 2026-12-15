@@ -20,7 +20,8 @@ struct Row {
   uint32_t uptimeMs = 0;
   char timeUtc[21] = "";       // "2026-12-13T10:15:00Z"
   char trigger[17] = "";       // boot | change | periodic
-  int8_t state = -1, defrost = -1, heater = -1;
+  int8_t state = -1, defrost = -1, heater = -1, capHeater = -1, relay = -1;   // heater = main PCB heater
+  int64_t heaterOnMs = -1, capHeaterOnMs = -1;   // total on-time since boot
   double thick, cap, counts, resl, temp, chipTemp, capTemp;   // set to NAN by the constructor
   Row();
 };
@@ -37,10 +38,13 @@ struct Batch {
   bool status = false;         // adds "status":{"rssi_dbm","free_heap"} (live)
   int rssi = -127;
   uint32_t freeHeap = 0;
+  // Heater power while on (W), for energy = on-time x power on the server; < 0 = null (heater not fitted). The
+  // firmware's current values: a relay line of an earlier boot gets them too.
+  double heaterPowerW = -1, capHeaterPowerW = -1;
 };
 
 // Upper bounds of the JSON text, for sizing buffers.
-static const size_t HEAD_BYTES_MAX = 448, ROW_BYTES_MAX = 420;
+static const size_t HEAD_BYTES_MAX = 448, ROW_BYTES_MAX = 512;
 inline size_t batchBytesMax(size_t rows) { return HEAD_BYTES_MAX + rows * ROW_BYTES_MAX; }
 
 // Writes one batch into a caller's buffer: begin(), add() per row, finish().
@@ -59,6 +63,8 @@ class BatchWriter {
   void putf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
   void putStr(const char* s);  // JSON string, or null for ""
   void putNum(const char* key, double v, const char* fmt);
+  void putFlag(const char* key, int8_t v);   // 0 / 1, or null for -1
+  void putMs(const char* key, int64_t v);     // integer, or null for < 0
   char* buf_;
   size_t cap_, len_ = 0, rows_ = 0;
   uint32_t boot_ = 0;
@@ -66,8 +72,9 @@ class BatchWriter {
 };
 
 // One data-log line (boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request,heater_on,
-// cap_delta_pct,cap_counts,res_log10,temp_c[,chip_temp_c[,cap_temp_c]]). Lines written before the chip / capacitive
-// temperature columns existed have fewer columns: those values stay null. false for the header and broken lines.
+// cap_delta_pct,cap_counts,res_log10,temp_c[,chip_temp_c[,cap_temp_c[,cap_heater_on,relay_on,heater_on_time_ms,
+// cap_heater_on_time_ms]]]). Lines written
+// before the later columns existed have fewer columns: those values stay null. false for the header and broken lines.
 bool parseLogLine(const char* s, size_t n, Row& r);
 
 const char* triggerName(uint8_t t);   // 0 periodic, 1 change, 2 boot

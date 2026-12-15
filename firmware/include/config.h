@@ -5,7 +5,7 @@
 // Runtime settings (window length, detection parameters, baseline, relay, WiFi, log) are stored in NVS
 // and changed from the web page or by MQTT commands; the values here are only their defaults.
 
-#define FW_VERSION      "0.10.1"
+#define FW_VERSION      "0.11.0"
 
 #if defined(__has_include)
   #if __has_include(<sdkconfig.h>)
@@ -24,7 +24,7 @@
 //   J2 I2C (resistive/MCP3426 board): 1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
 //   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
 //   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
-//   J7 test pad on the heater MOSFET drain.
+//   J7 test pad on the main PCB heater MOSFET drain.
 // =====================================================================================================
 #define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6 (MCP3426 board)
 #define PIN_I2C_A_SCL       1   // Wire:  U5 LM75A + J2 pin 4
@@ -33,17 +33,32 @@
 #define PIN_FDC2214_SD      4   // J1 pin 8. FDC2214 SD is active HIGH shutdown; held LOW to run
 #define PIN_FDC2214_INTB    7   // J1 pin 7. Input only; STATUS is polled and INTB is disabled
 
-// Heater: GPIO36 -> R3 -> Q1 BS107 gate (R4 pull-down keeps it off at boot); the drain switches
-// R5 = 120 ohm from +5V (~42 mA, ~0.2 W) plus indicator LED D1 via R6 = 1k18.
-// GPIO33..37 are wired to the octal PSRAM inside N8R8 modules. The PCB is already made, so this only
-// works while PSRAM stays disabled (no BOARD_HAS_PSRAM / no qio_opi memory type): the build stops otherwise.
-#define PIN_HEATER         36
-#define HEATER_ACTIVE_LEVEL HIGH
-#if defined(BOARD_HAS_PSRAM) && (PIN_HEATER >= 33) && (PIN_HEATER <= 37)
-  #error "PIN_HEATER is an octal-PSRAM pin on ESP32-S3-N8R8: disable PSRAM or move the heater"
+// Two heaters, one per PCB, each with its own output pin and its own thermostat on that PCB's LM75A
+// (values in "Temperature and heaters" below). -1 = heater not fitted: the pin is never touched, the output test
+// refuses it and the data columns stay empty. Both are -1 until the heaters are wired (user, 2026-12-14).
+// `-D PIN_HEATER_...=<gpio>` in build_flags also works (the host check builds with 36 and 21).
+// Main PCB heater: the current main PCB has a driver on GPIO36 -> R3 -> Q1 BS107 gate (R4 pull-down keeps it off
+// while the pin is not driven); the drain switches R5 = 120 ohm from +5V (~42 mA, ~0.2 W) plus LED D1 via R6 = 1k18.
+// GPIO33..37 are wired to the octal PSRAM inside N8R8 modules, so a heater there only works while PSRAM stays
+// disabled (no BOARD_HAS_PSRAM / no qio_opi memory type): the build stops otherwise.
+#ifndef PIN_HEATER_MAIN
+#define PIN_HEATER_MAIN    -1   // not defined yet; 36 = the driver on the current main PCB
+#endif
+#define HEATER_MAIN_ACTIVE_LEVEL HIGH
+// Capacitive PCB heater (sensor board): pin and driver not defined yet.
+#ifndef PIN_HEATER_CAP
+#define PIN_HEATER_CAP     -1
+#endif
+#define HEATER_CAP_ACTIVE_LEVEL HIGH
+#if defined(BOARD_HAS_PSRAM) && ((PIN_HEATER_MAIN >= 33 && PIN_HEATER_MAIN <= 37) || \
+                                 (PIN_HEATER_CAP >= 33 && PIN_HEATER_CAP <= 37))
+  #error "a heater pin is an octal-PSRAM pin on ESP32-S3-N8R8: disable PSRAM or move the heater"
+#endif
+#if PIN_HEATER_MAIN >= 0 && PIN_HEATER_MAIN == PIN_HEATER_CAP
+  #error "PIN_HEATER_MAIN and PIN_HEATER_CAP must be different pins"
 #endif
 
-#define PIN_RELAY          -1   // no defrost-request output on this board
+#define PIN_RELAY          -1   // defrost-request output: not defined yet (-1 = not fitted)
 #define RELAY_ACTIVE_LEVEL HIGH
 
 // Status LED: the DevKit's own RGB LED (WS2812-type, not routed to the main board). GPIO38 on the
@@ -72,33 +87,48 @@
 #define LM75_SENSOR_ADDRESS       0x48  // Wire1: LM75A on the sensor board
 
 // =====================================================================================================
-// Temperature and heater
+// Temperature and heaters
 // =====================================================================================================
 // Detection reports the main-board LM75A as temp_c ("Main PCB temperature"); the sensor-board LM75A is cap_temp_c.
-#define TEMP_SOURCE_HEATER        0     // heater thermostat input: 0 = main board LM75A (Wire), 1 = sensor board (Wire1)
 #define TEMP_READ_INTERVAL_MS     300   // LM75A converts in up to 300 ms
 
+// Each heater is a thermostat (lib/heater) on its own PCB's LM75A:
+//   main PCB heater (PIN_HEATER_MAIN, data heater_on)       <- main-board LM75A (Wire, temp_c)
+//   capacitive PCB heater (PIN_HEATER_CAP, cap_heater_on)   <- sensor-board LM75A (Wire1, cap_temp_c)
 // TODO: placeholders, choose your own
-#define HEATER_ENABLED            1
-#define HEATER_ON_BELOW_C         5.0
-#define HEATER_OFF_ABOVE_C        8.0
-#define HEATER_HARD_MAX_C         35.0
+#define HEATER_MAIN_ENABLED       1
+#define HEATER_MAIN_ON_BELOW_C    5.0
+#define HEATER_MAIN_OFF_ABOVE_C   8.0
+#define HEATER_MAIN_HARD_MAX_C    35.0
+#define HEATER_CAP_ENABLED        1
+#define HEATER_CAP_ON_BELOW_C     5.0
+#define HEATER_CAP_OFF_ABOVE_C    8.0
+#define HEATER_CAP_HARD_MAX_C     35.0
+// Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
+// the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
+#ifndef HEATER_MAIN_POWER_W
+#define HEATER_MAIN_POWER_W       0.208   // current main PCB: 5 V over R5 120 ohm (LED D1, ~0.01 W, not counted)
+#endif
+#ifndef HEATER_CAP_POWER_W
+#define HEATER_CAP_POWER_W        0.0     // not known yet
+#endif
+// Timing, the same for both heaters.
 #define HEATER_MIN_ON_MS          30000UL
 #define HEATER_MIN_OFF_MS         30000UL
 #define HEATER_MAX_ON_MS          900000UL
 #define HEATER_COOLDOWN_MS        300000UL
-#define HEATER_SENSOR_TIMEOUT_MS  5000UL
+#define HEATER_SENSOR_TIMEOUT_MS  5000UL   // no good reading of its own LM75A for this long -> that heater off
 
-// Manual output test (web page, Diagnostics tab): forces the heater or relay on or off. RAM only, never saved:
-// back to automatic after this time or at a restart. A forced-on heater still switches off at
-// HEATER_HARD_MAX_C and without a valid temperature reading.
+// Manual output test (web page, Diagnostics tab): forces a heater or the relay on or off. RAM only, never saved:
+// back to automatic after this time or at a restart. A forced-on heater still switches off at its
+// HEATER_*_HARD_MAX_C and without a valid reading of its own temperature sensor.
 #define MANUAL_OUTPUT_MS          600000UL
 
 // Self-restart. loop() and the sensor task must each check in with the ESP-IDF task watchdog at least every
 // WDT_TIMEOUT_S, else the chip resets (a hang without a crash; crashes restart by themselves). Keep it above the
 // longest legitimate block of loop(): an MQTT connect over TLS can take ~35 s (DNS 14 s + TCP 8 s + handshake
-// 8 s + CONNACK 5 s); downloads check in per chunk. The heater runs in the sensor task, so a hung sensor task
-// leaves the heater pin as it was for at most this long (the reset switches it off).
+// 8 s + CONNACK 5 s); downloads check in per chunk. The heaters run in the sensor task, so a hung sensor task
+// leaves the heater pins as they were for at most this long (the reset switches them off).
 // Free heap that stays below WDT_MIN_FREE_HEAP for WDT_LOW_HEAP_MS (a leak) also restarts the device.
 #define WDT_TIMEOUT_S             60
 #define WDT_MIN_FREE_HEAP         20000UL

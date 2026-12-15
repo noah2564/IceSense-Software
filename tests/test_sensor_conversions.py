@@ -22,7 +22,8 @@ def test_sensor_conversion_helpers(tmp_path):
 #include "resistive_model.h"
 
 uint32_t g_millis = 0;
-double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
+double g_temperature_c = 0, g_cap_temperature_c = NAN, g_cap_delta_pct = 0, g_trace_log10r = 0;
+PinStub g_pins[49];
 
 #if FDC2214_USE_EXTERNAL_CLKIN
 static_assert(FDC2214_CONFIG_CH0 == 0x1681u, "external-clock FDC2214 CONFIG mismatch");

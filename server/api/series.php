@@ -5,7 +5,9 @@
  *   GET api/series.php?device=<id>&from=<ms>&to=<ms>&points=<n>
  *
  * Averages into at most `points` buckets (CHART_MAX_POINTS), plus the exact
- * state changes, the device's status and its newest reading.
+ * state changes, each heater's on-time and energy in the range (series.energy:
+ * Wh used by both heaters since the range start), the device's status and its
+ * newest reading.
  */
 
 require_once __DIR__ . '/../lib/auth.php';
@@ -29,6 +31,10 @@ $truncated = count($changes) > STATE_CHANGES_MAX;
 if ($truncated) array_pop($changes);
 
 $latest = latest_reading($dev);
+$series = chart_series($dev, $from, $to, $points);
+$onTime = $series['on_time'];
+$energy = $series['energy_wh'];
+unset($series['on_time'], $series['energy_wh']);
 
 json_out([
     'ok'     => true,
@@ -53,9 +59,15 @@ json_out([
         'cap_temp_c'   => $latest['cap_temp_c'],
         'chip_temp_c'  => $latest['chip_temp_c'],
         'heater_on'    => $latest['heater_on'],
+        'cap_heater_on' => $latest['cap_heater_on'],
+        'relay_on'     => $latest['relay_on'],
+        'heater_power_w'     => $latest['heater_power_w'],
+        'cap_heater_power_w' => $latest['cap_heater_power_w'],
         'defrost_request' => $latest['defrost_request'],
     ] : null,
-    'series'           => chart_series($dev, $from, $to, $points),
+    'series'           => $series,
+    'on_time'          => $onTime,            // ms per heater, exact
+    'energy_wh'        => $energy,            // {heater, cap_heater, total}: on-time x power
     'states'           => $changes,
     'states_truncated' => $truncated,
     'last_ts'          => last_ts_in($dev, $from, $to),

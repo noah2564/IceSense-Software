@@ -30,8 +30,8 @@ static const char* SAMPLE_LOG =
     "5,1.0,2026-12-13T10:00:01Z,boot,0,unknown,0.000,0,0,,12345677.5,6.4999,21.00,41.0,5.25\r\n"
     "5,62.1,2026-12-13T10:01:02Z,periodic,1,clear,0.000,0,0,0.512,12345680.0,6.4000,20.75,41.5,5.00\n"
     "5,80.0,2026-12-13T10:01:20Z,change,3,frost,1.250,0,0,12.300,11000000.0,7.1000,20.50,41.5,-1.50\n"
-    "5,140.0,2026-12-13T10:02:20Z,periodic,4,ice,3.100,1,0,25.000,10000000.0,7.2000,20.25,41.0,-2.00\n"
-    "5,200.0,2026-12-13T10:03:20Z,periodic,4,ice,3.200,1,1,25.500,9990000.0,7.2500,20.00,41.0,-2.25";
+    "5,140.0,2026-12-13T10:02:20Z,periodic,4,ice,3.100,1,0,25.000,10000000.0,7.2000,20.25,41.0,-2.00,1,0,52000,61000\n"
+    "5,200.0,2026-12-13T10:03:20Z,periodic,4,ice,3.200,1,1,25.500,9990000.0,7.2500,20.00,41.0,-2.25,1,,112000,121000";
 
 static void testSha() {
   CHECK(sha("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -56,15 +56,26 @@ static void testParse() {
   CHECK(parseLogLine(l, strlen(l), r));
   CHECK(r.boot == 5 && r.uptimeMs == 62100 && !strcmp(r.timeUtc, "2026-12-13T10:01:02Z") && !strcmp(r.trigger, "periodic"));
   CHECK(r.state == 1 && r.defrost == 0 && r.heater == 1 && r.counts == 12345680.0 && r.capTemp == 5.0 && r.chipTemp == 41.5);
+  CHECK(r.capHeater == -1 && r.relay == -1 && r.heaterOnMs == -1 && r.capHeaterOnMs == -1);   // fw < 0.11: no columns
+  // fw 0.11: capacitive PCB heater, relay, on-time of both heaters since boot (ms); empty = not fitted
+  const char* outs = "5,62.1,2026-12-13T10:01:02Z,periodic,1,clear,0.000,0,,0.512,12345680.0,6.4000,20.75,41.5,5.00,1,,"
+                     ",4294967295\n";
+  CHECK(parseLogLine(outs, strlen(outs), r));
+  CHECK(r.heater == -1 && r.capHeater == 1 && r.relay == -1 && r.heaterOnMs == -1 && r.capHeaterOnMs == 4294967295LL);
+  const char* outs2 = "5,62.1,,periodic,1,clear,0.000,0,1,,,6.4,20.75,41.5,5.00,0,1,1234";   // 18 columns
+  CHECK(parseLogLine(outs2, strlen(outs2), r) && r.heater == 1 && r.capHeater == 0 && r.relay == 1 &&
+        r.heaterOnMs == 1234 && r.capHeaterOnMs == -1);
   const char* old = "4,0.5,,boot,0,unknown,0.000,0,0,,,6.5000,21.50";
   CHECK(parseLogLine(old, strlen(old), r));
   CHECK(r.boot == 4 && r.uptimeMs == 500 && !r.timeUtc[0] && std::isnan(r.cap) && std::isnan(r.counts) &&
-        std::isnan(r.chipTemp) && std::isnan(r.capTemp) && r.temp == 21.5);
+        std::isnan(r.chipTemp) && std::isnan(r.capTemp) && r.temp == 21.5 && r.heaterOnMs == -1);
   const char* bad[] = {("boot,uptime_s,time_utc,trigger,state,state_name,thickness_mm,defrost_request,heater_on,"
                         "cap_delta_pct,cap_counts,res_log10,temp_c,chip_temp_c,cap_temp_c"),
                        "5,1.0,x,boot,0,unknown,0.000,0,0", "5,abc,,boot,0,u,0,0,0,,,6.5,21",
                        "5,1.0,,boot,0,u,0,0,0,1.5x,,6.5,21", "", "5,1.2345,,boot,0,u,0,0,0,,,6.5,21",
-                       "5,1.0,,boot,0,u,0,0,0,,,6.5,21,1,2,3"};
+                       "5,1.0,,boot,0,u,0,0,0,,,6.5,21,1,2,1,0,5,6,7",          // 20 columns
+                       "5,1.0,,boot,0,u,0,0,0,,,6.5,21,1,2,1,0,12x,6",          // on-time not a whole number
+                       "5,1.0,,boot,0,u,0,0,0,,,6.5,21,1,2,1,0,5,4294967296"};  // on-time over uint32
   for (const char* b : bad) CHECK(!parseLogLine(b, strlen(b), r));
   const char* weird = "5,1.0,not-a-time,BAD TRIGGER,9,u,nan,2,x,,,6.5,21";   // odd fields become null
   CHECK(!parseLogLine(weird, strlen(weird), r));                                  // nan is not a log number
@@ -78,11 +89,13 @@ static void testWriter() {
   Batch b;
   b.deviceId = "esp32-a4cf12345678"; b.fw = "0.10.0"; b.boot = 7; b.uptimeMs = 123456; b.timeUtc = "";
   b.clock = "none"; b.windowS = 2; b.status = true; b.rssi = -61; b.freeHeap = 150000;
+  b.heaterPowerW = 0.208;   // capacitive PCB heater not fitted: null
   char buf[2048];
   BatchWriter w(buf, sizeof buf);
   w.begin(b);
   Row r; r.boot = 7; r.uptimeMs = 2000; strcpy(r.trigger, "boot"); r.state = 0; r.thick = 0; r.defrost = 0; r.heater = 0;
   r.cap = NAN; r.counts = 1000000.04; r.resl = 6.5; r.temp = 21.5; r.chipTemp = INFINITY; r.capTemp = 1e15;
+  r.capHeater = 1; r.relay = -1; r.heaterOnMs = 4294967295LL; r.capHeaterOnMs = -1;
   CHECK(w.add(r));
   const size_t n = w.finish();
   const std::string s(buf, n);
@@ -93,10 +106,31 @@ static void testWriter() {
     if (f) fclose(f);
   }
   CHECK(s.find("{\"schema\":1,\"device_id\":\"esp32-a4cf12345678\",\"fw\":\"0.10.0\",\"boot\":7,\"uptime_ms\":123456,"
-               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
+               "\"time_utc\":null,\"clock\":\"none\",\"window_s\":2,\"heater_power_w\":0.208,\"cap_heater_power_w\":null,"
+               "\"status\":{\"rssi_dbm\":-61,\"free_heap\":150000},"
                "\"rows\":[{\"uptime_ms\":2000,\"time_utc\":null,\"trigger\":\"boot\",\"state\":0,") == 0);
   CHECK(s.find("\"cap_delta_pct\":null,\"cap_counts\":1000000.0,\"res_log10\":6.5000,\"temp_c\":21.50,"
-               "\"chip_temp_c\":null,\"cap_temp_c\":null}]}") != std::string::npos);
+               "\"chip_temp_c\":null,\"cap_temp_c\":null,\"cap_heater_on\":1,\"relay_on\":null,"
+               "\"heater_on_time_ms\":4294967295,\"cap_heater_on_time_ms\":null}]}") != std::string::npos);
+  CHECK(s.find("\"defrost_request\":0,\"heater_on\":0,") != std::string::npos);
+  // the longest row stays under ROW_BYTES_MAX
+  Row big; big.boot = 4294967295u; big.uptimeMs = 4294967295u; strcpy(big.timeUtc, "2026-12-13T10:15:00Z");
+  strcpy(big.trigger, "abcdefghijklmnop"); big.state = 5; big.defrost = big.heater = big.capHeater = big.relay = 1;
+  big.thick = big.cap = big.counts = big.resl = big.temp = big.chipTemp = big.capTemp = -999999999999.0;
+  big.heaterOnMs = big.capHeaterOnMs = 4294967295LL;
+  char one[2048];
+  BatchWriter wb(one, sizeof one);
+  Batch bb = b; bb.boot = 1; wb.begin(bb);
+  const size_t head = wb.length();
+  CHECK(wb.add(big) && wb.length() - head <= ROW_BYTES_MAX);
+  // the longest head stays under HEAD_BYTES_MAX
+  Batch hb;
+  hb.deviceId = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl";   // 64, the server's limit
+  hb.fw = "0.11.0-abcdefghijklmnopqrstuvwxyz"; hb.boot = hb.uptimeMs = 4294967295u; hb.timeUtc = "2026-12-13T10:15:00Z";
+  hb.clock = "server_sync"; hb.windowS = 3600.5; hb.relay = hb.status = true; hb.rssi = -127; hb.freeHeap = 4294967295u;
+  hb.heaterPowerW = hb.capHeaterPowerW = 123456.789;
+  BatchWriter wh(one, sizeof one); wh.begin(hb);
+  CHECK(wh.length() <= HEAD_BYTES_MAX);
   CHECK(s.find("\"boot\":7,\"uptime_ms\":123456") != std::string::npos && s.find("\"uptime_ms\":2000,\"boot\"") == std::string::npos);
   // a row that does not fit is left out; the batch still closes
   char small[700];
@@ -121,6 +155,7 @@ static void testRelay(const char* outPath) {
   Batch m;
   m.deviceId = "esp32-a4cf12345678"; m.fw = "0.10.0"; m.boot = 5; m.uptimeMs = 260000;
   m.timeUtc = "2026-12-13T10:04:20Z"; m.clock = "manual"; m.windowS = 60;
+  m.heaterPowerW = 0.208; m.capHeaterPowerW = 0.5;   // tests/test_server.py checks they reach the readings
   // counting pass and writing pass must agree; feed in odd chunk sizes so lines span chunks
   RelayWriter count;
   CHECK(count.begin(m, TOKEN, 3, true, nullptr));

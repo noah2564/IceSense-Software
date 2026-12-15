@@ -52,5 +52,8 @@ def test_serverlink(tmp_path):
     assert rows[4] == {"uptime_ms": 80000, "time_utc": "2026-12-13T10:01:20Z", "trigger": "change", "state": 3,
                        "thickness_mm": 1.25, "defrost_request": 0, "heater_on": 0, "cap_delta_pct": 12.3,
                        "cap_counts": 11000000.0, "res_log10": 7.1, "temp_c": 20.5, "chip_temp_c": 41.5,
-                       "cap_temp_c": -1.5}
+                       "cap_temp_c": -1.5, "cap_heater_on": None, "relay_on": None, "heater_on_time_ms": None,
+                       "cap_heater_on_time_ms": None}   # written before fw 0.11: no output / on-time columns
     assert rows[6]["heater_on"] == 1 and rows[6]["defrost_request"] == 1
+    assert [(r["cap_heater_on"], r["relay_on"], r["heater_on_time_ms"], r["cap_heater_on_time_ms"]) for r in rows[5:]] \
+        == [(1, 0, 52000, 61000), (1, None, 112000, 121000)]   # empty relay_on = not fitted

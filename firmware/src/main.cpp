@@ -1,7 +1,7 @@
 // ICE-SENSE node, edge-first.
 //
 //   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 + LM75A on Wire1 -> aggregate one window;
-//                         board heater thermostat
+//                         two heater thermostats (main PCB, capacitive PCB), each on its own LM75A
 //   main loop           : web server, optional MQTT, detection (icedetect), relay, history
 //
 // The device detects ice by itself and works without any server. The technician reaches it at
@@ -131,7 +131,7 @@ static const uint8_t RES_CHANNEL[2] = {MCP3426_CHANNEL_FRONT, MCP3426_CHANNEL_BA
 // Manual output test from the web page: 0 = automatic, 1 = forced on, -1 = forced off.
 // RAM only, never saved; ends by itself after MANUAL_OUTPUT_MS.
 struct ManualOut { int8_t mode; uint32_t untilMs; };   // globals start zeroed
-static ManualOut relayMan, heaterMan;   // heaterMan: under sensorMux (sensor task + web)
+static ManualOut relayMan;
 static bool manualEnded(ManualOut& m, uint32_t now) {   // true once, when a forced state runs out
   if (!m.mode || (int32_t)(now - m.untilMs) < 0) return false;
   m.mode = 0;
@@ -142,12 +142,48 @@ static uint32_t manualLeftS(const ManualOut& m, uint32_t now) {
   return m.mode && left > 0 ? (uint32_t)left / 1000 : 0;
 }
 
-// Board heater. Runs in the sensor task, next to its temperature reading, so a long web request in the main loop
-// cannot hold the output in one state. `heat` and heaterMan are shared with the web handlers under sensorMux.
-static HeaterThermostat heater({HEATER_ENABLED != 0, HEATER_ON_BELOW_C, HEATER_OFF_ABOVE_C, HEATER_HARD_MAX_C,
-                                HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS});
-struct HeaterNow { float tempC = NAN; uint32_t tempMs = 0; bool tempSeen = false, on = false; };
-static HeaterNow heat;   // tempC/tempMs = last good reading of the thermostat sensor; on = the pin as driven
+// Heaters, one per PCB (config.h), each a thermostat on its own PCB's LM75A. Index = LM75A index in sensorTick():
+// 0 main PCB (Wire, temp_c; data heater_on), 1 capacitive PCB (Wire1, cap_temp_c; data cap_heater_on).
+// They run in the sensor task, next to their temperature readings, so a long web request in the main loop cannot
+// hold an output in one state. heat[] and heaterMan[] are shared with the web handlers under sensorMux.
+// pin -1 = not fitted: never written, refused by the output test, empty data column.
+enum { HEAT_MAIN = 0, HEAT_CAP = 1, HEATERS = 2 };
+struct HeaterDef {
+  const char* key;        // /api/state object, /api/manual "output", console
+  const char* name;       // console
+  const char* notFitted;  // /api/manual reply (409)
+  const char* pinName;    // config.h macro
+  int pin;
+  uint8_t activeLevel;
+  bool enabled;
+  float onBelowC, offAboveC, hardMaxC;
+  float powerW;           // while on; energy = on-time x power
+};
+static_assert(PIN_HEATER_MAIN < 0 || HEATER_MAIN_POWER_W > 0,
+              "the main PCB heater is fitted: set HEATER_MAIN_POWER_W in config.h (W while on)");
+static_assert(PIN_HEATER_CAP < 0 || HEATER_CAP_POWER_W > 0,
+              "the capacitive PCB heater is fitted: set HEATER_CAP_POWER_W in config.h (W while on)");
+static const HeaterDef HEATER_DEF[HEATERS] = {
+    {"heater", "main PCB heater", "no main PCB heater on this board (PIN_HEATER_MAIN in config.h)", "PIN_HEATER_MAIN",
+     PIN_HEATER_MAIN,
+     HEATER_MAIN_ACTIVE_LEVEL, HEATER_MAIN_ENABLED != 0, HEATER_MAIN_ON_BELOW_C, HEATER_MAIN_OFF_ABOVE_C,
+     HEATER_MAIN_HARD_MAX_C, HEATER_MAIN_POWER_W},
+    {"cap_heater", "capacitive PCB heater", "no capacitive PCB heater on this board (PIN_HEATER_CAP in config.h)",
+     "PIN_HEATER_CAP", PIN_HEATER_CAP, HEATER_CAP_ACTIVE_LEVEL, HEATER_CAP_ENABLED != 0, HEATER_CAP_ON_BELOW_C, HEATER_CAP_OFF_ABOVE_C,
+     HEATER_CAP_HARD_MAX_C, HEATER_CAP_POWER_W}};
+static HeaterConfig heaterCfg(const HeaterDef& d) {
+  return {d.enabled && d.pin >= 0, d.onBelowC, d.offAboveC, d.hardMaxC,
+          HEATER_MIN_ON_MS, HEATER_MIN_OFF_MS, HEATER_MAX_ON_MS, HEATER_COOLDOWN_MS};
+}
+static HeaterThermostat heater[HEATERS] = {HeaterThermostat(heaterCfg(HEATER_DEF[HEAT_MAIN])),
+                                           HeaterThermostat(heaterCfg(HEATER_DEF[HEAT_CAP]))};
+// onMs = total on-time since boot (energy = onMs x heater power): the pin only changes inside heaterApply(), which
+// adds the time since its previous call while the pin was on, so it is exact to the millisecond. uint32 like millis():
+// it cannot wrap before the uptime does.
+struct HeaterNow { float tempC = NAN; uint32_t tempMs = 0, onMs = 0, appliedMs = 0; bool tempSeen = false, on = false; };
+static HeaterNow heat[HEATERS];   // tempC/tempMs = last good reading of its LM75A; on = the pin as driven
+static ManualOut heaterMan[HEATERS];
+static bool heaterFitted(int i) { return HEATER_DEF[i].pin >= 0; }
 
 // ============================================================================ settings
 struct Settings {
@@ -250,7 +286,7 @@ static bool windowFdcFault = false;
 static uint64_t windowStartStamp = 0;
 static float rollCap[ROLL_LEN];   // latest raw capacitance codes, for capturing the baseline
 static int rollN = 0, rollPos = 0;
-static SemaphoreHandle_t sensorMux;   // rollCap, rawNow, heat, heaterMan: sensor task <-> main loop
+static SemaphoreHandle_t sensorMux;   // rollCap, rawNow, heat[], heaterMan[]: sensor task <-> main loop
 // Latest single sample of every sensor, not averaged, for the page's "Raw readings" tab (GET /api/raw).
 // Written by the sensor task under sensorMux. Index 0 = front / main-PCB LM75A, 1 = back / sensor-board LM75A.
 struct RawNow {
@@ -265,8 +301,15 @@ static QueueHandle_t winQueue;
 static volatile uint32_t winDropped = 0;
 
 // One detection window: a row of the chart history and of the data log (CSV_ROW_HEADER). trig = serverlink::TRIG_*
-// (boot / change / periodic, for the data-server upload).
-struct Hist { uint32_t ms; uint8_t state, defrost, heater, trig; float thick, cap, counts, resl, temp, chipTemp, capTemp; };
+// (boot / change / periodic, for the data-server upload). heater / capHeater / relay: the outputs as driven at the
+// end of the window, 0 off, 1 on, -1 not fitted (empty field). heaterOnMs / capHeaterOnMs: total on-time since boot
+// at the end of the window (HeaterNow.onMs; UINT32_MAX = not fitted).
+struct Hist {
+  uint32_t ms; uint8_t state, defrost; int8_t heater, capHeater, relay; uint8_t trig;
+  float thick, cap, counts, resl, temp, chipTemp, capTemp;
+  uint32_t heaterOnMs, capHeaterOnMs;
+};
+static const uint32_t ON_MS_NONE = UINT32_MAX;
 static Hist hist[HISTORY_LEN];
 static int histN = 0, histHead = 0;
 static uint32_t histSeq = 0;          // windows pushed since boot = sequence number of the next one
@@ -638,20 +681,24 @@ static void reportFdcAmplitudeWarning() {
   once = true; lastMs = millis(); count = 0;
 }
 
-// Drives the heater from the last thermostat reading. Caller holds sensorMux and takes `now` after locking, so
-// heat.tempMs is never newer than now. Returns true once, when a manual heater test runs out.
-static bool heaterApply(uint32_t now) {
-  const bool valid = heat.tempSeen && now - heat.tempMs <= HEATER_SENSOR_TIMEOUT_MS;
-  bool on = heater.update(now, valid, valid ? heat.tempC : NAN);   // keeps running during a manual test
-  const bool ended = manualEnded(heaterMan, now);
-  if (heaterMan.mode) on = heaterMan.mode > 0 && valid && heat.tempC < HEATER_HARD_MAX_C;
-  heat.on = on;
-  digitalWrite(PIN_HEATER, on ? HEATER_ACTIVE_LEVEL : !HEATER_ACTIVE_LEVEL);
+// Drives heater i from the last reading of its own LM75A. Caller holds sensorMux and takes `now` after locking, so
+// heat[i].tempMs is never newer than now. Returns true once, when a manual test of that heater runs out.
+static bool heaterApply(int i, uint32_t now) {
+  const HeaterDef& d = HEATER_DEF[i];
+  HeaterNow& h = heat[i];
+  const bool valid = h.tempSeen && now - h.tempMs <= HEATER_SENSOR_TIMEOUT_MS;
+  bool on = heater[i].update(now, valid, valid ? h.tempC : NAN);   // keeps running during a manual test
+  const bool ended = manualEnded(heaterMan[i], now);
+  if (heaterMan[i].mode) on = heaterMan[i].mode > 0 && valid && h.tempC < d.hardMaxC;
+  if (d.pin < 0) { h.on = false; return ended; }                  // not fitted: never touch a pin
+  if (h.on) h.onMs += now - h.appliedMs;                           // on since the previous call
+  h.appliedMs = now;
+  h.on = on;
+  digitalWrite(d.pin, on ? d.activeLevel : !d.activeLevel);
   return ended;
 }
-static_assert(TEMP_SOURCE_HEATER == 0 || TEMP_SOURCE_HEATER == 1, "TEMP_SOURCE_HEATER: 0 main board, 1 sensor board");
 
-// One sample of every sensor, then the heater; closes the window when its time is up.
+// One sample of every sensor, then the heaters; closes the window when its time is up.
 // Called by the sensor task (or by the host test).
 static void sensorTick() {
   uint32_t capCode = 0;
@@ -701,10 +748,15 @@ static void sensorTick() {
     rawNow.tOk[i] = tOk[i];
     if (tOk[i]) { rawNow.tC[i] = tC[i]; rawNow.tMs[i] = seen; }
   }
-  if (tempRead && tOk[TEMP_SOURCE_HEATER]) { heat.tempC = tC[TEMP_SOURCE_HEATER]; heat.tempMs = now; heat.tempSeen = true; }
-  const bool heaterTestEnded = heaterApply(now);
+  bool heaterTestEnded[HEATERS];
+  for (int i = 0; i < HEATERS; i++) {   // heater i <- LM75A i (main PCB / sensor board)
+    if (tempRead && tOk[i]) { heat[i].tempC = tC[i]; heat[i].tempMs = now; heat[i].tempSeen = true; }
+    heaterTestEnded[i] = heaterApply(i, now);
+  }
   xSemaphoreGive(sensorMux);
-  if (heaterTestEnded) Console.println("[out] manual heater test ended: heater automatic");
+  for (int i = 0; i < HEATERS; i++)
+    if (heaterTestEnded[i])
+      Console.printf("[out] manual %s test ended: %s automatic\n", HEATER_DEF[i].key, HEATER_DEF[i].key);
 
   if (millis() - windowStartMs >= gWindowMs) {
     RawWindow w{};
@@ -723,7 +775,7 @@ static void sensorTick() {
 #ifndef ICE_HOST_TEST
 static void sensorTask(void*) {
   const TickType_t period = pdMS_TO_TICKS(1000 / SAMPLE_RATE_HZ);
-  if (esp_task_wdt_add(nullptr) != ESP_OK)      // the heater runs here: a hung sensor task must restart the device
+  if (esp_task_wdt_add(nullptr) != ESP_OK)      // the heaters run here: a hung sensor task must restart the device
     Console.println("WARNING: sensor task not watched by the task watchdog");
   initSensors();
   TickType_t wake = xTaskGetTickCount();
@@ -741,31 +793,45 @@ static void relayApply() {
   last.relayOn = relayMan.mode ? relayMan.mode > 0 : cfg.relayEnabled && last.defrost;
   if (PIN_RELAY >= 0) digitalWrite(PIN_RELAY, last.relayOn ? RELAY_ACTIVE_LEVEL : !RELAY_ACTIVE_LEVEL);
 }
-// Heater state and test as the sensor task last left them.
-static void heaterSnapshot(HeaterNow& h, ManualOut& m) {
+// Heater states and tests as the sensor task last left them.
+struct HeaterSnap { HeaterNow now[HEATERS]; ManualOut man[HEATERS]; };
+static HeaterSnap heaterSnapshot() {
+  HeaterSnap s;
   xSemaphoreTake(sensorMux, portMAX_DELAY);
-  h = heat; m = heaterMan;
+  const uint32_t now = millis();
+  for (int i = 0; i < HEATERS; i++) {
+    s.now[i] = heat[i]; s.man[i] = heaterMan[i];
+    if (s.now[i].on) s.now[i].onMs += now - s.now[i].appliedMs;   // on-time up to this moment, not the last tick
+  }
   xSemaphoreGive(sensorMux);
+  return s;
 }
-// Web page "Output test": output "relay" | "heater", mode "auto" | "on" | "off". Returns an error text or nullptr.
-static const char* const ERR_NO_RELAY = "no relay output on this board (PIN_RELAY in config.h)";
-static const char* setManual(const char* output, const char* mode) {
+// Data column values of heater i: 0 off, 1 on, -1 not fitted (empty field / null); on-time since boot or ON_MS_NONE.
+static int8_t heaterFlag(const HeaterSnap& s, int i) { return heaterFitted(i) ? (int8_t)s.now[i].on : (int8_t)-1; }
+static uint32_t heaterOnMs(const HeaterSnap& s, int i) { return heaterFitted(i) ? s.now[i].onMs : ON_MS_NONE; }
+// Web page "Output test": output "relay" | "heater" | "cap_heater", mode "auto" | "on" | "off".
+// Returns an error text or nullptr; notFitted = the output is not on this board (HTTP 409).
+static const char* setManual(const char* output, const char* mode, bool& notFitted) {
+  notFitted = false;
   int8_t m;
   if (!strcmp(mode, "auto")) m = 0;
   else if (!strcmp(mode, "on")) m = 1;
   else if (!strcmp(mode, "off")) m = -1;
   else return "'mode' must be auto, on or off";
   const bool relay = !strcmp(output, "relay");
-  if (!relay && strcmp(output, "heater")) return "'output' must be relay or heater";
-  if (relay && PIN_RELAY < 0) return ERR_NO_RELAY;
+  int hi = -1;
+  for (int i = 0; i < HEATERS; i++) if (!strcmp(output, HEATER_DEF[i].key)) hi = i;
+  if (!relay && hi < 0) return "'output' must be relay, heater or cap_heater";
+  notFitted = relay ? PIN_RELAY < 0 : !heaterFitted(hi);
+  if (notFitted) return relay ? "no relay output on this board (PIN_RELAY in config.h)" : HEATER_DEF[hi].notFitted;
   const ManualOut set{m, (uint32_t)(millis() + MANUAL_OUTPUT_MS)};
   if (relay) {
     relayMan = set;
     relayApply();
   } else {
     xSemaphoreTake(sensorMux, portMAX_DELAY);
-    heaterMan = set;
-    heaterApply(millis());
+    heaterMan[hi] = set;
+    heaterApply(hi, millis());
     xSemaphoreGive(sensorMux);
   }
   if (m) Console.printf("[out] manual %s test: %s (automatic again in %lu min)\n", output, mode, MANUAL_OUTPUT_MS / 60000UL);
@@ -780,13 +846,21 @@ static const char* num(char* b, size_t n, float v, const char* fmt) {
   if (isnan(v)) b[0] = 0; else snprintf(b, n, fmt, v);
   return b;
 }
+// "" for -1 (not fitted), else "0" / "1".
+static const char* flagField(int8_t v) { return v < 0 ? "" : v ? "1" : "0"; }
+// "" for ON_MS_NONE, else the milliseconds.
+static const char* msField(char* b, size_t n, uint32_t v) {
+  if (v == ON_MS_NONE) b[0] = 0; else snprintf(b, n, "%lu", (unsigned long)v);
+  return b;
+}
 // One window as the CSV_ROW_HEADER columns, with '\n'. The history and the data log both use it.
 static void csvRow(const Hist& h, char* out, size_t n) {
-  char c[6][16];
-  snprintf(out, n, "%u,%s,%.3f,%u,%u,%s,%s,%s,%s,%s,%s\n", h.state, icedetect::stateName((State)h.state), h.thick,
-           h.defrost, h.heater, num(c[0], 16, h.cap, "%.3f"), num(c[1], 16, h.counts, "%.1f"),
+  char c[8][16];
+  snprintf(out, n, "%u,%s,%.3f,%u,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n", h.state, icedetect::stateName((State)h.state),
+           h.thick, h.defrost, flagField(h.heater), num(c[0], 16, h.cap, "%.3f"), num(c[1], 16, h.counts, "%.1f"),
            num(c[2], 16, h.resl, "%.4f"), num(c[3], 16, h.temp, "%.2f"), num(c[4], 16, h.chipTemp, "%.1f"),
-           num(c[5], 16, h.capTemp, "%.2f"));
+           num(c[5], 16, h.capTemp, "%.2f"), flagField(h.capHeater), flagField(h.relay),
+           msField(c[6], 16, h.heaterOnMs), msField(c[7], 16, h.capHeaterOnMs));
 }
 // Uptime in s with one decimal, from whole tenths so /api/history.csv?since= compares exactly.
 static int uptimeField(char* out, size_t n, uint32_t ms) {
@@ -1044,12 +1118,13 @@ static void processWindow(RawWindow& w) {
   last.counts = w.cap.n ? w.cap.mean : NAN;
   relayApply();
 
-  HeaterNow ht; ManualOut hm;
-  heaterSnapshot(ht, hm);
+  const HeaterSnap hs = heaterSnapshot();
   const bool changed = out.state != prev || out.defrost_request != prevDefrost;
   const uint8_t trig = !histSeq ? serverlink::TRIG_BOOT : changed ? serverlink::TRIG_CHANGE : serverlink::TRIG_PERIODIC;
-  const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, (uint8_t)ht.on, trig, (float)out.thickness_mm,
-               (float)last.cap, (float)last.counts, (float)last.resl, tempC, chipTempC, capTempC};
+  const int8_t relayFlag = PIN_RELAY >= 0 ? (int8_t)last.relayOn : (int8_t)-1;
+  const Hist h{millis(), (uint8_t)out.state, (uint8_t)out.defrost_request, heaterFlag(hs, HEAT_MAIN),
+               heaterFlag(hs, HEAT_CAP), relayFlag, trig, (float)out.thickness_mm, (float)last.cap, (float)last.counts,
+               (float)last.resl, tempC, chipTempC, capTempC, heaterOnMs(hs, HEAT_MAIN), heaterOnMs(hs, HEAT_CAP)};
   logWindow(h, changed);
   histPush(h);
 
@@ -1132,12 +1207,13 @@ static uint8_t ledHealth(uint32_t now) {
   if (netBadSince && now - netBadSince >= LED_NET_GRACE_MS) h |= statusled::H_NET;
   const float capT = capTempC;
   if (capSomeFailed || tempFaultActive || resFaultActive[0] || resFaultActive[1] || isnan(capT)) h |= statusled::H_SENSOR;
-  HeaterNow ht; ManualOut hm;
-  heaterSnapshot(ht, hm);
+  const HeaterSnap hs = heaterSnapshot();
+  bool heaterTest = false;
+  for (int i = 0; i < HEATERS; i++) heaterTest = heaterTest || hs.man[i].mode;
   const uint32_t dropped = winDropped;
   if (dropped != winDroppedSeen) { winDroppedSeen = dropped; winDroppedMs = now ? now : 1; }
   const bool droppedLately = winDroppedMs && now - winDroppedMs < LED_DROPPED_SHOW_MS;
-  if (relayMan.mode || hm.mode || (cfg.logEnabled && !logReady) || droppedLately || SKIP_LOGIN) h |= statusled::H_ATTENTION;
+  if (relayMan.mode || heaterTest || (cfg.logEnabled && !logReady) || droppedLately || SKIP_LOGIN) h |= statusled::H_ATTENTION;
   return h;
 }
 static void ledService(uint32_t now) {
@@ -1168,6 +1244,7 @@ static void ledJson(JsonObject o) {
 // Retry policy: serverlink::next(). Settings: Settings > Data server (NVS srv_*). Without internet the phone relay
 // (/api/phone-relay, setupServerRoutes()) carries the data log instead.
 #if SERVER_UPLOAD_ENABLED
+static double heaterPowerW(int i) { return heaterFitted(i) ? HEATER_DEF[i].powerW : -1; }   // batch field; -1 = null
 struct SrvCfg {
   bool enabled, insecure; uint32_t intervalS; char url[121], token[65];
   bool fromFw;                     // true = nothing saved on the page: secrets.h defaults (SERVER_URL ...) apply
@@ -1272,7 +1349,10 @@ static serverlink::Row srvRow(const Hist& h, uint32_t nowMs, uint64_t nowEpochMs
   r.boot = bootCount; r.uptimeMs = h.ms;
   if (nowEpochMs) serverlink::formatIsoUtc((int64_t)((nowEpochMs - (nowMs - h.ms)) / 1000), r.timeUtc);
   snprintf(r.trigger, sizeof r.trigger, "%s", serverlink::triggerName(h.trig));
-  r.state = (int8_t)h.state; r.defrost = (int8_t)h.defrost; r.heater = (int8_t)h.heater;
+  r.state = (int8_t)h.state; r.defrost = (int8_t)h.defrost; r.heater = h.heater; r.capHeater = h.capHeater;
+  r.relay = h.relay;
+  r.heaterOnMs = h.heaterOnMs == ON_MS_NONE ? -1 : (int64_t)h.heaterOnMs;
+  r.capHeaterOnMs = h.capHeaterOnMs == ON_MS_NONE ? -1 : (int64_t)h.capHeaterOnMs;
   r.thick = h.thick; r.cap = h.cap; r.counts = h.counts; r.resl = h.resl;
   r.temp = h.temp; r.chipTemp = h.chipTemp; r.capTemp = h.capTemp;
   return r;
@@ -1384,6 +1464,7 @@ static void srvRound(const SrvCfg& c) {
       serverlink::Batch b;
       b.deviceId = deviceId; b.fw = FW_VERSION; b.boot = bootCount; b.uptimeMs = nowMs; b.timeUtc = now;
       b.clock = clockSourceName(); b.windowS = cfg.windowMs / 1000.0; b.status = true;
+      b.heaterPowerW = heaterPowerW(HEAT_MAIN); b.capHeaterPowerW = heaterPowerW(HEAT_CAP);
       b.rssi = WiFi.RSSI(); b.freeHeap = ESP.getFreeHeap();
       serverlink::BatchWriter w(body, SERVER_BODY_BYTES);
       w.begin(b);
@@ -1567,13 +1648,22 @@ static void stateJson(String& out) {
   lg["capacity_h"] = rnd((double)dataLog.capacityRecords() * cfg.logIntervalS / 3600.0, 1);
   lg["fs_total_bytes"] = (uint64_t)LogFS.totalBytes(); lg["fs_used_bytes"] = (uint64_t)LogFS.usedBytes();
 
-  HeaterNow h; ManualOut hm;
-  heaterSnapshot(h, hm);
-  JsonObject ht = d["heater"].to<JsonObject>();
-  ht["on"] = h.on; ht["enabled"] = HEATER_ENABLED != 0;
-  ht["on_below_c"] = HEATER_ON_BELOW_C; ht["off_above_c"] = HEATER_OFF_ABOVE_C; ht["hard_max_c"] = HEATER_HARD_MAX_C;
-  if (h.tempSeen) ht["temp_c"] = rnd(h.tempC, 2);
-  if (hm.mode) { ht["manual"] = hm.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(hm, now); }
+  const HeaterSnap hs = heaterSnapshot();
+  for (int i = 0; i < HEATERS; i++) {   // "heater" = main PCB, "cap_heater" = capacitive PCB
+    const HeaterDef& hd = HEATER_DEF[i];
+    const HeaterNow& h = hs.now[i];
+    const ManualOut& hm = hs.man[i];
+    JsonObject ht = d[hd.key].to<JsonObject>();
+    ht["fitted"] = heaterFitted(i); ht["on"] = h.on; ht["enabled"] = hd.enabled;
+    ht["on_below_c"] = hd.onBelowC; ht["off_above_c"] = hd.offAboveC; ht["hard_max_c"] = hd.hardMaxC;
+    if (h.tempSeen) ht["temp_c"] = rnd(h.tempC, 2);
+    if (heaterFitted(i)) {   // totals since boot; energy = exact on-time x power
+      ht["on_time_ms"] = h.onMs;
+      ht["power_w"] = hd.powerW;
+      ht["energy_wh"] = rnd((double)h.onMs * hd.powerW / 3.6e6, 6);   // to 1 uWh
+    }
+    if (hm.mode) { ht["manual"] = hm.mode > 0 ? "on" : "off"; ht["manual_left_s"] = manualLeftS(hm, now); }
+  }
   if (!isnan(chipTempC)) d["internal_temp_c"] = rnd(chipTempC, 1);
   const float capT = capTempC;
   if (!isnan(capT)) d["cap_temp_c"] = rnd(capT, 2);
@@ -1854,6 +1944,7 @@ static void relayStream() {
   serverlink::Batch m;
   m.deviceId = deviceId; m.fw = FW_VERSION; m.boot = bootCount; m.uptimeMs = millis(); m.timeUtc = now;
   m.clock = clockSourceName(); m.windowS = cfg.logIntervalS;
+  m.heaterPowerW = heaterPowerW(HEAT_MAIN); m.capHeaterPowerW = heaterPowerW(HEAT_CAP);
   const bool all = web.arg("since") == "all";
   // rly_*: the last row a page has stored (POST /api/phone-relay/ack). A boot counter below it means NVS was erased.
   const bool havePos = !all && prefs.isKey("rly_boot") && prefs.getUInt("rly_boot", 0) <= bootCount;
@@ -2036,12 +2127,13 @@ static void setupWeb() {
     setRelay(d["enabled"].as<bool>());
     sendState();
   });
-  web.on("/api/manual", HTTP_POST, []() {      // {"output": "relay"|"heater", "mode": "auto"|"on"|"off"}
+  web.on("/api/manual", HTTP_POST, []() {      // {"output": "relay"|"heater"|"cap_heater", "mode": "auto"|"on"|"off"}
     if (!authed()) return;
     JsonDocument d;
     if (!bodyJson(d)) return;
-    const char* err = setManual(d["output"] | "", d["mode"] | "");
-    if (err) { web.send(err == ERR_NO_RELAY ? 409 : 400, "text/plain", err); return; }
+    bool notFitted;
+    const char* err = setManual(d["output"] | "", d["mode"] | "", notFitted);
+    if (err) { web.send(notFitted ? 409 : 400, "text/plain", err); return; }
     sendState();
   });
   web.on("/api/restart", HTTP_POST, []() {
@@ -2423,8 +2515,11 @@ void setup() {
     pinMode(PIN_RELAY, OUTPUT);
     digitalWrite(PIN_RELAY, !RELAY_ACTIVE_LEVEL);
   }
-  pinMode(PIN_HEATER, OUTPUT);
-  digitalWrite(PIN_HEATER, !HEATER_ACTIVE_LEVEL);
+  for (int i = 0; i < HEATERS; i++) {
+    if (!heaterFitted(i)) continue;
+    pinMode(HEATER_DEF[i].pin, OUTPUT);
+    digitalWrite(HEATER_DEF[i].pin, !HEATER_DEF[i].activeLevel);
+  }
   sensorMux = xSemaphoreCreateMutex();
   histMux = xSemaphoreCreateMutex();
 
@@ -2439,6 +2534,14 @@ void setup() {
   snprintf(deviceId, sizeof deviceId, "esp32-%012llx", (unsigned long long)ESP.getEfuseMac());
   readChipTemp(millis());
   Console.printf("\n%s fw %s boot #%lu, chip %.1f C\n", deviceId, FW_VERSION, (unsigned long)bootCount, chipTempC);
+  for (int i = 0; i < HEATERS; i++) {   // heater i follows LM75A i
+    if (heaterFitted(i))
+      Console.printf("Output: %s on GPIO%d, thermostat on the %s LM75A%s\n", HEATER_DEF[i].name, HEATER_DEF[i].pin,
+                     i == HEAT_MAIN ? "main PCB" : "sensor board", HEATER_DEF[i].enabled ? "" : " (disabled in config.h)");
+    else Console.printf("Output: %s not fitted (%s -1)\n", HEATER_DEF[i].name, HEATER_DEF[i].pinName);
+  }
+  if (PIN_RELAY >= 0) Console.printf("Output: relay on GPIO%d\n", PIN_RELAY);
+  else Console.println("Output: relay not fitted (PIN_RELAY -1)");
   if (!strcmp(UI_PASS, "change-me-now")) Console.println("WARNING: default UI password, change it in secrets.h");
   restartReport();
 

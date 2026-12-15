@@ -33,6 +33,8 @@
       "description": "Board clock source (clockSourceName()): ntp, manual (set from the page's browser), server (set from a reply's server_time), none. Informational."
     },
     "window_s": { "type": "number", "exclusiveMinimum": 0, "description": "Detection window length (DEFAULT_WINDOW_S = 2) or the data-log interval for relay rows." },
+    "heater_power_w": { "$ref": "#/$defs/power", "description": "Main PCB heater power while on (HEATER_MAIN_POWER_W); null = not fitted (fw >= 0.11.0). Stored with every row of the batch: energy = on-time x power." },
+    "cap_heater_power_w": { "$ref": "#/$defs/power", "description": "Capacitive PCB heater power while on (HEATER_CAP_POWER_W); null = not fitted (fw >= 0.11.0)." },
     "status": {
       "type": "object",
       "description": "Optional health values of the board at sending (live only). Unknown keys are ignored.",
@@ -56,7 +58,14 @@
   ],
   "$defs": {
     "nullable_number": { "type": ["number", "null"] },
+    "power": { "type": ["number", "null"], "minimum": 0, "maximum": 10000, "description": "Watts. The server answers 400 to a value outside 0-10000." },
     "flag": { "enum": [0, 1, false, true, null] },
+    "on_time": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "Milliseconds the heater was on since boot, exact (counted where the pin is switched). The difference of two rows of one boot is the on-time between them, whatever the row interval; times the heater power = energy. null = heater not fitted."
+    },
     "row": {
       "type": "object",
       "required": ["uptime_ms"],
@@ -80,13 +89,17 @@
         "state": { "enum": [0, 1, 2, 3, 4, 5, null], "description": "0 unknown, 1 clear, 2 condensation, 3 frost, 4 ice, 5 melting (docs/outputs.md)." },
         "thickness_mm": { "$ref": "#/$defs/nullable_number" },
         "defrost_request": { "$ref": "#/$defs/flag" },
-        "heater_on": { "$ref": "#/$defs/flag" },
+        "heater_on": { "$ref": "#/$defs/flag", "description": "Main PCB heater as driven at the end of the window; null = not fitted." },
         "cap_delta_pct": { "$ref": "#/$defs/nullable_number" },
         "cap_counts": { "$ref": "#/$defs/nullable_number" },
         "res_log10": { "$ref": "#/$defs/nullable_number" },
         "temp_c": { "$ref": "#/$defs/nullable_number", "description": "Main PCB LM75A." },
         "chip_temp_c": { "$ref": "#/$defs/nullable_number", "description": "ESP32-S3 on-die sensor (SoC)." },
-        "cap_temp_c": { "$ref": "#/$defs/nullable_number", "description": "Sensor-board LM75A (Capacitive temperature)." }
+        "cap_temp_c": { "$ref": "#/$defs/nullable_number", "description": "Sensor-board LM75A (Capacitive temperature)." },
+        "cap_heater_on": { "$ref": "#/$defs/flag", "description": "Capacitive PCB heater as driven; null = not fitted (fw >= 0.11.0)." },
+        "relay_on": { "$ref": "#/$defs/flag", "description": "Defrost-request relay as driven (1 = closed); null = not fitted (fw >= 0.11.0)." },
+        "heater_on_time_ms": { "$ref": "#/$defs/on_time", "description": "Main PCB heater: total on-time since boot (fw >= 0.11.0)." },
+        "cap_heater_on_time_ms": { "$ref": "#/$defs/on_time", "description": "Capacitive PCB heater: total on-time since boot (fw >= 0.11.0)." }
       }
     }
   }
