@@ -137,7 +137,7 @@ LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a s
 | Signal | GPIO | Connector / use |
 |---|---:|---|
 | Wire SDA / SCL | 2 / 1 | U5 LM75A, J2 pins 6 / 4 (unused) |
-| Resistive board Out / Signal 1, 2, 3 | not set (-1) | `PIN_RES_ADC` (ADC1 pin, e.g. GPIO3) / `PIN_RES_SIGNAL_10K`, `_100K`, `_1M`: placeholders |
+| Resistive board Out / Signal 1, 2, 3 | 3 / 39, 40, 41 | `PIN_RES_ADC` (J6 pin 1, ADC1_CH2) / `PIN_RES_SIGNAL_10K`, `_100K`, `_1M` (DevKit right header, LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
 | Main PCB heater | -1 (36) | `PIN_HEATER_MAIN`, not defined yet. GPIO36 on the current PCB: active-HIGH BS107 gate, R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |

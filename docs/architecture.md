@@ -30,7 +30,7 @@ polls STATUS and disables INTB because its polarity is not confirmed.
 | Bus / signal | GPIO | Device or purpose |
 |---|---:|---|
 | Wire SDA / SCL | 2 / 1 | LM75A `0x48` (U5); J2 (old MCP3426 board) unused |
-| Resistive board | -1 (TODO) | `PIN_RES_ADC` (Out), `PIN_RES_SIGNAL_10K/_100K/_1M` (LOW = pull-up on) |
+| Resistive board | 3 / 39, 40, 41 | `PIN_RES_ADC` (Out, J6 pin 1, ADC1_CH2), `PIN_RES_SIGNAL_10K/_100K/_1M` (LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
 | Main PCB heater | -1 | `PIN_HEATER_MAIN`, not defined yet (36 = BS107 driver on the current PCB); thermostat on the main-board LM75A |
@@ -90,7 +90,7 @@ that is open circuit (dry, not a health fault). The design curves' 100 MOhm at 3
 reads fail while WiFi runs.
 
 ## Hardware TODOs
-- Wire the resistive board and set `PIN_RES_ADC` (an ADC1 pin) and `PIN_RES_SIGNAL_*` in `config.h` (all -1 now).
+- Wire the resistive board: Out -> GPIO3 (J6 pin 1), Signal 1/2/3 (10k/100k/1M) -> GPIO39/40/41.
 - Measure the board 3.3 V supply and replace the nominal `RES_VDD_V` value.
 - Check known resistors (1k, 47k, 470k, 4.7M) and set `RES_OFFSET_V`; on the chart, check the three range lines agree.
 - Measure the FDC2214 tank inductor/capacitor, the electrode's actual channel, and the dependent RCOUNT, SETTLECOUNT, clock-divider and drive-current values. Current values in `config.h` are first estimates (L 18.5 uH, C 39 pF); confirm the drive amplitude (1.2-1.8 Vpk) on a scope.

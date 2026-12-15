@@ -494,7 +494,7 @@ The native USB port is unusable on this board (GPIO19/20 are driven by the J3 bu
 - Thickness (`mm_per_pct`) and all thresholds are placeholders until calibrated on real data.
 - FDC2214 reference clock (43.4 MHz) is above the datasheet limit for single-channel mode; a candidate setting is
   in the TODO in `config.h`, waiting for the measured tank frequency.
-- Resistive board: pins not chosen yet (`PIN_RES_*` = -1, resistance "not configured"); the 3.3 V supply
+- Resistive board: pins set (ADC GPIO3, Signals GPIO39/40/41) but not wired/tested yet; the 3.3 V supply
   (`RES_VDD_V`) and offset are unmeasured; check with known resistors once wired.
 - No relay on this board; the LED colours are not tuned by eye yet; MQTT has no LED or upload-status fields.
 - The data-server upload has not run on the board yet: check the `[server] upload task: N bytes stack left, heap ...`

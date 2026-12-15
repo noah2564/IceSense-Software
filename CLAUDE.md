@@ -39,9 +39,10 @@
   channels and `res-2` were removed. New board: sensor Sens -> GND; pull-ups 10k/100k/1M from +3V3 via BS250
   P-MOSFETs; LM339 compares Signal/2 against SET 1.0 V, so **Signal LOW = pull-up ON** (floating = LOW = on, so
   `resPinsInit()` is the first call in setup()). MCP6002 follower -> "Out" -> ESP32 ADC (`analogReadMilliVolts`, 12 dB).
-- Pins `PIN_RES_ADC`, `PIN_RES_SIGNAL_10K/_100K/_1M` are -1 placeholders (user: wiring not decided, ADC maybe GPIO19;
-  advise an ADC1 pin, e.g. GPIO3 on J6: ADC2 = GPIO11..20 fails while WiFi runs). With -1: boot line "not
-  configured", `/api/raw` res error, health degraded, LED 2 yellow.
+- Pins (user, 2026-12-15, feat/res-pins): `PIN_RES_ADC` 3 (J6 pin 1 / DevKit left pin 13, ADC1_CH2),
+  `PIN_RES_SIGNAL_10K/_100K/_1M` 39/40/41 (DevKit right header). ADC must be ADC1 (ADC2 = GPIO11..20 fails while
+  WiFi runs; the right header has no free ADC1 pin). Any pin -1: boot line "not configured", `/api/raw` res error,
+  health degraded, LED 2 yellow.
 - `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`). User's design
   (2026-12-15): every reading scans all 3 pull-ups (on, `RES_SETTLE_MS` 10, read), saves them, picks the best and
   averages `RES_FINAL_READS` (4) more reads on it. Best = reading closest to Vcc/2 (`bestRange`; flips at 31.6 k / 316 k =
@@ -57,9 +58,9 @@
   `Hist.scan[]` int16 log10 x 1000 to save RAM; `csvRow(h, .., scan=true)`). Data log, upload, server, MQTT unchanged.
   Page: chosen = wide translucent band (`chart(..., mw=7)`), ranges thin on top (10k solid, 100k dashed, 1M dotted, so
   overlapping lines stay visible). Simulator rounds each range to 1 mV, like the ADC.
-- Host check: `run.sh` sets the pins (3, 8/9/10) and `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
+- Host check: `run.sh` uses config.h's pins (3, 39/40/41) and sets `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
   and broke the exact upload back-off checks); Arduino.h stub keeps `g_pin_level[]`, harness `fakeResAdc()` = divider.
-- Open: wire it, set pins, measure +3V3 (`RES_VDD_V`) and `RES_OFFSET_V` with known resistors.
+- Open: wire it, measure +3V3 (`RES_VDD_V`) and `RES_OFFSET_V` with known resistors.
 
 ## Data log (feat/device-logging)
 - `lib/datalog` + `logWindow()` in main.cpp; settings in NVS keys `log_en`, `log_int`, `log_ret_h`. Custom partition

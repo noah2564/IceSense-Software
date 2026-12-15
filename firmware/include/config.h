@@ -23,7 +23,7 @@
 //      Only +5V is supplied: the sensor board must regulate its own 3.3 V (FDC2214 VDD max 3.6 V).
 //   J2 I2C (was the MCP3426 resistive board, no longer used): 1 +3V3, 2 +3V3, 3 GND, 4 GPIO1 (SCL), 5 GND, 6 GPIO2 (SDA), 7 +3V3, 8 GND
 //   J3 ADC: 2 -> U4B buffer -> GPIO19, 4 -> U4A buffer -> GPIO20, 6/8 +3V3, 5/7 +5V, 1/3 GND
-//   J6 screw terminal: 1 GPIO3, 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
+//   J6 screw terminal: 1 GPIO3 (resistive board ADC), 2 GND, 3 Vin (board supply; U2 -> +3V3 at ~3.36 V, U3 -> +5V at ~5.2 V)
 //   J7 test pad on the main PCB heater MOSFET drain.
 // =====================================================================================================
 #define PIN_I2C_A_SDA       2   // Wire:  U5 LM75A + J2 pin 6
@@ -72,7 +72,7 @@
 // unreliable while WiFi runs. Keep J3 inputs <= 3.3 V: the +5V buffer can push more into the ESP32.
 #define PIN_ESP_ADC_J3_2   19   // J3 pin 2 -> U4B (pins 5/6/7) -> GPIO19 (USB D-, ADC2_CH8)
 #define PIN_ESP_ADC_J3_4   20   // J3 pin 4 -> U4A (pins 3/2/1) -> GPIO20 (USB D+, ADC2_CH9)
-#define PIN_SPARE_J6        3   // J6 pin 1. Strapping pin (JTAG source select); sits next to Vin
+// J6 pin 1 = GPIO3 = PIN_RES_ADC (resistive board Out), see below.
 
 // =====================================================================================================
 // I2C: two buses at 400 kHz, external pull-ups fitted on both (user, 2026-12-09).
@@ -157,20 +157,22 @@
 // A floating Signal reads LOW (R13/R15/R17 to GND), so until setup() drives the pins all three pull-ups are on.
 // The firmware drives at most one LOW. Logic: lib/resrange.
 // =====================================================================================================
-// TODO: placeholders, wiring not decided yet (user, 2026-12-14). -1 = not connected: resistance then reports
-// "not configured" (health degraded). The ADC pin should be ADC1 (GPIO1..10): ADC2 pins (GPIO11..20, incl. the
-// J3 inputs GPIO19/20) share the radio and fail reads while WiFi runs. GPIO3 (J6, ADC1_CH2) is free.
+// Pins chosen by the user (2026-12-15). -1 = not connected: resistance then reports "not configured".
+// The ADC pin must be ADC1 (GPIO1..10): ADC2 pins (GPIO11..20, incl. the J3 inputs GPIO19/20) share the radio and
+// fail reads while WiFi runs. GPIO3 = ADC1_CH2 on J6 pin 1 / DevKit left header pin 13 (strapping pin for the JTAG
+// source, only read with an eFuse burned: fine as an input). The Signal pins are plain outputs on the DevKit right
+// header (pins 9/8/7): GPIO39..41 are MTCK/MTDO/MTDI only when pad JTAG is used, which this firmware does not.
 #ifndef PIN_RES_ADC
-#define PIN_RES_ADC        -1   // "Out" (J4 pin 2)
+#define PIN_RES_ADC         3   // "Out" (J4 pin 2) -> GPIO3 (J6 pin 1, ADC1_CH2)
 #endif
 #ifndef PIN_RES_SIGNAL_10K
-#define PIN_RES_SIGNAL_10K -1   // Signal 1 (J3 pin 1): LOW = 10k pull-up on
+#define PIN_RES_SIGNAL_10K 39   // Signal 1 (J3 pin 1): LOW = 10k pull-up on
 #endif
 #ifndef PIN_RES_SIGNAL_100K
-#define PIN_RES_SIGNAL_100K -1  // Signal 2 (J3 pin 2): LOW = 100k pull-up on
+#define PIN_RES_SIGNAL_100K 40  // Signal 2 (J3 pin 2): LOW = 100k pull-up on
 #endif
 #ifndef PIN_RES_SIGNAL_1M
-#define PIN_RES_SIGNAL_1M  -1   // Signal 3 (J4 pin 1): LOW = 1M pull-up on
+#define PIN_RES_SIGNAL_1M  41   // Signal 3 (J4 pin 1): LOW = 1M pull-up on
 #endif
 
 #define RES_PULLUP_OHMS    {10.0e3, 100.0e3, 1.0e6}   // R1, R2, R3 (same order as the Signal pins)

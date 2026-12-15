@@ -44,8 +44,8 @@ footer{margin-top:6pt;border-top:.6pt solid #ccc;padding-top:3pt;font-size:7.3pt
     <tr><td>MCU</td><td>ESP32-S3-DevKitC-1 v1.1, N8R8. <b>PSRAM must stay off</b>: heater driver on GPIO36 (octal-PSRAM pin), build fails if <code>BOARD_HAS_PSRAM</code>.</td></tr>
     <tr><td>USB</td><td>Flash and monitor on the <b>UART</b> port only. The native USB port (GPIO19/20) is driven by the J3 buffers.</td></tr>
     <tr><td>J1 sensor board</td><td>Wire1 (SDA 6 / SCL 5): FDC2214 <code>0x2B</code> (capacitive), LM75A <code>0x48</code>; FDC SD = GPIO4</td></tr>
-    <tr><td>Main / J2</td><td>Wire (SDA 2 / SCL 1): LM75A <code>0x48</code>; J2 unused. Resistive 10k/100k/1M board: Out &rarr; ADC, Signal LOW = pull-up on (<code>PIN_RES_*</code>)</td></tr>
-    <tr><td>J6 supply</td><td>1 GPIO3 (spare) &middot; 2 GND &middot; 3 Vin</td></tr>
+    <tr><td>Main / J2</td><td>Wire (SDA 2 / SCL 1): LM75A <code>0x48</code>; J2 unused. Resistive 10k/100k/1M board: Out GPIO3, Signal 10k/100k/1M GPIO39/40/41 (LOW = on)</td></tr>
+    <tr><td>J6 supply</td><td>1 GPIO3 (resistive Out) &middot; 2 GND &middot; 3 Vin</td></tr>
     <tr><td>Outputs</td><td>Heaters main / cap PCB (own LM75A each) and relay: pins -1, not defined yet; status LED GPIO38</td></tr>
   </table>
   <p>Addresses are fixed (no scan); both I<sup>2</sup>C buses run at 400 kHz. Every pin lives in one block in <code>config.h</code>.</p>
