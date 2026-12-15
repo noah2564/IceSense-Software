@@ -3,7 +3,7 @@
 ```
  ESP32-S3-DevKitC-1-N8R8 (works alone)             laptop, research phase only
  sensor task (core 1): Wire LM75A + MCP3426,       lab/logger.py   MQTT -> CSV + JSONL (schema-validated)
-   Wire1 FDC2214, heater -> window (2 s) -> queue   lab/replay.py   re-run algorithm/icedetect.py on recorded data,
+   Wire1 FDC2214, heater -> window (5 s) -> queue   lab/replay.py   re-run algorithm/icedetect.py on recorded data,
  main loop: icedetect -> state, thickness,                          fit mm_per_pct from reference measurements
    defrost request -> relay (default off)                  |
    web page + API (LittleFS gz, basic auth)       tune in Python, regenerate algorithm/testvectors.csv,

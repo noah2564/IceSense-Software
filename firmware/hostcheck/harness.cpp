@@ -112,6 +112,9 @@ int main() {
   LittleFS.files["/login.html.gz"] = "<gz-login>";
   LogFS.dirs.insert(CONSOLE_DIR);                                                   // console files of earlier boots
   for (int b = 2; b <= 5; b++) LogFS.files[std::string(CONSOLE_DIR "/") + std::to_string(b) + ".txt"] = "old boot\n";
+#ifdef HC_SRV_DEFAULTS
+  prefs.putUInt("winms", 2000);   // old key: every board that saved settings holds the former 2 s default there
+#endif
   setup();
   if (!dnsServer.started || dnsServer.port != 53 || dnsServer.domain != "*" ||
       dnsServer.address.bytes[0] != 192 || dnsServer.address.bytes[1] != 168 ||
@@ -147,6 +150,11 @@ int main() {
       g_millis += 10;
       loop();
     }
+    // 5 s default window (DEFAULT_WINDOW_S not overridden in this build), old "winms" ignored: 40 s = 8 windows
+    const bool win5 = cfg.windowMs == 5000 && gWindowMs == 5000 && histSeq >= 7 && histSeq <= 8;
+    if (!win5) fprintf(stderr, "defaults: window %lu ms, %lu windows in 40 s (want 5000 ms, 8)\n",
+                       (unsigned long)cfg.windowMs, (unsigned long)histSeq);
+    ok = ok && win5;
     const bool sent = !g_http.log.empty() && g_http.log[0].ms >= SERVER_INTERVAL_DEFAULT_S * 1000UL &&
                       g_http.log[0].url == "https://data.example.com/icesense/api/ingest.php" &&
                       g_http.log[0].headers["Authorization"] == std::string("Bearer ") + SERVER_TOKEN;

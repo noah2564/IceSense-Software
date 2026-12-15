@@ -18,13 +18,15 @@ build() {   # build <output> <extra -D flags...>
     ../lib/mcp3426/mcp3426.cpp ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp ../lib/statusled/statusled.cpp ../lib/serverlink/serverlink.cpp -o "$out"
 }
 pids=()
-for MQ in 1 0; do build .harness$MQ -DMQTT_ENABLED=$MQ -DSERVER_UPLOAD_ENABLED=$MQ & pids+=($!); done
-# data-server defaults from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
+# The frost/defrost scenario and check_out.py are timed in 2 s windows, so these two keep the former window.
+for MQ in 1 0; do build .harness$MQ -DMQTT_ENABLED=$MQ -DSERVER_UPLOAD_ENABLED=$MQ -DDEFAULT_WINDOW_S=2 & pids+=($!); done
+# data-server defaults (and the real 5 s default window, old NVS "winms" ignored) from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \
   '-DSERVER_URL="https://data.example.com/icesense/"' '-DSERVER_TOKEN="AT-defaults0123456789abcdef"' & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 ./.harness0 > /dev/null 2> err0.log      # same firmware with MQTT and the server upload compiled out must also build and run
 if ./.harness2 > /dev/null 2> err2.log; then echo "ok   data server settings from secrets.h: upload on from boot, page settings win, \"Use firmware defaults\" restores them"
+  echo "ok   default window 5 s, old NVS winms (2 s) ignored"
 else grep "^defaults" err2.log; echo "FAIL data server settings from secrets.h"; exit 1; fi
 ./.harness1 > out.tsv 2> err.log         # last: its http.tsv, upload.jsonl and relay.txt are the ones checked
 python3 check_out.py

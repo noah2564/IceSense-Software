@@ -41,9 +41,11 @@
 - Changing a partition's size under an existing LittleFS makes esp_littlefs assert at mount (it can grow,
   not shrink) -> boot loop. `dropOversizedFs()` + `lib/lfsguard` read the superblock and erase it first, so the
   partition gets formatted (content lost). Seen on the board after the logfs/spiffs split (1248 > 1184 blocks).
-- Default interval 5 s (`LOG_DEFAULT_INTERVAL_S`, user 2026-12-14; was 60). `markPeriodic()` takes the window's time,
-  so with 2 s windows rows land every 6 s, and ~3 days fill `logfs` before the 7-day retention: the free-flash trim
-  is the normal path now. NVS `log_int` wins: boards that ever saved settings keep their stored interval.
+- Window 5 s (`DEFAULT_WINDOW_S`, user 2026-12-15; was 2 s): a window = mean of its 10 Hz samples, so each log row
+  (still every 60 s) is a 5 s average; detection, charts, upload and MQTT run on 5 s steps too (confirm_windows 2 =
+  10 s). NVS key moved `winms` -> `win_ms`: every settings save had stored 2000 in `winms`, and the page has no window
+  field. Host check: .harness0/1 build with `-DDEFAULT_WINDOW_S=2` (scenario timed in 2 s windows); .harness2 runs
+  the 5 s default and checks the old key is ignored.
 - Simulator mirrors `/api/log*` and `/api/time` in memory; keep firmware, simulator and `tests/test_simulator.py` in step.
 - Host stubs: `stubs/FS.h` is an in-memory filesystem; `settimeofday` is renamed in `stubs/Arduino.h` so tests never
   touch the PC clock.
@@ -136,7 +138,7 @@
 
 ## Chart time axis (feat/chart-time-axis)
 - Charts show a fixed window (select: 5 / 15 / 30 min, default 5, saved in localStorage `icsWin`) ending at the newest
-  row; the CSV still has the full HISTORY_LEN (30 min). X ticks are browser clock time (HH:MM, newest row = now),
+  row; the CSV still has the full HISTORY_LEN (75 min at 5 s windows). X ticks are browser clock time (HH:MM, newest row = now),
   every 1 / 3 / 5 min; lines are clipped to the plot area.
 
 ## Review cleanup (refactor/review-cleanup, 2026-12-10)
@@ -231,7 +233,7 @@
   Herd's `php -S` ignores PHP_CLI_SERVER_WORKERS, so HTTP tests are always serial). DB errors -> JSON 503.
 - `require_api_token()` accepts a valid token before the per-IP block (boards behind one NAT); only failures get 429.
   Same change in the template (`feat/api-tokens`). `rejected_reasons` is always a JSON object (`(object)`).
-- Size: ~203 B per reading = ~8.7 MB per board per day at 2 s windows (measured).
+- Size: ~203 B per reading = ~8.7 MB per board per day at 2 s windows (measured), ~3.5 MB at the 5 s default.
 - Relay: line = HMAC-SHA256(key = sha256(token) raw, msg = exact JSON bytes) + " " + JSON. Server verifies with the
   stored token hash. Bad signatures = ONE `login_fail` (type relay) per request (rate limit 5/15 min per IP also
   locks the web login), so senders must stop on 401; per-line `status` in the reply. import.js stops on it.
@@ -258,7 +260,7 @@
   main.cpp section "data server upload" behind `SERVER_UPLOAD_ENABLED` (config_advanced.h, default 1, `SERVER_*`).
 - Task "upload" on core 0, prio 1, 10 kB stack, NOT on the task watchdog (every call has a timeout); `srvStep()` every
   200 ms (the host check calls it directly). Rows come straight from the hist ring (`histMux`, `histSeq`, `Hist.trig`);
-  `srvNextSeq` = first window not accepted; windows that leave the 30 min ring = `lost_rows` (not while upload is off).
+  `srvNextSeq` = first window not accepted; windows that leave the 75 min ring = `lost_rows` (not while upload is off).
 - NVS `srv_en`, `srv_ins`, `srv_int`, `srv_url`, `srv_tok` (token never printed or returned: `token_set` only),
   `rly_boot`/`rly_up` (phone-relay position). Saving settings = kick: fresh retry state, send now.
 - secrets.h `SERVER_URL`/`SERVER_TOKEN`/`SERVER_UPLOAD_ON` (user, 2026-12-14; `#ifndef` fallbacks in main.cpp, so old

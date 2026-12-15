@@ -29,7 +29,7 @@
 // ---- Sensor task internals
 #define ROLL_LEN                  20      // most recent raw samples kept for baseline capture (~2 s)
 #define BASELINE_MIN_SAMPLES      10
-#define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~1 min at 2 s; a long
+#define WIN_QUEUE_LEN             32      // finished windows waiting for the main loop (~2.5 min at 5 s; a long
                                           // log download blocks the loop, the sensor task keeps measuring)
 #define SENSOR_TASK_STACK_BYTES   6144    // sensor task: I2C drivers, heater, console printf buffers
 #define CHIP_TEMP_INTERVAL_MS     1000UL  // ESP32 on-die temperature sensor read interval (internal_temp_c)
@@ -55,7 +55,7 @@
 #define CONSOLE_FLUSH_MS          2000UL  // how often new output is appended to the file
 
 // ---- Technician web page and login
-#define HISTORY_LEN               900     // windows kept in RAM for the charts / CSV (30 min at 2 s)
+#define HISTORY_LEN               900     // windows kept in RAM for the charts / CSV (75 min at 5 s)
 #define SESSION_SLOTS             4       // browsers that can stay logged in at once (phone, laptop, ...)
 #define SESSION_DAYS              7       // login cookie lifetime; a reboot logs everyone out
 #define LOGIN_MAX_FAILS           5       // wrong passwords in a row before a short lockout
@@ -91,8 +91,8 @@
 #define LOG_MOUNT_PATH            "/logfs"
 #define LOG_DIR                   "/log"
 #define LOG_DEFAULT_ENABLED       1
-#define LOG_DEFAULT_INTERVAL_S    5       // 2..3600 s; at 2 s windows 5 s gives a row every 6 s (rounded up, see above)
-#define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full (at 5 s: ~3 days)
+#define LOG_DEFAULT_INTERVAL_S    60      // 2..3600 s
+#define LOG_DEFAULT_RETENTION_H   168     // 1..8784 h; the log also stops growing when flash is full
 #define LOG_FS_RESERVE_BYTES      (64UL * 1024UL)  // kept free on the log partition for LittleFS itself (and console files)
 // Columns of one window, shared by the data log and the chart history (/api/history.csv).
 #define CSV_ROW_HEADER "state,state_name,thickness_mm,defrost_request,heater_on,cap_delta_pct,cap_counts," \

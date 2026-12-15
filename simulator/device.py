@@ -106,7 +106,7 @@ CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": 
 
 
 class VirtualDevice:
-    def __init__(self, device_id="sim-001", cycle_s=600.0, window_s=2.0, speed=1.0, seed=1,
+    def __init__(self, device_id="sim-001", cycle_s=600.0, window_s=5.0, speed=1.0, seed=1,
                  auto_baseline=True, state_file=None):
         self.device_id = device_id
         self.cycle_s = cycle_s
@@ -125,7 +125,7 @@ class VirtualDevice:
         self.manual = {"relay": None, "heater": None}   # (mode, until uptime_s); RAM only, like the firmware
         self.history = collections.deque(maxlen=HISTORY_LEN)
         self.last = None
-        self.log_enabled, self.log_interval_s, self.log_retention_h = True, 5, 168
+        self.log_enabled, self.log_interval_s, self.log_retention_h = True, 60, 168
         self.log = collections.deque()
         self._log_boot_pending = True
         self._log_last_periodic = None
@@ -168,7 +168,7 @@ class VirtualDevice:
         self.boot_count = int(d.get("boot_count", 0)) + 1
         lg = d.get("log", {})
         self.log_enabled = bool(lg.get("enabled", True))
-        self.log_interval_s = int(lg.get("interval_s", 5))
+        self.log_interval_s = int(lg.get("interval_s", 60))
         self.log_retention_h = int(lg.get("retention_h", 168))
         net = d.get("net", {})
         self.sta_ssid, self.sta_pass = net.get("ssid", ""), net.get("pass", "")

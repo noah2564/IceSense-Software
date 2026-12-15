@@ -226,7 +226,7 @@ details.help p{margin:8px 0 2px}
   </div>
   <div class="btns"><button class="primary" id="bSrvSave">Save</button><button id="bSrvTest">Test connection</button><button id="bSrvDef">Use firmware defaults</button></div>
   <div class="msg" id="srvMsg"></div>
-  <details class="help"><summary>How the upload works</summary>The device sends every measurement window to the IceSense data server over HTTPS, collected into one request every few seconds. Create an API token on the server's admin page and paste it here: the device keeps it and never shows it again. Without internet the windows wait on the device for up to 30 minutes; older ones are lost (the phone relay below can carry the data log instead). The certificate check uses the public certificate authorities built into the firmware; switch it off only for a test server with a self-made certificate.<p>Settings saved here stay on the device, also through firmware updates, and win over the server address and token built into the firmware (if any). <b>Use firmware defaults</b> forgets the saved settings and goes back to the built-in ones; WiFi, baseline and the data log are kept.</p></details>
+  <details class="help"><summary>How the upload works</summary>The device sends every measurement window to the IceSense data server over HTTPS, collected into one request every few seconds. Create an API token on the server's admin page and paste it here: the device keeps it and never shows it again. Without internet the windows wait on the device for up to 75 minutes; older ones are lost (the phone relay below can carry the data log instead). The certificate check uses the public certificate authorities built into the firmware; switch it off only for a test server with a self-made certificate.<p>Settings saved here stay on the device, also through firmware updates, and win over the server address and token built into the firmware (if any). <b>Use firmware defaults</b> forgets the saved settings and goes back to the built-in ones; WiFi, baseline and the data log are kept.</p></details>
 </section>
 
 <section class="card">
@@ -449,7 +449,7 @@ function renderSrv(v){
     if(v.queued_rows>1)t.push(n(v.queued_rows)+" waiting on the device");
     if(v.sent_rows)t.push(n(v.sent_rows)+" sent since the restart");
   }
-  if(v.lost_rows){t.push(n(v.lost_rows)+" lost (older than 30 min, or refused by the server)");if(cls==="mut")cls="warn";}
+  if(v.lost_rows){t.push(n(v.lost_rows)+" lost (older than 75 min, or refused by the server)");if(cls==="mut")cls="warn";}
   if(v.insecure)t.push("server certificate NOT checked");
   if(v.firmware_defaults&&(v.url||v.token_set))t.push("settings built into the firmware");
   $("bSrvDef").disabled=!!v.firmware_defaults;
@@ -798,7 +798,7 @@ function chart(cv,rows,key,label,color,fixed,ex=[],win=300){
   g.restore();
 }
 // rows cache: full CSV first, then only rows newer than the last one (?since=); refetched after a reboot
-const HIST_MAX=900;   // = the device's history (30 min of 2 s windows)
+const HIST_MAX=900;   // = the device's history (75 min of 5 s windows)
 let hist=[],histBoot=null,histBusy=false;
 async function fetchHist(){
   if(histBusy)return;histBusy=true;
