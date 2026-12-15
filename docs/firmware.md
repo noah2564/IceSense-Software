@@ -407,7 +407,7 @@ messages wait in RAM while offline.
 ### Outputs on the board
 
 - **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; GPIO17) and capacitive
-  PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; GPIO18), both active low (HIGH = off; **held off for now** by `HEATER_FORCE_OFF 1` in `config.h`; setup()
+  PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; GPIO18), both active low (HIGH = off; setup()
   writes HIGH before `pinMode(OUTPUT)`, a driver pull-up covers reset/boot), 48 W each (estimate). Each: on at ≤ 5 °C, off at ≥ 8 °C,
   minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
   reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
