@@ -94,15 +94,27 @@
 // Each heater is a thermostat (lib/heater) on its own PCB's LM75A:
 //   main PCB heater (PIN_HEATER_MAIN, data heater_on)       <- main-board LM75A (Wire, temp_c)
 //   capacitive PCB heater (PIN_HEATER_CAP, cap_heater_on)   <- sensor-board LM75A (Wire1, cap_temp_c)
-// TODO: placeholders, choose your own
+// Heat each board to 35 C (user, 2026-12-15): off at >= 35 C, on again below 32 C; always off at >= 40 C (safety).
 #define HEATER_MAIN_ENABLED       1
-#define HEATER_MAIN_ON_BELOW_C    5.0
-#define HEATER_MAIN_OFF_ABOVE_C   8.0
-#define HEATER_MAIN_HARD_MAX_C    35.0
+#ifndef HEATER_MAIN_ON_BELOW_C
+#define HEATER_MAIN_ON_BELOW_C    32.0
+#endif
+#ifndef HEATER_MAIN_OFF_ABOVE_C
+#define HEATER_MAIN_OFF_ABOVE_C   35.0
+#endif
+#ifndef HEATER_MAIN_HARD_MAX_C
+#define HEATER_MAIN_HARD_MAX_C    40.0
+#endif
 #define HEATER_CAP_ENABLED        1
-#define HEATER_CAP_ON_BELOW_C     5.0
-#define HEATER_CAP_OFF_ABOVE_C    8.0
-#define HEATER_CAP_HARD_MAX_C     35.0
+#ifndef HEATER_CAP_ON_BELOW_C
+#define HEATER_CAP_ON_BELOW_C     32.0
+#endif
+#ifndef HEATER_CAP_OFF_ABOVE_C
+#define HEATER_CAP_OFF_ABOVE_C    35.0
+#endif
+#ifndef HEATER_CAP_HARD_MAX_C
+#define HEATER_CAP_HARD_MAX_C     40.0
+#endif
 // Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
 // the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
 #ifndef HEATER_MAIN_POWER_W

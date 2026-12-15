@@ -408,8 +408,8 @@ messages wait in RAM while offline.
 
 - **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; GPIO17) and capacitive
   PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; GPIO18), both active low (HIGH = off; setup()
-  writes HIGH before `pinMode(OUTPUT)`, a driver pull-up covers reset/boot), 48 W each (estimate). Each: on at ≤ 5 °C, off at ≥ 8 °C,
-  minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
+  writes HIGH before `pinMode(OUTPUT)`, a driver pull-up covers reset/boot), 48 W each (estimate). Each: on below 32 °C, off at ≥ 35 °C,
+  minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 40 °C or when its last good
   reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
   (`heaterApply()` adds `now - last switch` while on). Energy = on-time × `HEATER_*_POWER_W` (W while on; the build
   stops if a fitted heater has none): `/api/state` `power_w` + `energy_wh`, the page's heater energy chart (since boot,
@@ -417,7 +417,7 @@ messages wait in RAM while offline.
 - **Relay** (defrost request): code exists, but this board has none (`PIN_RELAY -1`). Disabled by default even when
   fitted; the technician enables it.
 - **Output test** (Diagnostics): forces either heater or the relay on/off for 10 min, RAM only (409 when the pin is
-  -1). A forced-on heater still obeys the 35 °C limit and the stale-reading rule.
+  -1). A forced-on heater still obeys the 40 °C limit and the stale-reading rule.
 
 ## 9. Safety nets
 

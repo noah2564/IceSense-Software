@@ -10,6 +10,8 @@
   was wrong; never bring it back, the user does not want GPIO36). Heaters on the DevKit left header (user, 2026-12-15): GPIO17 main,
   GPIO18 capacitive, ACTIVE LOW (user: HIGH = off). setup() writes the off level BEFORE pinMode(OUTPUT) (an output
   starts LOW = on); host check stub records `levelAtOutput` and fails on an on-glitch. Driver needs a pull-up.
+  Thermostat (user, 2026-12-15: "turn off at 35 C"): on below 32, off at >= 35, hard max 40 (`#ifndef`; .harness1
+  builds with the old 5/8/35 because its scenario is timed on them). HEATER_FORCE_OFF was added and reverted the same day.
   Powers `HEATER_*_POWER_W` 48 W each (user: "around 24 V and 2 A", my reading = per heater, not measured).
   `config.h` keeps a generic `#error` for a heater pin on GPIO33-37 (octal PSRAM) with `BOARD_HAS_PSRAM`.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,

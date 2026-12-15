@@ -70,7 +70,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
 
   <h2>Where settings live</h2>
   <table>
-    <tr><td><code>config.h</code></td><td>pins, I<sup>2</sup>C addresses, heaters (5/8/35 &deg;C), sampling, resistive pins/thresholds, FDC2214 tuning, version</td></tr>
+    <tr><td><code>config.h</code></td><td>pins, I<sup>2</sup>C addresses, heaters (32/35/40 &deg;C), sampling, resistive pins/thresholds, FDC2214 tuning, version</td></tr>
     <tr><td><code>config_advanced.h</code></td><td>chip constants, protocol, console, web/login, WiFi, log, MQTT, status LED timing</td></tr>
     <tr><td><code>secrets.h</code></td><td>passwords, default WiFi and data server, MQTT on/off and broker, <code>SKIP_LOGIN</code> (git-ignored)</td></tr>
     <tr><td>NVS (web page)</td><td>baseline, detection parameters, relay enable, WiFi + <code>.local</code> name, data log, LED mode, console saving</td></tr>
@@ -109,7 +109,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
       <i>ok</i>/<i>failed: reason</i> line per sensor. Opt-in saving to flash for runs you cannot watch.</li>
     <li><b>Diagnostics &rsaquo; Raw readings</b> (0.5 s): latest sample of each chip, FDC code / frequency / STATUS
       (green ok, red watchdog, orange amplitude), resistance volts / range / ohm / 3-range scan.</li>
-    <li><b>Output test</b>: a heater / the relay for 10 min (RAM; 35 &deg;C max kept). <b>Energy</b> = on-time &times; <code>HEATER_*_POWER_W</code>.</li>
+    <li><b>Output test</b>: a heater / the relay for 10 min (RAM; 40 &deg;C max kept). <b>Energy</b> = on-time &times; <code>HEATER_*_POWER_W</code>.</li>
     <li><b>Data</b>: <code>/api/history.csv</code> (75 min, the charts), <code>/api/log.csv</code> (days, survives power cuts); same columns.
       <b>Data server</b>: HTTPS upload task (core 0, back-off &le; 5 min, 75 min buffer), console <code>[server]</code>.</li>
     <li><b>Self-restart</b>: task watchdog (<code>WDT_TIMEOUT_S</code> 60 s) on loop() and the sensor task, plus low free heap
