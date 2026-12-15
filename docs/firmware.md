@@ -1,7 +1,7 @@
 # ICE-SENSE firmware: how it works
 
 A self-contained overview of the ESP32-S3 firmware in `firmware/`: what it does, where each part lives, and how the
-pieces run together. Written for firmware version 0.12.1 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
+pieces run together. Written for firmware version 0.12.2 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
 The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid preview extension.
 
 ## 1. What it does, in one paragraph
