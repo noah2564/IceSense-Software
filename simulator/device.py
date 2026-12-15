@@ -105,6 +105,21 @@ CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": 
                "res_log10": "{:.4f}", "temp_c": "{:.2f}", "chip_temp_c": "{:.1f}", "cap_temp_c": "{:.2f}"}
 
 
+
+# Auto-ranging resistance board (firmware lib/resrange, config.h RES_*): pull-up and ADC voltage for a sensor value.
+RES_PULLUPS = (10e3, 100e3, 1e6)
+RES_VDD_V, RES_UP_V, RES_DOWN_V = 3.3, 2.5, 0.5
+
+
+def autorange(ohm: float, rng: int = 2) -> tuple:
+    """Range the firmware settles on, starting from `rng`; returns (pull-up ohm, node volts)."""
+    for _ in range(len(RES_PULLUPS)):
+        v = RES_VDD_V * ohm / (ohm + RES_PULLUPS[rng])
+        if v > RES_UP_V and rng + 1 < len(RES_PULLUPS): rng += 1
+        elif v < RES_DOWN_V and rng > 0: rng -= 1
+        else: break
+    return int(RES_PULLUPS[rng]), RES_VDD_V * ohm / (ohm + RES_PULLUPS[rng])
+
 class VirtualDevice:
     def __init__(self, device_id="sim-001", cycle_s=600.0, window_s=2.0, speed=1.0, seed=1,
                  auto_baseline=True, state_file=None):
@@ -333,8 +348,8 @@ class VirtualDevice:
 
     def raw_json(self) -> dict:
         """Firmware rawJson(): the latest single sample per sensor. The simulator has no sample stream and no
-        physical sensor model, so it reports the last window's values; FDC frequency/pF and the ADC
-        code/voltage need the real front end and stay null."""
+        physical sensor model, so it reports the last window's values; FDC frequency/pF need the real front
+        end and stay null. Resistance: the auto-range board's pull-up and ADC voltage for the window's value."""
         with self.lock:
             w = self.last
             seen = w is not None
@@ -344,8 +359,12 @@ class VirtualDevice:
                 return {"id": id_, "name": name, "part": part, "ok": ok,
                         "error": None if ok else "no reading", "age_ms": age, "values": values}
             temp = w["temp_c"] if seen else None
-            ohm = round(10 ** w["res_log10"], 1) if seen else None
-            res = {"adc_code": None, "volts": None, "ohm": ohm}
+            res = {"volts": None, "pullup_ohm": None, "ohm": None, "switches": 0}
+            if seen:
+                ohm = 10 ** w["res_log10"]
+                pullup, volts = autorange(ohm)
+                res = {"volts": round(volts, 4), "pullup_ohm": pullup, "ohm": round(ohm, 1),
+                       "open": False, "short": False, "switches": 0}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
                         entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
@@ -355,8 +374,7 @@ class VirtualDevice:
                         entry("cap", "Capacitance", "FDC2214 CH0, Wire1 0x2B",
                               {"code": round(w["cap_counts"]) if seen else None, "freq_hz": None,
                                "tank_pf": None, "sensor_pf": None, "status": "0x0008"}),
-                        entry("res_front", "Resistance front", "MCP3426 CH1, Wire 0x68", dict(res)),
-                        entry("res_back", "Resistance back", "MCP3426 CH2, Wire 0x68", dict(res))]}
+                        entry("res", "Resistance", "10k/100k/1M auto-range, ADC (simulated)", res)]}
 
     # ---- serial console mirror (firmware: conRing + /api/console*) ----
     def con_print(self, text: str) -> None:

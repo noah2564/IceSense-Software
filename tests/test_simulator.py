@@ -79,16 +79,17 @@ def test_state_endpoint(dev, api):
 def test_raw_endpoint(dev, api):
     r = json.loads(call(api + "/api/raw")[1])                   # before the first window: nothing read yet
     ids = [x["id"] for x in r["sensors"]]
-    assert ids == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"]   # firmware order
+    assert ids == ["temp_main", "temp_cap", "temp_chip", "cap", "res"]   # firmware order
     assert not r["sensors"][0]["ok"] and r["sensors"][0]["age_ms"] is None
     run_windows(dev, 3)
     r = json.loads(call(api + "/api/raw")[1])
     s = {x["id"]: x for x in r["sensors"]}
     assert all(x["ok"] and x["error"] is None for x in s.values())
-    assert s["cap"]["values"]["code"] > 0 and s["res_front"]["values"]["ohm"] > 0
+    assert s["cap"]["values"]["code"] > 0 and s["res"]["values"]["ohm"] > 0
     assert isinstance(s["temp_main"]["values"]["temp_c"], float) and r["sample_rate_hz"] == 10
     assert set(s["cap"]["values"]) == {"code", "freq_hz", "tank_pf", "sensor_pf", "status"}
-    assert set(s["res_back"]["values"]) >= {"adc_code", "volts", "ohm"}
+    assert set(s["res"]["values"]) >= {"volts", "pullup_ohm", "ohm"}
+    assert s["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000) and 0 < s["res"]["values"]["volts"] < 3.3
 
 
 def test_history_csv_columns_and_rows(dev, api):

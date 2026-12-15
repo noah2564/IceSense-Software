@@ -1,6 +1,7 @@
 // ICE-SENSE node, edge-first.
 //
-//   sensor task (core 1): read LM75A / MCP3426 on Wire and FDC2214 + LM75A on Wire1 -> aggregate one window;
+//   sensor task (core 1): read LM75A on Wire, FDC2214 + LM75A on Wire1 and the
+//                         auto-ranging resistance board (ADC + 3 range pins) -> aggregate one window;
 //                         board heater thermostat
 //   main loop           : web server, optional MQTT, detection (icedetect), relay, history
 //
@@ -41,8 +42,7 @@
 #include "icedetect.h"
 #include "lfsguard.h"
 #include "lm75a.h"
-#include "mcp3426.h"
-#include "resistive_model.h"
+#include "resrange.h"
 #include "secrets.h"
 #include "serverlink.h"
 #include "statusled.h"
@@ -124,9 +124,20 @@ static DNSServer dnsServer;
 
 static LM75A lm75(Wire, LM75_MAIN_ADDRESS);
 static LM75A lm75Sensor(Wire1, LM75_SENSOR_ADDRESS);
-static MCP3426 mcp3426(Wire, MCP3426_I2C_ADDRESS, MCP3426_RESOLUTION_BITS, MCP3426_GAIN, MCP3426_REFERENCE_V);
 static FDC2214 fdc2214(Wire1, FDC2214_I2C_ADDRESS, PIN_FDC2214_SD);
-static const uint8_t RES_CHANNEL[2] = {MCP3426_CHANNEL_FRONT, MCP3426_CHANNEL_BACK};   // index 0 front, 1 back
+// Resistive board (lib/resrange): Signal pin LOW = that pull-up on. Only setup() (before the sensor task) and the
+// sensor task touch the pins and resRange.
+static const int RES_SIGNAL_PIN[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M};
+static const bool RES_WIRED = PIN_RES_ADC >= 0 && PIN_RES_SIGNAL_10K >= 0 && PIN_RES_SIGNAL_100K >= 0 && PIN_RES_SIGNAL_1M >= 0;
+static const resrange::Config RES_CFG{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
+                                      RES_SWITCH_UP_V, RES_SWITCH_DOWN_V, RES_OPEN_V, RES_SHORT_V};
+static uint8_t resRange = 2;           // pull-up in use; starts on 1M (dry sensor, least current)
+static uint32_t resSwitches = 0;       // range changes since boot (raw tab)
+enum ResErr : uint8_t { RES_OK, RES_NOT_WIRED, RES_NO_FIT };
+static const char* resErrName(uint8_t e) {
+  return e == RES_NOT_WIRED ? "not configured (PIN_RES_* = -1 in config.h)"
+       : e == RES_NO_FIT ? "no stable range (reading kept moving)" : "ok";
+}
 
 // Manual output test from the web page: 0 = automatic, 1 = forced on, -1 = forced off.
 // RAM only, never saved; ends by itself after MANUAL_OUTPUT_MS.
@@ -230,34 +241,38 @@ struct Stats {              // running mean/std/min/max (Welford), no sample buf
 struct RStats { uint32_t n; float mean, mn, mx, sd; };
 static RStats snap(const Stats& s) { return {s.n, (float)s.mean, (float)s.mn, (float)s.mx, (float)s.stddev()}; }
 
-struct ResWindow {          // one resistive channel over a window (index 0 front, 1 back)
-  RStats v;                 // MCP3426 differential voltage
-  uint32_t failures;        // failed reads in the window (+1 if the model rejected the mean)
-  double ohm, log10;        // NAN until processWindow() converts the mean voltage
-  bool open, shortCircuit;
+struct ResWindow {          // the resistive channel over a window
+  RStats l;                 // log10(ohm) of the usable samples (open / short count at their limit)
+  uint32_t failures;        // samples without a usable reading
+  uint32_t openN, shortN;   // samples at the open / short limit
+  float volts;              // last sample: ADC volts, NAN if none
+  uint8_t range;            // pull-up in use at the end of the window
+  double ohm, log10;        // NAN without usable samples (set in sensorTick)
+  bool open, shortCircuit;  // more than half of the usable samples at that limit
 };
 struct RawWindow {          // sensor task -> main loop
   uint64_t startStamp, endStamp;
   uint32_t durationMs;
   bool fdcFault;
   RStats cap, temp;
-  ResWindow res[2];
+  ResWindow res;
 };
 
-static Stats stCap, stResV[2], stTemp;
-static uint32_t windowStartMs = 0, windowResFailures[2] = {0, 0};
+static Stats stCap, stResL, stTemp;
+static uint32_t windowStartMs = 0, windowResFailures = 0, windowResOpen = 0, windowResShort = 0;
+static float windowResVolts = NAN;
 static bool windowFdcFault = false;
 static uint64_t windowStartStamp = 0;
 static float rollCap[ROLL_LEN];   // latest raw capacitance codes, for capturing the baseline
 static int rollN = 0, rollPos = 0;
 static SemaphoreHandle_t sensorMux;   // rollCap, rawNow, heat, heaterMan: sensor task <-> main loop
 // Latest single sample of every sensor, not averaged, for the page's "Raw readings" tab (GET /api/raw).
-// Written by the sensor task under sensorMux. Index 0 = front / main-PCB LM75A, 1 = back / sensor-board LM75A.
+// Written by the sensor task under sensorMux. t*: index 0 = main-PCB LM75A, 1 = sensor-board LM75A.
 struct RawNow {
   uint32_t samples;                                   // sensorTick() calls since boot
   // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
   uint32_t capMs; bool capOk, capAmp; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
-  uint32_t resMs[2]; bool resOk[2], resSat[2]; uint8_t resErr[2]; int32_t resCode[2]; float resV[2];
+  uint32_t resMs; bool resOk, resOpen, resShort; uint8_t resErr, resRange; float resV; double resOhm;
   uint32_t tMs[2]; bool tOk[2]; float tC[2];
 };
 static RawNow rawNow{};
@@ -279,7 +294,7 @@ struct Last {
   bool defrost = false, relayOn = false;
   uint32_t sinceMs = 0;
 } last;
-static bool tempFaultActive = false, resFaultActive[2] = {false, false}, fdcFaultActive = false;
+static bool tempFaultActive = false, resFaultActive = false, fdcFaultActive = false;
 static bool capNoData = false, capSomeFailed = false;   // last window: no capacitive sample / some reads failed
 
 static char deviceId[24];
@@ -548,6 +563,50 @@ static void saveConfig() {
   for (int i = 0; i < NPARAMS; i++) prefs.putFloat(PARAMS[i].key, (float)paramGet(p, PARAMS[i]));
 }
 
+// ---- resistive board: range pins, ADC, one sample
+// All Signal pins HIGH (every pull-up off), then the range pins as outputs. Called first in setup(): until then the
+// Signal inputs float, read LOW on the board and all three pull-ups are on.
+static void resPinsInit() {
+  if (!RES_WIRED) return;
+  for (int pin : RES_SIGNAL_PIN) { digitalWrite(pin, HIGH); pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); }
+  analogSetPinAttenuation(PIN_RES_ADC, ADC_11db);   // 0..~3.1 V
+}
+// Never two pull-ups on at once: the others off first.
+static void resSelect(uint8_t range) {
+  for (uint8_t i = 0; i < 3; i++) if (i != range) digitalWrite(RES_SIGNAL_PIN[i], HIGH);
+  digitalWrite(RES_SIGNAL_PIN[range], LOW);
+  resRange = range;
+}
+static void resInitLine() {
+  if (!RES_WIRED) { Console.println("Resistance board (10k/100k/1M auto-range) failed: " "not configured (PIN_RES_* = -1 in config.h)"); return; }
+  if (!resrange::configOk(RES_CFG)) Console.println("Resistance board: WARNING RES_SWITCH_*/RES_OPEN_V/RES_SHORT_V in config.h have no hysteresis band");
+  Console.printf("Resistance board (10k/100k/1M auto-range, ADC GPIO%d, Signal GPIO%d/%d/%d) ok: %.0f ohm .. %.1f Mohm\n",
+                 PIN_RES_ADC, PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M,
+                 resrange::lowestOhm(RES_CFG), resrange::highestOhm(RES_CFG) / 1e6);
+}
+static float resReadVolts() {
+  uint32_t mv = 0;
+  for (int i = 0; i < RES_ADC_READS; i++) mv += analogReadMilliVolts(PIN_RES_ADC);
+  return mv / 1000.0f / RES_ADC_READS;
+}
+// One resistance sample: read; while the reading belongs to another range, switch, let it settle and read again.
+static resrange::Reading resSample(float& volts, ResErr& err) {
+  resrange::Reading r{NAN, false, false, false};
+  volts = NAN;
+  if (!RES_WIRED) { err = RES_NOT_WIRED; return r; }
+  for (uint8_t switches = 0;; switches++) {
+    volts = resReadVolts();
+    const uint8_t next = resrange::nextRange(volts, resRange, RES_CFG);
+    if (next == resRange || switches >= RES_CFG.count) break;
+    resSelect(next);
+    resSwitches++;
+    if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
+  }
+  r = resrange::convert(volts, resRange, RES_CFG);
+  err = r.valid ? RES_OK : RES_NO_FIT;
+  return r;
+}
+
 // ============================================================================ sensors (sensor task)
 // Boot line per sensor: "<name> (<part>, <bus> 0x<address>) ok", or "... failed: <reason>".
 static void initLine(const char* name, const char* part, const char* bus, uint8_t address, const char* error) {
@@ -565,31 +624,14 @@ static void initSensors() {
            lm75.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
   initLine("Sensor board temperature sensor", "LM75A", "Wire1", LM75_SENSOR_ADDRESS,
            lm75Sensor.readTemperatureC(t) ? nullptr : LM75_NO_ANSWER);
-  MCP3426::Error adcError;
-  initLine("Resistance ADC", "MCP3426", "Wire", MCP3426_I2C_ADDRESS,
-           mcp3426.reset(adcError) ? nullptr : MCP3426::errorName(adcError));
+  if (RES_WIRED) resSelect(resRange);
+  resInitLine();
   const FDC2214::Config fdcConfig{FDC2214_RCOUNT_CH0, FDC2214_SETTLECOUNT_CH0, FDC2214_CLOCK_DIVIDERS_CH0,
                                   FDC2214_DRIVE_CURRENT_CH0, FDC2214_CONFIG_CH0, FDC2214_MUX_CONFIG_CH0,
                                   FDC2214_ERROR_CONFIG};
   FDC2214::Error fdcError;
   initLine("Capacitance sensor", "FDC2214", "Wire1", FDC2214_I2C_ADDRESS,
            fdc2214.begin(fdcConfig, fdcError) ? nullptr : FDC2214::errorName(fdcError));
-}
-
-static resistive_model::Model resistanceModel() {
-  return {RES_VDD_V, RES_R_FIXED_OHM, RES_R_REF_TOP_OHM, RES_R_REF_BOTTOM_OHM,
-          MCP3426_ZIN_DIFF_OHM_X1, MCP3426_ZIN_CM_OHM, RES_VDIFF_OFFSET_V,
-          RES_MIN_OHM, RES_MAX_OHM};
-}
-
-static double combineResistance(double frontOhm, double backOhm) {
-  // TODO: the lower resistance is assumed to represent the wetter side; confirm this fusion rule on real data.
-  const bool frontValid = isfinite(frontOhm) && frontOhm > 0;
-  const bool backValid = isfinite(backOhm) && backOhm > 0;
-  if (frontValid && backValid) return log10(frontOhm < backOhm ? frontOhm : backOhm);
-  if (frontValid) return log10(frontOhm);
-  if (backValid) return log10(backOhm);
-  return NAN;
 }
 
 static double capacitiveDeltaPct(double baselineCode, double windowCode) {
@@ -599,8 +641,9 @@ static double capacitiveDeltaPct(double baselineCode, double windowCode) {
 }
 
 static void resetWindow() {
-  stCap.reset(); stResV[0].reset(); stResV[1].reset(); stTemp.reset();
-  windowResFailures[0] = windowResFailures[1] = 0;
+  stCap.reset(); stResL.reset(); stTemp.reset();
+  windowResFailures = windowResOpen = windowResShort = 0;
+  windowResVolts = NAN;
   windowFdcFault = false;
   windowStartMs = millis();
   windowStartStamp = stampMs();
@@ -660,14 +703,15 @@ static void sensorTick() {
   if (capOk) { stCap.add(capCode); if (capAmp) reportFdcAmplitudeWarning(); }
   else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
-  float resV[2] = {NAN, NAN};
-  int32_t resCode[2] = {0, 0};
-  bool resOk[2], resSat[2] = {false, false};
-  MCP3426::Error resErr[2];
-  for (int i = 0; i < 2; i++) {
-    resOk[i] = mcp3426.readVoltage(RES_CHANNEL[i], resCode[i], resV[i], resSat[i], resErr[i]);
-    if (resOk[i]) stResV[i].add(resV[i]); else windowResFailures[i]++;
-  }
+  float resV;
+  ResErr resErr;
+  const resrange::Reading res = resSample(resV, resErr);
+  if (res.valid) {
+    stResL.add(log10(res.ohm));
+    if (res.open) windowResOpen++;
+    if (res.shortCircuit) windowResShort++;
+  } else windowResFailures++;
+  if (!isnan(resV)) windowResVolts = resV;
 
   // Both LM75As (index 0 main PCB = temp_c, 1 sensor board = cap_temp_c) every TEMP_READ_INTERVAL_MS.
   static uint32_t lastTempReadMs = 0;
@@ -693,9 +737,10 @@ static void sensorTick() {
   rawNow.capOk = capOk; rawNow.capErr = (uint8_t)fdcError;
   if (capOk) { rawNow.capCode = capCode; rawNow.capAmp = capAmp; rawNow.capMs = seen; }
   rawNow.capStatus = fdc2214.lastStatus();
+  rawNow.resOk = res.valid; rawNow.resErr = resErr;
+  if (!isnan(resV)) { rawNow.resV = resV; rawNow.resRange = resRange; }
+  if (res.valid) { rawNow.resOhm = res.ohm; rawNow.resOpen = res.open; rawNow.resShort = res.shortCircuit; rawNow.resMs = seen; }
   for (int i = 0; i < 2; i++) {
-    rawNow.resOk[i] = resOk[i]; rawNow.resErr[i] = (uint8_t)resErr[i];
-    if (resOk[i]) { rawNow.resCode[i] = resCode[i]; rawNow.resV[i] = resV[i]; rawNow.resSat[i] = resSat[i]; rawNow.resMs[i] = seen; }
     if (!tempRead) continue;
     rawNow.tOk[i] = tOk[i];
     if (tOk[i]) { rawNow.tC[i] = tC[i]; rawNow.tMs[i] = seen; }
@@ -710,11 +755,14 @@ static void sensorTick() {
     w.startStamp = windowStartStamp; w.endStamp = stampMs(); w.durationMs = millis() - windowStartMs;
     w.fdcFault = windowFdcFault;
     w.cap = snap(stCap); w.temp = snap(stTemp);
-    for (int i = 0; i < 2; i++) {
-      w.res[i].v = snap(stResV[i]);
-      w.res[i].failures = windowResFailures[i];
-      w.res[i].ohm = w.res[i].log10 = NAN;
-    }
+    ResWindow& r = w.res;
+    r.l = snap(stResL);
+    r.failures = windowResFailures; r.openN = windowResOpen; r.shortN = windowResShort;
+    r.volts = windowResVolts; r.range = resRange;
+    r.log10 = r.l.n ? (double)r.l.mean : NAN;
+    r.ohm = r.l.n ? pow(10.0, r.log10) : NAN;
+    r.open = r.l.n && r.openN * 2 > r.l.n;
+    r.shortCircuit = r.l.n && r.shortN * 2 > r.l.n;
     if (xQueueSend(winQueue, &w, 0) != pdTRUE) winDropped++;
     resetWindow();
   }
@@ -918,7 +966,8 @@ static void addResistiveChannel(JsonArray channels, const char* channelId, const
   channel["channel_id"] = channelId;
   channel["kind"] = "resistive";
   JsonObject values = channel["resistive"].to<JsonObject>();
-  if (r.v.n) values["voltage_v"] = rnd(r.v.mean, 4);
+  if (!isnan(r.volts)) values["voltage_v"] = rnd(r.volts, 4);
+  if (RES_WIRED) values["pullup_ohm"] = RES_CFG.pullupOhm[r.range];
   if (isfinite(r.ohm)) values["resistance_ohm"] = rnd(r.ohm, 0);
   if (isfinite(r.log10)) values["log10_resistance"] = rnd(r.log10, 3);
   if (r.open) values["open_circuit"] = true;
@@ -929,7 +978,7 @@ static void addResistiveChannel(JsonArray channels, const char* channelId, const
   if (r.open) flags[flagCount++] = "open_circuit";
   if (r.shortCircuit) flags[flagCount++] = "short_circuit";
   if (r.failures) flags[flagCount++] = "sensor_disconnected";
-  const char* quality = !r.v.n ? "bad" : ((r.shortCircuit || r.failures || !isfinite(r.ohm)) ? "uncertain" : "good");
+  const char* quality = !r.l.n ? "bad" : ((r.shortCircuit || r.failures || !isfinite(r.ohm)) ? "uncertain" : "good");
   addQuality(channel, quality, flags, flagCount);
 }
 
@@ -953,7 +1002,7 @@ static void sendTelemetry(const RawWindow& w) {
     if (!w.cap.n) fl[nf++] = "sensor_disconnected";
     addQuality(c, !w.cap.n ? "bad" : (haveBaseline() ? "good" : "uncertain"), fl, nf);
   }
-  for (int i = 0; i < 2; i++) addResistiveChannel(chs, i ? "res-2" : "res-1", w.res[i]);
+  addResistiveChannel(chs, "res-1", w.res);
   {
     JsonObject c = chs.add<JsonObject>();
     c["channel_id"] = "temp-coil"; c["kind"] = "temperature";
@@ -982,7 +1031,7 @@ static void sendStatus() {
   beginMessage(doc, "status");
   addFirmware(doc);
   JsonObject st = doc["status"].to<JsonObject>();
-  st["health"] = (tempFaultActive || fdcFaultActive || resFaultActive[0] || resFaultActive[1]) ? "degraded" : "ok";
+  st["health"] = (tempFaultActive || fdcFaultActive || resFaultActive) ? "degraded" : "ok";
   JsonObject c = st["connectivity"].to<JsonObject>();
   c["link"] = "wifi"; c["connected"] = mqttUp(); c["rssi_dbm"] = WiFi.RSSI() < 0 ? WiFi.RSSI() : -127;
   c["transport"] = "mqtt"; c["broker_connected"] = mqttUp(); c["reconnect_count"] = reconnects;
@@ -1003,9 +1052,7 @@ static void sendStatus() {
   b["dropped_messages"] = dropped + winDropped; b["overflow_policy"] = "drop_oldest";
   JsonArray sensors = st["sensors"].to<JsonArray>();
   JsonObject s1 = sensors.add<JsonObject>(); s1["channel_id"] = "cap-1"; s1["state"] = fdcFaultActive ? "fault" : "ok"; s1["baseline_valid"] = haveBaseline();
-  for (int i = 0; i < 2; i++) {
-    JsonObject s = sensors.add<JsonObject>(); s["channel_id"] = i ? "res-2" : "res-1"; s["state"] = resFaultActive[i] ? "degraded" : "ok";
-  }
+  JsonObject s2 = sensors.add<JsonObject>(); s2["channel_id"] = "res-1"; s2["state"] = resFaultActive ? "degraded" : "ok";
   JsonObject s4 = sensors.add<JsonObject>(); s4["channel_id"] = "temp-coil"; s4["state"] = tempFaultActive ? "fault" : "ok";
   enqueue("status", doc);
 }
@@ -1017,20 +1064,9 @@ static void sendStatus() {}
 
 // ============================================================================ detection per window (main loop)
 static void processWindow(RawWindow& w) {
-  const resistive_model::Model model = resistanceModel();
-  for (ResWindow& r : w.res) {
-    resistive_model::Estimate estimate;
-    if (!r.v.n) continue;
-    if (!resistive_model::resistanceFromVoltageDiff(r.v.mean, MCP3426_GAIN, model, estimate)) { r.failures++; continue; }
-    r.ohm = estimate.resistanceOhm;
-    r.log10 = log10(estimate.resistanceOhm);
-    r.open = estimate.openCircuit;
-    r.shortCircuit = estimate.shortCircuit;
-  }
-
   icedetect::Input in;
   if (haveBaseline() && w.cap.n) in.cap_delta_pct = capacitiveDeltaPct(cfg.capBase, w.cap.mean);
-  in.res_log10 = combineResistance(w.res[0].ohm, w.res[1].ohm);
+  in.res_log10 = w.res.log10;
   // Temperature is reported, but not used for detection: the sensors sit in heated cases, not on the coil.
   const float tempC = w.temp.n ? w.temp.mean : NAN;
 
@@ -1066,13 +1102,11 @@ static void processWindow(RawWindow& w) {
     fdcFaultActive = fdcFault;
     sendEvent("sensor_fault", fdcFault ? "warning" : "info", fdcFault ? "raised" : "cleared", "FDC2214 capacitive sensor");
   }
-  const bool resFault[2] = {w.res[0].shortCircuit || w.res[0].failures > 0, w.res[1].shortCircuit || w.res[1].failures > 0};
-  if (resFault[0] != resFaultActive[0] || resFault[1] != resFaultActive[1]) {
-    resFaultActive[0] = resFault[0];
-    resFaultActive[1] = resFault[1];
-    const bool any = resFault[0] || resFault[1];
-    sendEvent("sensor_fault", any ? "warning" : "info", any ? "raised" : "cleared",
-              "resistive sensor short or MCP3426 read failure");
+  const bool resFault = w.res.shortCircuit || w.res.failures > 0;
+  if (resFault != resFaultActive) {
+    resFaultActive = resFault;
+    sendEvent("sensor_fault", resFault ? "warning" : "info", resFault ? "raised" : "cleared",
+              "resistive sensor short, not configured or no stable range");
   }
   if (out.state != prev) {
     char m[64];
@@ -1130,7 +1164,7 @@ static uint8_t ledHealth(uint32_t now) {
   else if (!netBadSince) netBadSince = now ? now : 1;
   if (netBadSince && now - netBadSince >= LED_NET_GRACE_MS) h |= statusled::H_NET;
   const float capT = capTempC;
-  if (capSomeFailed || tempFaultActive || resFaultActive[0] || resFaultActive[1] || isnan(capT)) h |= statusled::H_SENSOR;
+  if (capSomeFailed || tempFaultActive || resFaultActive || isnan(capT)) h |= statusled::H_SENSOR;
   HeaterNow ht; ManualOut hm;
   heaterSnapshot(ht, hm);
   const uint32_t dropped = winDropped;
@@ -1783,24 +1817,14 @@ static void rawJson(JsonDocument& d) {
   v["status"] = st;
   if (r.capMs && r.capAmp) v["amplitude_warning"] = true;   // DATA_CH0.CH0_ERR_AW on the last good sample
 
-  const resistive_model::Model model = resistanceModel();
-  for (int i = 0; i < 2; i++) {
-    snprintf(part, sizeof part, "MCP3426 CH%d, Wire 0x%02X", RES_CHANNEL[i] + 1, MCP3426_I2C_ADDRESS);
-    v = rawEntry(a, i ? "res_back" : "res_front", i ? "Resistance back" : "Resistance front", part, r.resOk[i],
-                 MCP3426::errorName((MCP3426::Error)r.resErr[i]), r.resMs[i], now);
-    double ohm = NAN;
-    if (r.resMs[i]) {
-      v["adc_code"] = r.resCode[i];
-      v["volts"] = rnd(r.resV[i], 6);
-      v["saturated"] = r.resSat[i];
-      resistive_model::Estimate est;
-      if (resistive_model::resistanceFromVoltageDiff(r.resV[i], MCP3426_GAIN, model, est)) {
-        ohm = est.resistanceOhm;
-        v["open"] = est.openCircuit; v["short"] = est.shortCircuit;
-      }
-    } else { v["adc_code"] = nullptr; v["volts"] = nullptr; }
-    setNum(v, "ohm", ohm, 1);
-  }
+  if (RES_WIRED) snprintf(part, sizeof part, "10k/100k/1M auto-range, ADC GPIO%d", PIN_RES_ADC);
+  else snprintf(part, sizeof part, "10k/100k/1M auto-range, pins not set");
+  v = rawEntry(a, "res", "Resistance", part, r.resOk, resErrName(r.resErr), r.resMs, now);
+  setNum(v, "volts", r.resMs || r.resErr == RES_NO_FIT ? r.resV : NAN, 4);
+  setNum(v, "pullup_ohm", RES_WIRED ? RES_CFG.pullupOhm[r.resRange] : NAN, 0);
+  setNum(v, "ohm", r.resMs ? r.resOhm : NAN, 1);
+  if (r.resMs) { v["open"] = r.resOpen; v["short"] = r.resShort; }
+  v["switches"] = resSwitches;
 }
 static void sendJson(const JsonDocument& d, int code = 200) { String s; serializeJson(d, s); web.send(code, "application/json", s); }
 static void sendState() { String s; stateJson(s); web.send(200, "application/json", s); }
@@ -2413,6 +2437,7 @@ static void serviceNetwork(uint32_t now) {
 
 // ============================================================================ arduino entry points
 void setup() {
+  resPinsInit();   // first: until the Signal pins are driven, all three resistance pull-ups are on
   consoleBegin();
   Console.begin(115200);
   ledWrite(statusled::booting(LED_LEVEL_LOW));   // dim white until loop() runs: the firmware is starting

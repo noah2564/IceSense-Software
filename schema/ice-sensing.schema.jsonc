@@ -18,13 +18,14 @@
       property names and message types are, because those decide what a message may contain.
 
   1.1.0: thermal.sensor_type "lm75a" (the boards carry LM75A; "lm75b" stays valid for old data).
+  1.2.0: resistive.pullup_ohm (auto-ranging resistive board: 10k / 100k / 1M pull-up in use).
 
   Contract rules (unchanged): omit unavailable fields, never null/NaN; timestamps are UTC epoch ms;
   units are in the field names; unknown fields are rejected except top-level "x_" extensions.
 */
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.com/schemas/ice-sensing/1.1.0/message.schema.json",
+  "$id": "https://example.com/schemas/ice-sensing/1.2.0/message.schema.json",
   "title": "HVAC Ice-Sensing Device Message",
   "description": "Envelope + payload for all messages sent between an ESP32 ice-sensing node (capacitive / resistive / impedance / thermal sensing of frost and ice on HVAC coils) and the backend. RULES: (1) Omit unavailable fields; never send null or NaN. (2) All timestamps are UTC epoch milliseconds. (3) Units are encoded in field-name suffixes (_pf, _ohm, _c, _hz, _ms, _pct, ...). (4) Unknown fields are rejected except top-level 'x_' vendor extensions. (5) Additive changes bump the minor version, breaking changes the major version.",
   "type": "object",
@@ -387,9 +388,10 @@
       "additionalProperties": false,
       "properties": {
         // "raw_adc": { "type": "number" },
-        "voltage_v": { "type": "number", "description": "MCP3426 differential voltage: sensor-node input minus the shared midpoint reference." },
+        "voltage_v": { "type": "number", "description": "Sensor-node voltage (buffered, ESP32 ADC) of the last sample in the window." },
+        "pullup_ohm": { "type": "number", "minimum": 0, "description": "Pull-up in use at the end of the window (auto-range: 10k, 100k or 1M from +3.3 V to the sensor node)." },
         // "current_ua": { "type": "number" },
-        "resistance_ohm": { "type": "number", "minimum": 0, "description": "Sensor resistance inferred from the divider and MCP3426 input-impedance model using the window-mean voltage." },
+        "resistance_ohm": { "type": "number", "minimum": 0, "description": "Sensor resistance from the divider V = Vcc * R / (R + pullup): geometric mean of the window's samples (they may use different pull-ups)." },
         // "resistance_filtered_ohm": { "type": "number", "minimum": 0 },
         // "conductance_us": { "type": "number", "minimum": 0 },
         // "delta_ohm": { "type": "number" },
@@ -397,13 +399,13 @@
         "baseline_ohm": { "type": "number", "minimum": 0 },
         // "baseline_ts": { "$ref": "#/$defs/epoch_ms" },
         // "baseline_age_s": { "type": "integer", "minimum": 0 },
-        "log10_resistance": { "type": "number", "description": "Base-10 log of the inferred per-side resistance; handy when resistance spans decades." },
+        "log10_resistance": { "type": "number", "description": "Base-10 log of the inferred resistance (mean of the samples' log10); handy when resistance spans decades." },
         // "surface_resistance_ohm_sq": { "type": "number", "minimum": 0 },
         // "resistivity_ohm_m": { "type": "number", "minimum": 0 },
         // "polarity": { "type": "string", "enum": ["positive", "negative", "alternating"] },
         // "forward_resistance_ohm": { "type": "number", "minimum": 0 },
         // "reverse_resistance_ohm": { "type": "number", "minimum": 0 },
-        "open_circuit": { "type": "boolean", "description": "Resistance reached the upper model bound; normally indicates a dry sensor." },
+        "open_circuit": { "type": "boolean", "description": "Most samples at or above the measurable limit (~12 MOhm on the 1M pull-up); normally a dry sensor." },
         "short_circuit": { "type": "boolean" },
         // "saturated": { "type": "boolean" },
         // "leakage_current_na": { "type": "number" },

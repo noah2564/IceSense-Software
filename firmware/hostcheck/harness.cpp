@@ -94,6 +94,18 @@ static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr)
   }
   return all;
 }
+// Resistive board: the Signal pins written LOW switch their pull-ups on; the sensor is the trace's resistance.
+// The ADC saturates at 3.1 V like the ESP32-S3 at 12 dB.
+static uint32_t fakeResAdc(int pin) {
+  if (pin != PIN_RES_ADC) return 0;
+  const double pullups[3] = RES_PULLUP_OHMS;
+  const int pins[3] = {PIN_RES_SIGNAL_10K, PIN_RES_SIGNAL_100K, PIN_RES_SIGNAL_1M};
+  double g = 0;
+  for (int i = 0; i < 3; i++) if (g_pin_level[pins[i]] == LOW) g += 1.0 / (pullups[i] + RES_SERIES_OHM);
+  if (!(g > 0)) return 0;
+  const double rs = pow(10.0, g_trace_log10r), v = RES_VDD_V * rs / (rs + 1.0 / g);
+  return (uint32_t)lround(fmin(v, 3.1) * 1000.0);
+}
 static void feed(double sec) {
   size_t i = (size_t)(sec * 10); if (i >= trace.size()) i = trace.size() - 1;
   const Row& r = trace[i];
@@ -106,6 +118,7 @@ int main() {
   std::ifstream in("trace.csv"); std::string line;
   while (std::getline(in, line)) { Row r; sscanf(line.c_str(), "%lf,%lf,%lf", &r.temp, &r.cap, &r.log10r); trace.push_back(r); }
   httpLog = fopen("http.tsv", "w");
+  g_analog_mv = fakeResAdc;
   g_broker_up = true;
   prefs.putFloat("capbase", 0);  // simulate the persisted "no baseline" sentinel
   LittleFS.files["/index.html.gz"] = "<gz-page>";   // what `pio run -t uploadfs` puts on the device

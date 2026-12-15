@@ -22,13 +22,19 @@ check(all(t.rsplit("/", 1)[1] == m["message_type"] and t.split("/")[2] == m["dev
 check([m["seq"] for _, m, _ in msgs] == list(range(len(msgs))), "seq strictly increasing from 0")
 tel = [m for _, m, _ in msgs if m["message_type"] == "telemetry"]
 check(290 <= len(tel) <= 330, f"about one telemetry message per 2 s window ({len(tel)})")
-res_channels = [c for c in tel[-1]["telemetry"]["channels"] if c["channel_id"] in ("res-1", "res-2")]
-check(len(res_channels) == 2 and all("voltage_v" in c["resistive"] and
-    "resistance_ohm" in c["resistive"] and "log10_resistance" in c["resistive"] for c in res_channels),
-    "front and back resistive channels report differential voltage, inferred resistance and log10")
-if len(res_channels) == 2:
-    check(res_channels[0]["resistive"]["resistance_ohm"] < res_channels[1]["resistive"]["resistance_ohm"],
-        "combined resistive feature uses the lower-resistance (wetter) side")
+res_channels = [c for c in tel[-1]["telemetry"]["channels"] if c["kind"] == "resistive"]
+check([c["channel_id"] for c in res_channels] == ["res-1"] and all(k in res_channels[0]["resistive"] for k in
+      ("voltage_v", "pullup_ohm", "resistance_ohm", "log10_resistance")),
+      "one resistive channel (res-1) with voltage, pull-up in use, resistance and log10")
+# auto-range: the trace spans ~37 kOhm .. ~9 MOhm, so the 100k and the 1M pull-up are both used
+pulls = collections.Counter(c["resistive"]["pullup_ohm"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1")
+check(pulls[100000] > 0 and pulls[1000000] > 0, f"auto-range used the 100k and the 1M pull-up ({dict(pulls)})")
+logs = [c["resistive"]["log10_resistance"] for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1"]
+trace = [float(l.split(",")[2]) for l in open("trace.csv")]
+check(abs(min(logs) - min(trace)) < 0.1 and abs(max(logs) - max(trace)) < 0.1,
+      f"resistance follows the trace across ranges (log10 {min(logs):.2f}..{max(logs):.2f}, trace {min(trace):.2f}..{max(trace):.2f})")
+check(not any(c.get("quality", {}).get("status") == "bad" for m in tel for c in m["telemetry"]["channels"] if c["channel_id"] == "res-1"),
+      "no resistive window without a usable sample")
 status = next((m["status"] for _, m, _ in msgs if m["message_type"] == "status"), None)
 cap_status = next((s for s in status["sensors"] if s["channel_id"] == "cap-1"), {}) if status else {}
 check(cap_status.get("baseline_valid") is False, "persisted zero baseline is reported invalid after reboot")
@@ -62,13 +68,14 @@ check(abs(state_at(12).get("internal_temp_c", 0) - 41.25) <= 0.06, "chip tempera
 check(status and status["system"].get("internal_temp_c") is not None, "chip temperature in the MQTT status")
 check(state_at(12).get("cap_temp_c") is not None, "capacitive (sensor-board LM75A) temperature in /api/state")
 raw = {x["id"]: x for x in json.loads(find(12, "GET", "/api/raw")[5])["sensors"]}
-check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res_front", "res_back"] and all(x["ok"] for x in raw.values()),
-      "/api/raw lists all six sensors, all read fine")
+check(list(raw) == ["temp_main", "temp_cap", "temp_chip", "cap", "res"] and all(x["ok"] for x in raw.values()),
+      "/api/raw lists all five sensors, all read fine")
 check("amplitude_warning" not in raw["cap"]["values"], "no FDC amplitude warning flagged without one")
 check(raw["temp_main"]["values"]["temp_c"] is not None and raw["cap"]["values"]["code"] > 0
       and raw["cap"]["values"]["freq_hz"] > 0 and raw["cap"]["values"]["status"] == "0x0008"
-      and raw["res_front"]["values"]["ohm"] > 0 and raw["res_back"]["values"]["adc_code"] is not None,
-      "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC code, ohms)")
+      and raw["res"]["values"]["ohm"] > 0 and raw["res"]["values"]["volts"] > 0
+      and raw["res"]["values"]["pullup_ohm"] in (10000, 100000, 1000000),
+      "/api/raw has the single-sample values (temperature, FDC code/frequency/STATUS, ADC volts, pull-up, ohms)")
 check(find(12, "GET", "/api/raw", "noauth")[4] == "401", "/api/raw needs login")
 check(any(m["status"]["system"].get("cap_temp_c") is not None for _, m, _ in msgs if m["message_type"] == "status"),
       "capacitive temperature in a later MQTT status (the boot one comes before the first read)")

@@ -105,14 +105,15 @@ Firmware targets the ESP32-S3-DevKitC-1-N8R8. All pins live in one block in
 are listed there; rarely changed internals are in `config_advanced.h`). Flash and monitor through the DevKit's **UART** USB port: the native "USB" port shares
 GPIO19/20 with the J3 op-amp buffers, so `ARDUINO_USB_CDC_ON_BOOT=0`.
 
-Bus A (`Wire`) connects the main-board LM75A at `0x48` and, via J2, the MCP3426 resistive ADC at `0x68`
-(addresses fixed in `config.h`, no scan). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
+Bus A (`Wire`) connects the main-board LM75A at `0x48` (address fixed in `config.h`, no scan; J2, the old
+MCP3426 resistive board, is no longer used). Bus B (`Wire1`) goes via J1 to the sensor board: FDC2214 at `0x2B` and an LM75A at
 `0x48`. Both buses run at 400 kHz with external I2C pull-ups. FDC2214 SD is active HIGH, so GPIO4 is driven
 LOW and allowed to settle for at least 2 ms before access. STATUS is polled (a sample is ready when CH0_UNREADCONV is set) and INTB is disabled.
 
 | Signal | GPIO | Connector / use |
 |---|---:|---|
-| Wire SDA / SCL | 2 / 1 | U5 LM75A, J2 pins 6 / 4 (MCP3426 board) |
+| Wire SDA / SCL | 2 / 1 | U5 LM75A, J2 pins 6 / 4 (unused) |
+| Resistive board Out / Signal 1, 2, 3 | not set (-1) | `PIN_RES_ADC` (ADC1 pin, e.g. GPIO3) / `PIN_RES_SIGNAL_10K`, `_100K`, `_1M`: placeholders |
 | Wire1 SDA / SCL | 6 / 5 | J1 pins 3 / 1 (sensor board: FDC2214 + LM75A) |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8 / 7; shutdown output / unused status input |
 | Heater | 36 | Active-HIGH BS107 gate; switches R5 = 120 ohm from +5 V (~42 mA) plus LED D1 |
@@ -126,12 +127,19 @@ and PSRAM must stay disabled; `config.h` fails the build if `BOARD_HAS_PSRAM` is
 for open hardware items.
 
 The FDC2214 returns LC-tank frequency code, not capacitance. The existing code-delta feature is retained unchanged;
-`deposit_pct`, `ice_pct`, and `mm_per_pct` must be recalibrated using real sensor data. The MCP3426 voltage is reported,
-but resistance and `res_log10` remain unavailable on-device until the resistive front-end circuit is identified.
+`deposit_pct`, `ice_pct`, and `mm_per_pct` must be recalibrated using real sensor data.
+
+Resistance comes from the auto-ranging resistive board (`lib/resrange`): the sensor sits between Sens and GND, and
+one of three pull-ups (10k / 100k / 1M) ties Sens to +3.3 V. The pull-ups are BS250 P-MOSFETs driven by LM339s, so
+a Signal pin LOW switches that pull-up ON. An MCP6002 follower drives Sens into an ESP32 ADC pin, and
+`R = Rpullup * V / (3.3 V - V)`. It switches up above 2.5 V and down below 0.5 V (hysteresis). After a switch the
+same 100 ms sample measures again, so each sample uses a fitting range. The window value is the mean of log10 R. The
+range is about 150 ohm to 12 MOhm (the ESP32 ADC saturates near 3.1 V). Above that is "open" (dry, not a fault).
+The four pins are placeholders (-1) until the wiring is decided; until then resistance reports "not configured".
 
 Open hardware items: check that Q1 turns fully on with a 3.3 V gate
-(BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); identify the resistive
-excitation/reference/input channel; measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
+(BS107 threshold is up to 3 V); keep J3 inputs below 3.3 V (U4 runs from +5 V); wire the resistive board and set
+its pins, then check it with known resistors (1k, 47k, 470k, 4.7M); measure the FDC tank frequency and fix the out-of-spec 43.4 MHz single-channel
 reference clock (see the TODO in `config.h`). Do not infer these from placeholders.
 
 ## Data server

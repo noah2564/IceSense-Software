@@ -11,11 +11,12 @@ python3 trace.py
 build() {   # build <output> <extra -D flags...>
   local out=$1; shift
   g++ -std=c++17 -O1 -Wall -Wextra -Wno-unused-parameter \
-    -DARDUINOJSON_USE_LONG_LONG=1 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DCONFIG_IDF_TARGET_ESP32S3=1 "$@" \
+    -DARDUINOJSON_USE_LONG_LONG=1 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DCONFIG_IDF_TARGET_ESP32S3=1 \
+    -DPIN_RES_ADC=3 -DPIN_RES_SIGNAL_10K=8 -DPIN_RES_SIGNAL_100K=9 -DPIN_RES_SIGNAL_1M=10 -DRES_SETTLE_MS=0 "$@" \
     -Istubs -I.deps/ArduinoJson-$AJ/src -I../src -I../include -I../lib/icedetect \
-    -I../lib/lm75a -I../lib/mcp3426 -I../lib/fdc2214 -I../lib/heater -I../lib/datalog -I../lib/lfsguard -I../lib/console -I../lib/statusled -I../lib/serverlink \
+    -I../lib/lm75a -I../lib/resrange -I../lib/fdc2214 -I../lib/heater -I../lib/datalog -I../lib/lfsguard -I../lib/console -I../lib/statusled -I../lib/serverlink \
     harness.cpp ../lib/icedetect/icedetect.cpp ../lib/lm75a/lm75a.cpp \
-    ../lib/mcp3426/mcp3426.cpp ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp ../lib/statusled/statusled.cpp ../lib/serverlink/serverlink.cpp -o "$out"
+    ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp ../lib/statusled/statusled.cpp ../lib/serverlink/serverlink.cpp -o "$out"
 }
 pids=()
 for MQ in 1 0; do build .harness$MQ -DMQTT_ENABLED=$MQ -DSERVER_UPLOAD_ENABLED=$MQ & pids+=($!); done

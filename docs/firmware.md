@@ -1,13 +1,13 @@
 # ICE-SENSE firmware: how it works
 
 A self-contained overview of the ESP32-S3 firmware in `firmware/`: what it does, where each part lives, and how the
-pieces run together. Written for firmware version 0.10.1 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
+pieces run together. Written for firmware version 0.11.0 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
 The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid preview extension.
 
 ## 1. What it does, in one paragraph
 
 The board measures a sensing electrode on the evaporator coil ten times a second: **capacitance** (FDC2214) and
-**resistance** on a front and a back channel (MCP3426), plus two **temperatures** (LM75A). Every 2 s it averages
+**resistance** (auto-ranging 10k/100k/1M board on an ESP32 ADC pin), plus two **temperatures** (LM75A). Every 2 s it averages
 those samples into one **window**, compares the capacitance with a **baseline** captured while the sensor was clean,
 and decides the coil state: *clear, condensation, frost, ice, melting* (or *unknown* without a baseline). From the
 capacitance change it estimates a deposit **thickness** and latches a **defrost request** when that stays high.
@@ -22,7 +22,7 @@ the technician's phone, which forwards it later), and can optionally publish ove
 flowchart LR
   subgraph HW["Hardware"]
     FDC["FDC2214<br/>capacitance<br/>Wire1 0x2B"]
-    MCP["MCP3426<br/>resistance front + back<br/>Wire 0x68"]
+    RES["Resistive board<br/>10k / 100k / 1M auto-range<br/>ESP32 ADC + 3 range pins"]
     TM["LM75A main PCB<br/>Wire 0x48"]
     TS["LM75A sensor board<br/>Wire1 0x48"]
   end
@@ -89,11 +89,11 @@ How data crosses between them:
 | Path | What is in it |
 |---|---|
 | `firmware/src/main.cpp` | The whole application (~2500 lines): setup/loop, sensor task, window processing, web API, login, WiFi, MQTT, data-server upload, LED glue, console mirror, watchdog. Map below. |
-| `firmware/include/config.h` | Things you tune: pins, I2C addresses, heater limits, sample rate and window length, MCP3426 front end, FDC2214 registers, `FW_VERSION`. |
+| `firmware/include/config.h` | Things you tune: pins, I2C addresses, heater limits, sample rate and window length, resistive board pins and range thresholds, FDC2214 registers, `FW_VERSION`. |
 | `firmware/include/config_advanced.h` | Rarely changed: chip constants, buffer sizes, login, WiFi retry timing, data log defaults, console, LED timing, MQTT topic prefix, CSV column list. |
 | `firmware/include/secrets.h` | Git-ignored; copy from `secrets.h.example`. Web login (`UI_USER`/`UI_PASS`), access point password, default WiFi, default data server (`SERVER_URL`, `SERVER_TOKEN`, `SERVER_UPLOAD_ON`), MQTT on/off and broker, `SKIP_LOGIN` (testing only). |
 | `firmware/lib/fdc2214/` | FDC2214 driver: wake, reset, ID check, register setup, read one conversion (polls `STATUS.CH0_UNREADCONV`), code to frequency/pF. |
-| `firmware/lib/mcp3426/` | MCP3426 driver (one-shot 14-bit reads) and `resistive_model.h` (ADC voltage to sensor resistance, closed form). |
+| `firmware/lib/resrange/` | `resrange.h`: auto-ranging resistance (divider inversion, range choice with hysteresis, open/short limits). Header only, C++11. |
 | `firmware/lib/lm75a/` | LM75A temperature driver (9-bit, 0.5 °C steps). |
 | `firmware/lib/icedetect/` | The detection algorithm. A line-by-line C++ port of `algorithm/icedetect.py`; no Arduino code, tested on the PC. |
 | `firmware/lib/heater/` | Heater thermostat (hysteresis, min on/off, max on-time, hard max), header-only. |
@@ -120,7 +120,7 @@ The file is split by `// ======` banner comments, in this order:
 | helpers | clock helpers (`timeSynced()`, `utcIso()`), `resetReasonStr()`, `consoleBegin()` |
 | watchdog / self-restart | `wdtArm()`, `wdtLoopAlive()`, `restartReport()`, `heapCheck()`, `scheduleReboot()` |
 | persistence | `loadSettings()`, `saveConfig()`, `loadNet()`, `saveNet()`, mDNS names, `staStart()` |
-| sensors (sensor task) | `initSensors()`, `sensorTick()`, `sensorTask()`, `heaterApply()`, `capacitiveDeltaPct()`, `combineResistance()` |
+| sensors (sensor task) | `initSensors()`, `sensorTick()`, `sensorTask()`, `heaterApply()`, `capacitiveDeltaPct()`, `resPinsInit()`, `resSelect()`, `resSample()` |
 | outputs / history | `relayApply()`, `setManual()` (output test), `csvRow()`, `logWindow()`, `histPush()` |
 | messages (optional MQTT) | message builders `sendTelemetry()`, `sendStatus()`, `sendEvent()`, out queue |
 | detection per window | `processWindow()`: the heart of the main loop (section 5) |
@@ -165,7 +165,7 @@ Things worth knowing:
 flowchart TD
   A["Start: both I2C buses at 400 kHz,<br/>check each sensor, configure FDC2214"] --> B
   B["Check in with the watchdog"] --> C["FDC2214: wait for a conversion<br/>max 20 ms, read the 28-bit code"]
-  C --> D["MCP3426: read front and back<br/>differential voltage"]
+  C --> D["Resistance: read the ADC (16 reads); while it belongs<br/>to another range: switch pull-up, wait 10 ms, read again"]
   D --> E{"300 ms since the<br/>last temperature read?"}
   E -- yes --> F["Read both LM75A"]
   E -- no --> G
@@ -185,9 +185,9 @@ reason (first one, on a change of reason, then at most every 10 s).
 
 ```mermaid
 flowchart TD
-  A["RawWindow from the queue"] --> B["Resistance, per side:<br/>mean volts to ohm with the divider model"]
+  A["RawWindow from the queue"] --> B["Resistance: mean of the samples' log10 ohm<br/>(computed in the sensor task)"]
   A --> C["Capacitance change vs the baseline:<br/>dC% = ((base / code)² − 1) × 100"]
-  B --> D["res_log10 = log10 of the lower side<br/>the wetter one"]
+  B --> D["res_log10"]
   C --> E["icedetect: classify, confirm,<br/>thickness, defrost request"]
   D --> E
   E --> F["Relay output"]
@@ -354,7 +354,7 @@ Off and brightness are set on the page. A colour that never changes = `loop()` i
 
 Topics `ice/v1/<device_id>/<type>`: `telemetry` every window, `status` every 60 s, `event` on state/defrost/fault
 changes and at boot, `command_ack`, `online` (last will). Commands on `.../cmd`: `set_config`, `capture_baseline`,
-`set_output`, `get_status`, `reboot`. Messages follow `schema/ice-sensing.schema.jsonc` (version 1.1.0). Up to 20
+`set_output`, `get_status`, `reboot`. Messages follow `schema/ice-sensing.schema.jsonc` (version 1.2.0). Up to 20
 messages wait in RAM while offline.
 
 ### Outputs on the board
@@ -443,8 +443,8 @@ The native USB port is unusable on this board (GPIO19/20 are driven by the J3 bu
 - Thickness (`mm_per_pct`) and all thresholds are placeholders until calibrated on real data.
 - FDC2214 reference clock (43.4 MHz) is above the datasheet limit for single-channel mode; a candidate setting is
   in the TODO in `config.h`, waiting for the measured tank frequency.
-- The front/back resistance rule (use the lower one) and the 3.3 V supply value in the resistive model are
-  unverified.
+- Resistive board: pins not chosen yet (`PIN_RES_*` = -1, resistance "not configured"); the 3.3 V supply
+  (`RES_VDD_V`) and offset are unmeasured; check with known resistors once wired.
 - No relay on this board; the LED colours are not tuned by eye yet; MQTT has no LED or upload-status fields.
 - The data-server upload has not run on the board yet: check the `[server] upload task: N bytes stack left, heap ...`
   console line after the first upload (TLS needs ~40-50 kB of free heap). Whether upload errors should show on the

@@ -1,8 +1,8 @@
 # ICE-SENSE notes for Claude
 
 ## Hardware (verified against MainBoard schematic, 2026-12-07)
-- Config is split (refactor/config-cleanup): `config.h` = pins, I2C addresses, heater, sampling, MCP3426/FDC2214
-  tuning; `config_advanced.h` (included at the end of config.h) = chip constants, FDC CONFIG bit fields, protocol,
+- Config is split (refactor/config-cleanup): `config.h` = pins, I2C addresses, heater, sampling, resistive board,
+  FDC2214 tuning; `config_advanced.h` (included at the end of config.h) = chip constants, FDC CONFIG bit fields, protocol,
   console, web/login, WiFi, log, MQTT internals.
 - All GPIOs and connector pinouts are in one block in `firmware/include/config.h`. Change pins only there; README and
   `docs/architecture.md` mirror it.
@@ -17,7 +17,7 @@
 - The sensor board (FDC2214 + LM75A, on J1/Wire1) is a separate board; the user says not to dig into its internals.
   The sensing plate was not connected at the first good FDC read (2026-12-09: 10.26 MHz, 13 pF tank < the 39 pF
   FDC_TANK_C_PF, so sensor pF shows "-"); recheck L/C in config.h once the plate is attached.
-- I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75A 0x48 on Wire, MCP3426 0x68 on Wire, FDC2214 0x2B and
+- I2C addresses are fixed in `config.h` (user, 2026-12-09): LM75A 0x48 on Wire, FDC2214 0x2B and
   LM75A 0x48 on Wire1. No boot scan, address search or ID probe (removed in refactor/fixed-i2c-addresses); the
   boot lines still report a missing/wrong device.
 - FDC2214 sample = STATUS.CH0_UNREADCONV, never DRDY: the chip sets STATUS.DRDY only with ERROR_CONFIG.DRDY_2INT
@@ -25,13 +25,31 @@
   enables watchdog (STATUS + DATA bit 13, sample dropped) and amplitude warnings (DATA bit 12: sample kept, console
   "amplitude warning" every 60 s). Codes 0 / 0xFFFFFFF = OutOfRange. The Wire stub mirrors this (STATUS 0x0008, DRDY
   only with DRDY_2INT) and has knobs `fdcWatchdog`, `fdcAmplitudeWarning`, `fdcCode` for tests/test_sensor_conversions.py.
-- Boot init lines name each sensor, incl. MCP3426 and FDC2214 ("Main PCB temperature sensor (LM75A, Wire 0x48) ok" or
+- Boot init lines name each sensor, incl. FDC2214 and the resistive board ("Main PCB temperature sensor (LM75A, Wire 0x48) ok" or
   "... failed: <reason>", `initLine()` in main.cpp).
 - Failed FDC2214 reads print "FDC2214 read failed (...)" with the reason, decoded STATUS and DATA_CH0 MSB (first
   failure, on a reason change, then at most every 10 s).
 - FDC2214: internal oscillator (REF_CLK_SRC=0, typ 43.4 MHz, 35-55) / 1 = fREF 43.4 MHz, out of spec in single-channel
   mode (max 35 MHz, Table 7-1). TODO in `config.h` (candidate 0x2002 / RCOUNT 0x34FA) once tank frequency and
   single-ended vs differential wiring are known; 0x1002 alone fails fIN < fREF/4. Register values left unchanged on purpose.
+
+## Resistive board (feat/autorange-resistance, fw 0.11.0, 2026-12-15)
+- The old MCP3426 resistive PCB (J2) is not used at all (user): `lib/mcp3426`, `resistive_model.h`, the front/back
+  channels and `res-2` were removed. New board: sensor Sens -> GND; pull-ups 10k/100k/1M from +3V3 via BS250
+  P-MOSFETs; LM339 compares Signal/2 against SET 1.0 V, so **Signal LOW = pull-up ON** (floating = LOW = on, so
+  `resPinsInit()` is the first call in setup()). MCP6002 follower -> "Out" -> ESP32 ADC (`analogReadMilliVolts`, 12 dB).
+- Pins `PIN_RES_ADC`, `PIN_RES_SIGNAL_10K/_100K/_1M` are -1 placeholders (user: wiring not decided, ADC maybe GPIO19;
+  advise an ADC1 pin, e.g. GPIO3 on J6: ADC2 = GPIO11..20 fails while WiFi runs). With -1: boot line "not
+  configured", `/api/raw` res error, health degraded, LED 2 yellow.
+- `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`): up > 2.5 V, down
+  < 0.5 V. The user's curves (2.51 / 0.79 V) have no hysteresis band (both at 31.6 k); `configOk()` wants >= 1.25x.
+  Open >= 3.05 V on 1M (~12 MOhm: ESP32 ADC saturates ~3.1 V, so the curves' 100 MOhm is unreachable), short <= 0.05 V on 10k.
+- `resSample()` per sensor tick: read, switch + `RES_SETTLE_MS` (10) + re-read while out of band; window = mean of
+  log10 ohm (ranges differ, volts can't be averaged). MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
+  entry (`volts`, `pullup_ohm`, `ohm`, `open`, `short`, `switches`). CSV/server/detection unchanged (`res_log10`).
+- Host check: `run.sh` sets the pins (3, 8/9/10) and `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
+  and broke the exact upload back-off checks); Arduino.h stub keeps `g_pin_level[]`, harness `fakeResAdc()` = divider.
+- Open: wire it, set pins, measure +3V3 (`RES_VDD_V`) and `RES_OFFSET_V` with known resistors.
 
 ## Data log (feat/device-logging)
 - `lib/datalog` + `logWindow()` in main.cpp; settings in NVS keys `log_en`, `log_int`, `log_ret_h`. Custom partition
@@ -143,7 +161,7 @@
 - `saveConfig()` bumps `cfg.version` itself: never `cfg.version++` at a call site. `scheduleReboot()` for restarts.
   `parseParams()` only validates/merges; callers apply + save once (MQTT `set_config` = one config_version).
 - MQTT code is entirely under `#if MQTT_ENABLED` (no-op `sendEvent/sendTelemetry/sendStatus`, `mqttBegin/mqttService`).
-  Commands run straight from the PubSubClient callback (replies are only queued). Schema 1.1.0 (`SCHEMA_VERSION`,
+  Commands run straight from the PubSubClient callback (replies are only queued). Schema 1.2.0 (`SCHEMA_VERSION`,
   `MQTT_TOPIC_PREFIX` in config_advanced.h are used now). `include/secrets.h` has MQTT off, so check MQTT builds with
   the host check (builds both) or a temp copy with `MQTT_ENABLED 1`.
 - One CSV row writer (`csvRow()`, columns `CSV_ROW_HEADER`) for history and data log: history now has `heater_on` and the
@@ -153,11 +171,9 @@
 - WiFi: `WiFi.setAutoReconnect(false)`, `serviceNetwork()` is the only retry (its spacing protects the AP); disconnect
   reason 8 (ASSOC_LEAVE = our own `WiFi.disconnect()`) is not stored as the failure reason.
 - Session cookie: `ice_sess=` must be at the start or after `;`/space.
-- Drivers: LM75A `readTemperatureC(float&)` -> bool; MCP3426 ctor takes address/bits/gain/Vref, `reset()`, sleeps the
-  conversion time (3/12/50 ms) before polling; FDC2214 `Config` = 7 registers, `begin(cfg, err)`,
+- Drivers: LM75A `readTemperatureC(float&)` -> bool; FDC2214 `Config` = 7 registers, `begin(cfg, err)`,
   `codeToFrequency(code, fref, CLOCK_DIVIDERS)`, `frequencyToCapacitancePf()`, `STATUS_*`/`DATA_*` bit constants.
   `FDC2214_CONFIG_CH0` is built from `FDC2214_USE_EXTERNAL_CLKIN` (`#ifndef`, so `-D` works).
-- `resistive_model.h` inverts the divider in closed form (no bisection); `tests/test_resistive_model.py` compares.
 - Data log: after a partial write the next append first ends the broken line with `\n`.
 - Host check: the output test forces the heater OFF (thermostat has it on below 5 C from ~10 s); Wire stub LM75 is 9-bit.
 
@@ -191,7 +207,7 @@
 ## Firmware overview (docs/firmware.md, 2026-12-13)
 - Standalone "how it works" for the team: file map, main.cpp section map, Mermaid block flowcharts (big picture,
   setup, sensor task, processWindow, icedetect classify), upload task + phone relay, storage/NVS keys, safety nets, timing, where to change what.
-  Written for FW 0.10.1 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
+  Written for FW 0.11.0 / algorithm 0.2. Update it when tasks, timing, partitions, NVS keys, detection rules or
   file layout change. Mermaid labels are all quoted (`A["..."]`); never use `end` as a node id.
 
 ## Watchdog / self-restart (feat/watchdog)

@@ -846,9 +846,10 @@ const RAW_FMT={   // value key -> [label, formatter]
   tank_pf:["tank",v=>v.toFixed(2)+" pF"],
   sensor_pf:["sensor",v=>v.toFixed(2)+" pF"],
   status:["STATUS",v=>v],
-  adc_code:["ADC code",v=>String(v)],
-  volts:["voltage",v=>(v*1000).toFixed(3)+" mV"],
+  volts:["voltage",v=>v.toFixed(3)+" V"],
+  pullup_ohm:["pull-up",v=>ohms(v)],
   ohm:["resistance",v=>ohms(v)],
+  switches:["range switches",v=>v.toLocaleString("en-US")],
 };
 function ohms(v){const u=[[1e9,"GΩ"],[1e6,"MΩ"],[1e3,"kΩ"]].find(x=>Math.abs(v)>=x[0]);return u?(v/u[0]).toPrecision(4)+" "+u[1]:v.toFixed(1)+" Ω";}
 // FDC2214 STATUS (datasheet 7.6.15): bit 11 ERR_WD, 10 ERR_AHW, 9 ERR_ALW, bit 3 CH0_UNREADCONV.
@@ -869,7 +870,7 @@ function renderRaw(r){
       if(k==="status"&&v!=null){const s=fdcStatus(v);kv.append(el("span",null,"STATUS"),el("b",s.cls,s.text));continue;}
       kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":RAW_FMT[k][1](v)));
     }
-    const flags=["saturated","open","short"].filter(k=>x.values[k]).map(k=>k==="saturated"?"ADC saturated":k+" circuit");
+    const flags=["open","short"].filter(k=>x.values[k]).map(k=>k+" circuit");
     if(flags.length)kv.append(el("span",null,"note"),el("b","warn",flags.join(", ")));
     const c2=el("td");c2.append(kv);
     const c3=el("td");

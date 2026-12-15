@@ -17,9 +17,8 @@ def test_sensor_conversion_helpers(tmp_path):
 #include <Arduino.h>
 #include "config.h"
 #include "lm75a.h"
-#include "mcp3426.h"
 #include "fdc2214.h"
-#include "resistive_model.h"
+#include "resrange.h"
 
 uint32_t g_millis = 0;
 double g_temperature_c = 0, g_cap_delta_pct = 0, g_trace_log10r = 0;
@@ -36,50 +35,12 @@ int main() {
   if (LM75A::codeToC(0x1900) != 25.0f || LM75A::codeToC(0xF600) != -10.0f) return 1;
   if (LM75A::codeToC(0x00FF) != 0.5f || LM75A::codeToC(0xFF80) != -0.5f) return 2;
 
-  if (MCP3426::decodeCode(0x1FFF, 14) != 8191) return 3;
-  if (MCP3426::decodeCode(0x2000, 14) != -8192) return 4;
-  if (MCP3426::decodeCode(0xFFFB, 14) != -5) return 5;
-  if (MCP3426::decodeCode(0x0001, 14) != 1) return 6;
-  if (MCP3426::decodeCode(0x07FF, 12) != 2047) return 7;
-  if (MCP3426::decodeCode(0x0800, 12) != -2048) return 8;
-  if (MCP3426::decodeCode(0x0FFB, 12) != -5) return 9;
-  if (MCP3426::decodeCode(0x0001, 12) != 1) return 10;
-  if (MCP3426::decodeCode(0x7FFF, 16) != 32767) return 11;
-  if (MCP3426::decodeCode(0x8000, 16) != -32768) return 12;
-  if (MCP3426::decodeCode(0xFFFB, 16) != -5) return 13;
-  if (MCP3426::decodeCode(0x0001, 16) != 1) return 14;
-  if (MCP3426::codeToVolts(-8192, 14, 1, 2.048f) != -2.048f) return 15;
-
-    resistive_model::Model model{RES_VDD_V, RES_R_FIXED_OHM, RES_R_REF_TOP_OHM,
-                   RES_R_REF_BOTTOM_OHM, MCP3426_ZIN_DIFF_OHM_X1,
-                   MCP3426_ZIN_CM_OHM, RES_VDIFF_OFFSET_V,
-                   RES_MIN_OHM, RES_MAX_OHM};
-    const double knownResistances[] = {1e3, 1e4, 1e5, 3e5, 1e6, 3e6, 1e7, 1e8, 1e9};
-    for (size_t index = 0; index < sizeof(knownResistances) / sizeof(knownResistances[0]); index++) {
-    double measuredVoltage = 0;
-    resistive_model::Estimate estimate;
-    if (!resistive_model::voltageDiffForResistance(knownResistances[index], 1, model, measuredVoltage) ||
-      !resistive_model::resistanceFromVoltageDiff(measuredVoltage, 1, model, estimate) ||
-      std::fabs(std::log10(estimate.resistanceOhm / knownResistances[index])) > 1e-9 ||
-      estimate.openCircuit != (knownResistances[index] == RES_MAX_OHM) ||
-      estimate.shortCircuit != (knownResistances[index] == RES_MIN_OHM)) return 16;
-    }
-    resistive_model::Model idealModel = model;
-    idealModel.differentialInputOhmAtGain1 = 1e30;
-    idealModel.commonModeInputOhm = 1e30;
-    double idealVoltage = 0;
-    if (!resistive_model::voltageDiffForResistance(1e6, 1, idealModel, idealVoltage) ||
-      std::fabs(idealVoltage) > 1e-12) return 17;
-    if (!resistive_model::voltageDiffForResistance(1e5, 1, idealModel, idealVoltage) ||
-      std::fabs(idealVoltage - (RES_VDD_V * 1e5 / (1e5 + RES_R_FIXED_OHM) - RES_VDD_V / 2.0)) > 1e-12) return 18;
-    double limitVoltage = 0;
-    resistive_model::Estimate limitEstimate;
-    if (!resistive_model::voltageDiffForResistance(RES_MAX_OHM, 1, model, limitVoltage) ||
-      !resistive_model::resistanceFromVoltageDiff(limitVoltage, 1, model, limitEstimate) ||
-      !limitEstimate.openCircuit || limitEstimate.resistanceOhm != RES_MAX_OHM) return 19;
-    if (!resistive_model::voltageDiffForResistance(RES_MIN_OHM, 1, model, limitVoltage) ||
-      !resistive_model::resistanceFromVoltageDiff(limitVoltage, 1, model, limitEstimate) ||
-      !limitEstimate.shortCircuit || limitEstimate.resistanceOhm != RES_MIN_OHM) return 20;
+  // Resistive board: the configured pull-ups and thresholds (config.h) form a usable auto-range.
+  const resrange::Config rc{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
+                            RES_SWITCH_UP_V, RES_SWITCH_DOWN_V, RES_OPEN_V, RES_SHORT_V};
+  if (!resrange::configOk(rc)) return 3;
+  if (resrange::lowestOhm(rc) > 500 || resrange::highestOhm(rc) < 5e6) return 4;   // at least 500 ohm .. 5 Mohm
+  if (resrange::highestOhm(rc) < 10 * std::pow(10.0, 5.5)) return 5;   // a decade above icedetect liquid_log10 (5.5)
 
   // FDC2214: f = code * fREF * FIN_SEL / (2^28 * FREF_DIVIDER), dividers decoded from CLOCK_DIVIDERS_CH0
   FDC2214::Error fe;
@@ -163,11 +124,10 @@ int main() {
         "-I" + os.path.join(FIRMWARE, "hostcheck", "stubs"),
         "-I" + os.path.join(FIRMWARE, "include"),
         "-I" + os.path.join(FIRMWARE, "lib", "lm75a"),
-        "-I" + os.path.join(FIRMWARE, "lib", "mcp3426"),
+        "-I" + os.path.join(FIRMWARE, "lib", "resrange"),
         "-I" + os.path.join(FIRMWARE, "lib", "fdc2214"),
         str(source),
         os.path.join(FIRMWARE, "lib", "lm75a", "lm75a.cpp"),
-        os.path.join(FIRMWARE, "lib", "mcp3426", "mcp3426.cpp"),
         os.path.join(FIRMWARE, "lib", "fdc2214", "fdc2214.cpp"),
         "-DCONFIG_IDF_TARGET_ESP32S3=1", "-o", exe,
     ], check=True)
@@ -178,11 +138,10 @@ int main() {
         "-I" + os.path.join(FIRMWARE, "hostcheck", "stubs"),
         "-I" + os.path.join(FIRMWARE, "include"),
         "-I" + os.path.join(FIRMWARE, "lib", "lm75a"),
-        "-I" + os.path.join(FIRMWARE, "lib", "mcp3426"),
+        "-I" + os.path.join(FIRMWARE, "lib", "resrange"),
         "-I" + os.path.join(FIRMWARE, "lib", "fdc2214"),
         str(source),
         os.path.join(FIRMWARE, "lib", "lm75a", "lm75a.cpp"),
-        os.path.join(FIRMWARE, "lib", "mcp3426", "mcp3426.cpp"),
         os.path.join(FIRMWARE, "lib", "fdc2214", "fdc2214.cpp"),
         "-DCONFIG_IDF_TARGET_ESP32S3=1", "-DFDC2214_USE_EXTERNAL_CLKIN=1", "-o", external_exe,
     ], check=True)

@@ -69,7 +69,13 @@ extern uint32_t g_millis;
 inline uint32_t millis() { return g_millis; }
 inline void delay(uint32_t ms) { g_millis += ms; }
 inline void pinMode(int, int) {}
-inline void digitalWrite(int, int) {}
+// Last level written per GPIO (the resistive board's range pins) and a fake ADC the harness provides.
+inline int g_pin_level[64] = {};
+inline void digitalWrite(int pin, int level) { if (pin >= 0 && pin < 64) g_pin_level[pin] = level; }
+#define ADC_11db 3
+inline void analogSetPinAttenuation(int, int) {}
+inline uint32_t (*g_analog_mv)(int pin) = nullptr;
+inline uint32_t analogReadMilliVolts(int pin) { return g_analog_mv ? g_analog_mv(pin) : 0; }
 inline float temperatureRead() { return 41.25f; }   // ESP32 on-die sensor
 // Status LED (core esp32-hal-rgb-led.h): every colour the firmware writes, with the time, for the host check.
 struct LedWrite { uint32_t ms; uint8_t r, g, b; };
