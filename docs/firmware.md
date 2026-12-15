@@ -1,7 +1,7 @@
 # ICE-SENSE firmware: how it works
 
 A self-contained overview of the ESP32-S3 firmware in `firmware/`: what it does, where each part lives, and how the
-pieces run together. Written for firmware version 0.12.2 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
+pieces run together. Written for firmware version 0.12.3 (`FW_VERSION` in `config.h`), detection algorithm 0.2.
 The flowcharts are Mermaid: they render on GitHub and in VS Code with a Mermaid preview extension.
 
 ## 1. What it does, in one paragraph
@@ -406,9 +406,9 @@ messages wait in RAM while offline.
 
 ### Outputs on the board
 
-- **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; no driver on the
-  current PCB, planned GPIO17) and capacitive PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; planned GPIO18). Both pins
-  are -1 (not defined yet): the pin is never touched, the page says "not fitted". Each: on at ≤ 5 °C, off at ≥ 8 °C,
+- **Heaters**: main PCB heater (`PIN_HEATER_MAIN`, thermostat on the main-PCB LM75A; GPIO17) and capacitive
+  PCB heater (`PIN_HEATER_CAP`, thermostat on the sensor-board LM75A; GPIO18), both active low (HIGH = off; setup()
+  writes HIGH before `pinMode(OUTPUT)`, a driver pull-up covers reset/boot), 48 W each (estimate). Each: on at ≤ 5 °C, off at ≥ 8 °C,
   minimum 30 s on and 30 s off, at most 15 min on then 5 min cooldown, always off at ≥ 35 °C or when its last good
   reading is older than 5 s (`HEATER_MAIN_*` / `HEATER_CAP_*`, placeholders). Each counts its exact on-time since boot
   (`heaterApply()` adds `now - last switch` while on). Energy = on-time × `HEATER_*_POWER_W` (W while on; the build

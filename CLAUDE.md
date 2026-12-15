@@ -7,8 +7,10 @@
 - All GPIOs and connector pinouts are in one block in `firmware/include/config.h`. Change pins only there; README and
   `docs/architecture.md` mirror it.
 - The main PCB has NO heater driver/path (user, 2026-12-15: the old "GPIO36 -> BS107 -> 120 ohm" reading of the schematic
-  was wrong; never bring it back, the user does not want GPIO36). Both heater pins are -1; planned (user wants the DevKit
-  left header): GPIO17 main, GPIO18 capacitive, each driver with a gate pull-down. Heater powers both 0 = unknown.
+  was wrong; never bring it back, the user does not want GPIO36). Heaters on the DevKit left header (user, 2026-12-15): GPIO17 main,
+  GPIO18 capacitive, ACTIVE LOW (user: HIGH = off). setup() writes the off level BEFORE pinMode(OUTPUT) (an output
+  starts LOW = on); host check stub records `levelAtOutput` and fails on an on-glitch. Driver needs a pull-up.
+  Powers `HEATER_*_POWER_W` 48 W each (user: "around 24 V and 2 A", my reading = per heater, not measured).
   `config.h` keeps a generic `#error` for a heater pin on GPIO33-37 (octal PSRAM) with `BOARD_HAS_PSRAM`.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.
@@ -370,7 +372,7 @@
 ## Two heaters, output state + heater on-time and energy (feat/dual-heater, fw 0.11.0, 2026-12-14)
 - Main PCB heater `PIN_HEATER_MAIN` (thermostat on the main-board LM75A, Wire, `temp_c`) and capacitive PCB heater
   `PIN_HEATER_CAP` (sensor-board LM75A, Wire1, `cap_temp_c`), each with `HEATER_MAIN_*` / `HEATER_CAP_*` limits (shared
-  min on/off, max on, cooldown). Both pins and `PIN_RELAY` are -1 = "not defined yet" (user): never pinMode/digitalWrite,
+  min on/off, max on, cooldown). Heaters on 17/18 (fw 0.12.3); `PIN_RELAY` -1 = "not defined yet": a -1 pin is never pinMode/digitalWrite,
   409 in the output test, empty/null data columns. Pins are `#ifndef`, so `-DPIN_HEATER_MAIN=17` works; `#error` if the
   two are equal. `TEMP_SOURCE_HEATER` is gone.
 - main.cpp: table `HEATER_DEF[HEATERS]` (key "heater"/"cap_heater", names, pin, level, limits), `heater[]`, `heat[]`
@@ -403,7 +405,7 @@
 - Simulator reports both heaters fitted (no thermostat model: on only when forced; power 0.25 / 0.5 W, fake test values);
   `send_sample.py` fakes on-times and sends the same powers.
 - Host check: `.harness1` builds with `-DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5` (checks
-  per-pin levels, independence, exact on-time vs uptime, energy in state, powers in batches); `.harness0` keeps the shipped -1 pins (no GPIO but FDC SD touched, 409, empty columns). Stub
+  per-pin levels, independence, exact on-time vs uptime, energy in state, powers in batches); `.harness0` builds with `-DPIN_HEATER_MAIN=-1 -DPIN_HEATER_CAP=-1` (no GPIO but FDC SD touched, 409, empty columns); `.harness2` runs the shipped 17/18. Stub
   `g_pins[49]` records pinMode/digitalWrite, `g_cap_temperature_c` drives the Wire1 LM75A (NAN = follow `g_temperature_c`).
 - Not done: MQTT has no heater/relay/energy fields; real heater powers not measured (cap heater unknown).
 

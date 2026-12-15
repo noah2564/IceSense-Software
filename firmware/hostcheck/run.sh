@@ -19,11 +19,11 @@ build() {   # build <output> <extra -D flags...>
     ../lib/fdc2214/fdc2214.cpp ../lib/datalog/datalog.cpp ../lib/statusled/statusled.cpp ../lib/serverlink/serverlink.cpp ../lib/rawcapture/rawcapture.cpp -o "$out"
 }
 pids=()
-# .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked; .harness0 keeps
-# config.h's pins (-1: no heater, no relay fitted) and checks that by itself.
+# .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked (config.h's
+# 17/18, active-low, with fake powers); .harness0 builds with no heater and no relay fitted (-1) and checks that by itself.
 # The frost/defrost scenario and check_out.py are timed in 2 s windows, so these two keep the former window.
 build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
-build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 -DDEFAULT_WINDOW_S=2 & pids+=($!)
+build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=-1 -DPIN_HEATER_CAP=-1 & pids+=($!)
 # data-server defaults (and the real 5 s default window, old NVS "winms" ignored) from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \
   '-DSERVER_URL="https://data.example.com/icesense/"' '-DSERVER_TOKEN="AT-defaults0123456789abcdef"' & pids+=($!)

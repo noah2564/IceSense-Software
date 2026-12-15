@@ -5,7 +5,7 @@
 // Runtime settings (window length, detection parameters, baseline, relay, WiFi, log) are stored in NVS
 // and changed from the web page or by MQTT commands; the values here are only their defaults.
 
-#define FW_VERSION      "0.12.2"
+#define FW_VERSION      "0.12.3"
 
 #if defined(__has_include)
   #if __has_include(<sdkconfig.h>)
@@ -34,21 +34,22 @@
 
 // Two heaters, one per PCB, each with its own output pin and its own thermostat on that PCB's LM75A
 // (values in "Temperature and heaters" below). -1 = heater not fitted: the pin is never touched, the output test
-// refuses it and the data columns stay empty. Both are -1 until the heaters are wired (user, 2026-12-14).
-// `-D PIN_HEATER_...=<gpio>` in build_flags also works (the host check builds with 17 and 18).
-// Neither heater has a driver on the current main PCB: wire one (with a gate pull-down, so the heater stays off
-// while the ESP32 resets) and set its pin here. Planned (user, 2026-12-15): DevKit left header, GPIO17 main and
-// GPIO18 capacitive (plain GPIOs; 8..10 stay free as ADC1 inputs, 46 is a strapping pin). GPIO33..37 are wired to the octal
-// PSRAM inside N8R8 modules: a heater there would only work while PSRAM stays disabled (the build stops otherwise).
+// refuses it and the data columns stay empty. `-D PIN_HEATER_...=<gpio>` in build_flags also works.
+// The main PCB has no heater driver: both heaters are driven from the DevKit's left header (user, 2026-12-15),
+// GPIO17 main and GPIO18 capacitive (plain GPIOs; 8..10 stay free as ADC1 inputs, 46 is a strapping pin).
+// ACTIVE LOW (user): pin HIGH = heater off, LOW = on. setup() writes HIGH before making the pin an output, but the
+// pin floats from reset until then, so the driver needs a pull-UP to stay off while the ESP32 resets or boots.
+// GPIO33..37 are wired to the octal PSRAM inside N8R8 modules: a heater there would only work while PSRAM stays
+// disabled (the build stops otherwise).
 #ifndef PIN_HEATER_MAIN
-#define PIN_HEATER_MAIN    -1   // not defined yet
+#define PIN_HEATER_MAIN    17
 #endif
-#define HEATER_MAIN_ACTIVE_LEVEL HIGH
-// Capacitive PCB heater (sensor board): not defined yet.
+#define HEATER_MAIN_ACTIVE_LEVEL LOW
+// Capacitive PCB heater (sensor board)
 #ifndef PIN_HEATER_CAP
-#define PIN_HEATER_CAP     -1
+#define PIN_HEATER_CAP     18
 #endif
-#define HEATER_CAP_ACTIVE_LEVEL HIGH
+#define HEATER_CAP_ACTIVE_LEVEL LOW
 #if defined(BOARD_HAS_PSRAM) && ((PIN_HEATER_MAIN >= 33 && PIN_HEATER_MAIN <= 37) || \
                                  (PIN_HEATER_CAP >= 33 && PIN_HEATER_CAP <= 37))
   #error "a heater pin is an octal-PSRAM pin on ESP32-S3-N8R8: disable PSRAM or move the heater"
@@ -105,10 +106,10 @@
 // Power of each heater while on (W), for energy = exact on-time x power (page, data server). Set it together with
 // the pin: measured (V x I) or V^2/R of the element. The build stops if a fitted heater has no power (<= 0).
 #ifndef HEATER_MAIN_POWER_W
-#define HEATER_MAIN_POWER_W       0.0     // not known yet
+#define HEATER_MAIN_POWER_W       48.0    // ~24 V x 2 A (user, 2026-12-15; not measured)
 #endif
 #ifndef HEATER_CAP_POWER_W
-#define HEATER_CAP_POWER_W        0.0     // not known yet
+#define HEATER_CAP_POWER_W        48.0    // ~24 V x 2 A (user, 2026-12-15; not measured)
 #endif
 // Timing, the same for both heaters.
 #define HEATER_MIN_ON_MS          30000UL

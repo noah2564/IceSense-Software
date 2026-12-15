@@ -654,6 +654,9 @@ int main() {
       if (m.mode != OUTPUT || c.mode != OUTPUT || m.level != HEATER_MAIN_ACTIVE_LEVEL || c.level == HEATER_CAP_ACTIVE_LEVEL)
         { fprintf(stderr, "heater pins at 20 s: main %d/%d (want on: main PCB < 5 C), cap %d/%d (want off: board 20 C)\n",
                   m.mode, m.level, c.mode, c.level); return 1; }
+      if (m.levelAtOutput != !HEATER_MAIN_ACTIVE_LEVEL || c.levelAtOutput != !HEATER_CAP_ACTIVE_LEVEL)   // no on-glitch at boot
+        { fprintf(stderr, "heater pin made an output before its off level was written (main %d, cap %d)\n",
+                  m.levelAtOutput, c.levelAtOutput); return 1; }
 #else                                                                               // shipped config: no heater, no relay
       for (int i = 0; i < 49; i++)                            // only the FDC2214 shutdown pin and the resistive board
         if (i != PIN_FDC2214_SD && i != PIN_RES_ADC && i != PIN_RES_SIGNAL_10K && i != PIN_RES_SIGNAL_100K &&

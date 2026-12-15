@@ -3435,12 +3435,15 @@ void setup() {
   ledWrite(statusled::booting(LED_LEVEL_LOW));   // dim white until loop() runs: the firmware is starting
   delay(200);
 
+  // Off level first, then output: an ESP32 output starts LOW, which is ON for the active-low heaters.
   if (PIN_RELAY >= 0) {
+    digitalWrite(PIN_RELAY, !RELAY_ACTIVE_LEVEL);
     pinMode(PIN_RELAY, OUTPUT);
     digitalWrite(PIN_RELAY, !RELAY_ACTIVE_LEVEL);
   }
   for (int i = 0; i < HEATERS; i++) {
     if (!heaterFitted(i)) continue;
+    digitalWrite(HEATER_DEF[i].pin, !HEATER_DEF[i].activeLevel);
     pinMode(HEATER_DEF[i].pin, OUTPUT);
     digitalWrite(HEATER_DEF[i].pin, !HEATER_DEF[i].activeLevel);
   }

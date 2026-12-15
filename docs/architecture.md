@@ -33,8 +33,8 @@ polls STATUS and disables INTB because its polarity is not confirmed.
 | Resistive board | 3 / 39, 40, 41 | `PIN_RES_ADC` (Out, J6 pin 1, ADC1_CH2), `PIN_RES_SIGNAL_10K/_100K/_1M` (LOW = pull-up on) |
 | Wire1 SDA / SCL | 6 / 5 | via J1 pins 3/1: FDC2214 `0x2B` (LC-tank frequency code), LM75A `0x48` |
 | FDC2214 SD / INTB | 4 / 7 | J1 pins 8/7: active-HIGH shutdown / unused input; STATUS polling instead |
-| Main PCB heater | -1 | `PIN_HEATER_MAIN`, not defined yet (no driver on the main PCB; planned GPIO17, DevKit left header); thermostat on the main-board LM75A |
-| Capacitive PCB heater | -1 | `PIN_HEATER_CAP`, not defined yet (planned GPIO18); thermostat on the sensor-board LM75A |
+| Main PCB heater | 17 | `PIN_HEATER_MAIN`, DevKit left header (no driver on the main PCB), active low; thermostat on the main-board LM75A |
+| Capacitive PCB heater | 18 | `PIN_HEATER_CAP`, DevKit left header, active low; thermostat on the sensor-board LM75A |
 | Relay | -1 | `PIN_RELAY`, defrost-request output, not fitted |
 | J3 ADC pins 2 / 4 | 19 / 20 | Defined but intentionally unused: USB D-/D+ and ADC2 |
 | Spare J6 pin 1 | 3 | Defined but unused; J6 pin 3 is the Vin supply input |
@@ -99,9 +99,9 @@ reads fail while WiFi runs.
 - Verify whether the FDC board has its own 3.3 V regulator and pull-ups. Connector J1 supplies +5 V while the FDC2214 chip allows at most 3.6 V.
 - Verify the FDC2214 INTB polarity. Firmware polls STATUS instead of relying on INTB.
 - FDC2214 runs single-channel with fREF = 43.4 MHz (internal oscillator), but the datasheet allows at most 35 MHz there; measure the tank frequency and apply the `CLOCK_DIVIDERS` TODO in `config.h`.
-- Wire a driver for each heater (gate pull-down, so it stays off while the ESP32 resets); the main PCB has none.
+- Wire each heater driver to GPIO17/18 with a pull-up: the heaters are active low (HIGH = off), and the pins float from reset until setup().
 - Define the heater pins (`PIN_HEATER_MAIN`, `PIN_HEATER_CAP`) and `PIN_RELAY` once the boards are fixed; all are -1 now.
-- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (both unknown, 0 now).
+- Measure each heater's power and set `HEATER_MAIN_POWER_W` / `HEATER_CAP_POWER_W` (both 48 W now = ~24 V x 2 A, the user's estimate).
 - Keep J3 inputs below 3.3 V: U4 is powered from +5 V and drives the ESP32 pins directly.
 - Calibrate `deposit_pct`, `ice_pct`, and `mm_per_pct` against real FDC2214 data; existing values are placeholders.
 

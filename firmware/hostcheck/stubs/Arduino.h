@@ -69,11 +69,14 @@ extern uint32_t g_millis;
 inline uint32_t millis() { return g_millis; }
 inline void delay(uint32_t ms) { g_millis += ms; }
 // GPIOs: mode and level per pin, and how often each was written (heater / relay outputs, host check).
-struct PinStub { int mode = -1, level = -1; uint32_t writes = 0; };
+struct PinStub { int mode = -1, level = -1, levelAtOutput = -1; uint32_t writes = 0; };   // levelAtOutput: level when made an OUTPUT (-1 = never written = LOW on the chip)
 extern PinStub g_pins[49];
 // Last level written per GPIO (the resistive board's range pins) and a fake ADC the harness provides.
 inline int g_pin_level[64] = {};
-inline void pinMode(int pin, int mode) { if (pin >= 0 && pin < 49) g_pins[pin].mode = mode; else g_pins[48].writes += 1000; }
+inline void pinMode(int pin, int mode) {
+  if (pin >= 0 && pin < 49) { if (mode == OUTPUT && g_pins[pin].mode != OUTPUT) g_pins[pin].levelAtOutput = g_pins[pin].level; g_pins[pin].mode = mode; }
+  else g_pins[48].writes += 1000;
+}
 inline void digitalWrite(int pin, int v) {
   if (pin >= 0 && pin < 64) g_pin_level[pin] = v;
   if (pin >= 0 && pin < 49) { g_pins[pin].level = v; g_pins[pin].writes++; } else g_pins[48].writes += 1000;   // bad pin
