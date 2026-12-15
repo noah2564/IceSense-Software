@@ -339,7 +339,7 @@ device has none.
 
 Main routes: `GET /api/state`, `GET /api/raw`, `GET /api/history.csv`, `GET /api/log.csv`, `GET/POST /api/console`,
 `POST /api/baseline`, `/api/params`, `/api/params/defaults`, `/api/relay` (the defrost relay), `/api/manual`
-(output test, 10 min), `/api/log`, `/api/log/clear`, `/api/wifi`, `GET /api/wifi/scan`, `POST /api/time`, `/api/led`,
+(output test, 10 min), `/api/res/hold` (hold one pull-up on, 2 min), `/api/log`, `/api/log/clear`, `/api/wifi`, `GET /api/wifi/scan`, `POST /api/time`, `/api/led`,
 `/api/led/identify`, `/api/restart`, `GET/POST /api/server`, `POST /api/server/test`, `GET /api/phone-relay`,
 `POST /api/phone-relay/ack`, `GET/POST /api/rawcap` (start / stop / delete), `GET /api/rawcap/download?session=`.
 Full field list: `docs/architecture.md` ("HTTP API").

@@ -175,7 +175,9 @@ details.help p{margin:8px 0 2px}
   <div class="head"><h2>Raw sensor readings</h2><span class="hr"><span class="mut" id="rawInfo">&ndash;</span><button id="bRawPause">Pause</button></span></div>
   <div class="mut" style="margin-top:4px">The latest single sample from every sensor, as read: not averaged, no baseline, no detection. Refreshed twice a second.</div>
   <table class="raw"><thead><tr><th>Sensor</th><th>Reading</th><th>Status</th></tr></thead><tbody id="rawBody"></tbody></table>
-  <details class="help"><summary>How to read this</summary>When a read fails, the error is shown and the last good values are greyed out. Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h.</details>
+  <div class="out"><b>Hold one pull-up on</b><span class="seg" id="holdSeg"><button data-hold="off">Off</button><button data-hold="10k">10k</button><button data-hold="100k">100k</button><button data-hold="1m">1M</button></span><span class="mut" id="holdInfo">&ndash;</span></div>
+  <div class="msg" id="holdMsg"></div>
+  <details class="help"><summary>How to read this</summary>When a read fails, the error is shown and the last good values are greyed out. Capacitance: <i>tank</i> is the whole L-C tank capacitance from the frequency (L and fixed C from config.h), <i>sensor</i> is that minus the fixed tank capacitor. Resistance: ADC voltage, converted to ohms with the divider model from config.h. <i>0 V on every range</i> means the sensor is below ~150 &Omega; <b>or</b> the board gives no signal (no +3V3, MCP6002 unpowered, Out not on the ADC pin): the device cannot tell these apart. <b>Hold one pull-up on</b> keeps that pull-up switched on (normally only ~40 ms every 2 s) so Sens and Out can be measured with a meter; normal readings pause and it switches off by itself after 2 minutes.</details>
 </section>
 
 <section class="card">
@@ -948,9 +950,13 @@ function renderRaw(r){
       if(k==="amplitude_warning"){if(v)kv.append(el("span",null,"amplitude"),el("b","warn","warning (1.2-1.8 Vpk)"));continue;}
       if(!RAW_FMT[k])continue;
       if(k==="status"&&v!=null){const s=fdcStatus(v);kv.append(el("span",null,"STATUS"),el("b",s.cls,s.text));continue;}
-      kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":RAW_FMT[k][1](v)));
+      // at a rail the value is only the measurable limit
+      const lim=k==="ohm"&&v!=null?(x.values.short?"< ":x.values.open?"> ":""):"";
+      kv.append(el("span",null,RAW_FMT[k][0]),el("b",null,v==null?"–":lim+RAW_FMT[k][1](v)));
     }
-    const flags=["open","short"].filter(k=>x.values[k]).map(k=>k+" circuit");
+    const flags=[];
+    if(x.values.open)flags.push("open circuit (dry, or sensor not connected)");
+    if(x.values.short)flags.push("0 V on every range: below ~150 Ω, or no signal (check +3V3 and Out)");
     if(flags.length)kv.append(el("span",null,"note"),el("b","warn",flags.join(", ")));
     const c2=el("td");c2.append(kv);
     const c3=el("td");
@@ -960,9 +966,24 @@ function renderRaw(r){
     tr.append(c1,c2,c3);return tr;
   }));
 }
+// resistive board hold test: POST /api/res/hold, state from /api/raw (res values.hold)
+function renderHold(r){
+  const x=r.sensors.find(s=>s.id==="res"),h=x&&x.values.hold,on=h?h.range:"off";
+  const off=!x||(!x.ok&&/^not configured/.test(x.error||""));
+  document.querySelectorAll("#holdSeg button").forEach(b=>{b.className=b.dataset.hold===on?"on":"";b.disabled=off;});
+  $("holdInfo").textContent=off?"resistive board pins not set":!h?"off: normal readings every "+(x.values.interval_ms/1000)+" s"
+    :`${ohms(h.pullup_ohm)} on: ${h.volts==null?"–":h.volts.toFixed(3)+" V"} = ${h.ohm==null?"at a rail":ohms(h.ohm)} · off in ${hms(h.left_ms/1000)}`;
+}
+document.querySelectorAll("#holdSeg button").forEach(b=>b.onclick=async()=>{
+  const k=b.dataset.hold;
+  try{await api("/api/res/hold",{range:k});
+    say("holdMsg",k==="off"?"Hold test stopped.":b.textContent+" pull-up held on for 2 minutes: measure Sens and Out (to GND) with a meter.");
+    setTimeout(pollRaw,200);
+  }catch(e){say("holdMsg",e.message,true);}
+});
 async function pollRaw(){
   if(rawPaused||rawBusy||tab!=="diag")return;rawBusy=true;
-  try{renderRaw(await api("/api/raw"));}catch(e){$("rawInfo").textContent="no connection";}
+  try{const r=await api("/api/raw");renderRaw(r);renderHold(r);}catch(e){$("rawInfo").textContent="no connection";}
   rawBusy=false;
 }
 // ---- raw data capture: GET/POST /api/rawcap, every 2 s while Diagnostics is open

@@ -12,7 +12,7 @@ build() {   # build <output> <extra -D flags...>
   local out=$1; shift
   g++ -std=c++17 -O1 -Wall -Wextra -Wno-unused-parameter \
     -DARDUINOJSON_USE_LONG_LONG=1 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DCONFIG_IDF_TARGET_ESP32S3=1 \
-    -DRES_SETTLE_MS=0 "$@" \
+    -DRES_SETTLE_MS=0 -DRES_TEST_MS=3000 "$@" \
     -Istubs -I.deps/ArduinoJson-$AJ/src -I../src -I../include -I../lib/icedetect \
     -I../lib/lm75a -I../lib/resrange -I../lib/fdc2214 -I../lib/heater -I../lib/datalog -I../lib/lfsguard -I../lib/console -I../lib/statusled -I../lib/serverlink -I../lib/rawcapture \
     harness.cpp ../lib/icedetect/icedetect.cpp ../lib/lm75a/lm75a.cpp \

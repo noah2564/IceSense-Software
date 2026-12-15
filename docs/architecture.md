@@ -124,7 +124,11 @@ partial; `ssid:""` forgets the network, `pass` may be omitted to keep it for the
 byte position `pos`, at most 3 kB per reply: `start`, `from`, `next`, `more`, `text`, `save`, `boot`, `files`),
 `POST /api/console {"save":bool}`, `GET /api/console/file?boot=N`, `POST /api/console/clear`,
 `POST /api/manual {"output":"heater"|"cap_heater"|"relay","mode":"auto"|"on"|"off"}` (Output test: RAM only, automatic
-again after `MANUAL_OUTPUT_MS`; 409 for an output whose pin is < 0, 400 for anything else wrong), `POST /api/restart`
+again after `MANUAL_OUTPUT_MS`; 409 for an output whose pin is < 0, 400 for anything else wrong),
+`POST /api/res/hold {"range":"10k"|"100k"|"1m"|"off"}` (Diagnostics hold test: that pull-up stays on, read every tick,
+normal resistance readings paused, off by itself after `RES_TEST_MS` 2 min; RAM only; 409 when `PIN_RES_*` = -1;
+reply `{"hold":"10k","for_ms":120000}` or `{"hold":null}`; `/api/raw` res `values.hold` = `range`, `pullup_ohm`,
+`volts`, `ohm` (null at a rail), `left_ms` while it runs), `POST /api/restart`
 (`{"restarting":true}`, restarts 1.5 s later; sessions are lost), `POST /api/led {"mode":"on"|"auto"|"off",
 "brightness":"low"|"high"}` (status LED setting, either or both, NVS `led_mode`/`led_bri`), `POST /api/led/identify`
 (rainbow for 10 s), `GET /api/server` (data-server settings + `status`; the token only as `token_set`), `POST /api/server`

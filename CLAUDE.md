@@ -60,6 +60,14 @@
   overlapping lines stay visible). Simulator rounds each range to 1 mV, like the ADC.
 - Host check: `run.sh` uses config.h's pins (3, 39/40/41) and sets `RES_SETTLE_MS=0` (the stub `delay()` advances the fake clock
   and broke the exact upload back-off checks); Arduino.h stub keeps `g_pin_level[]`, harness `fakeResAdc()` = divider.
+- "short" (`/api/raw` `short`, MQTT `short_circuit`, keys unchanged) = 10k at <= 0.05 V = 0 V on every range: a real
+  < 150 ohm sensor and no board signal (no +3V3, MCP6002 off, Out unwired) look identical, so the page/health line say
+  "0 V on every range ..." and the value shows as "< 154 ohm" (open: "> 12.2 Mohm"). Seen on the board 2026-12-15.
+- Hold test (feat/res-hold-test, user asked): Diagnostics "Hold one pull-up on" -> `POST /api/res/hold`, `resTest`
+  (sensorMux), sensor task reads that pull-up every tick, normal readings paused, auto-off `RES_TEST_MS` (2 min).
+  `resPin` = pull-up on now (3 none); `resRange` = chosen range only (resSelect used to overwrite it, so
+  `switches` counted every reading not on 1M). Host check: events 81-86, run.sh `-DRES_TEST_MS=3000` (pause <
+  RES_HOLD_MS), hold ticks excluded from the duty check, fails if switches > measurements/4. Simulator mirrors it.
 - Open: wire it, measure +3V3 (`RES_VDD_V`) and `RES_OFFSET_V` with known resistors.
 
 ## Data log (feat/device-logging)
@@ -239,7 +247,7 @@
 - Low heap: `heapCheck()` restarts after `WDT_LOW_HEAP_MS` below `WDT_MIN_FREE_HEAP` (20 kB; check against the
   real free heap on the board, ~180 kB in the host stub).
 - Host stubs: `stubs/esp_task_wdt.h` records init/add/reset (`g_wdt`), `g_reset_reason` and `ESP.freeHeap` are settable;
-  harness `did[]` (one flag per `at()` event) is 96 long, grow it when adding events past index 95; check for a free index (66-78 raw capture, 79-80 dual heater).
+  harness `did[]` (one flag per `at()` event) is 96 long, grow it when adding events past index 95; check for a free index (66-78 raw capture, 79-80 dual heater, 81-86 res hold test).
 
 ## Data server (server/, on main since 2026-12-13)
 - Merged into main by the user (cd38369); no longer a separate branch. `server/` (PHP app), `schema/upload.schema.json`,

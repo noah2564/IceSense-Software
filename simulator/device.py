@@ -20,6 +20,7 @@ HTTP API (identical on the firmware):
     POST /api/params            set (partial) detection parameters
     POST /api/params/defaults   restore defaults
     POST /api/relay {"enabled"} enable / disable the defrost-request relay output
+    POST /api/res/hold {"range"}       resistive board test: hold 10k|100k|1m pull-up on (2 min), or off
     POST /api/manual {"output", "mode"}  output test: relay|heater|cap_heater forced on|off, or auto (ends after 10 min)
     POST /api/restart           restart the device (simulator: only logged)
     GET  /api/log.csv           on-device data log (firmware: LittleFS, survives power cycles)
@@ -149,6 +150,8 @@ CSV_FORMATS = {"uptime_s": "{:.1f}", "thickness_mm": "{:.3f}", "cap_delta_pct": 
 # uses the one whose reading is closest to Vcc/2. The ADC reads whole millivolts, so a range far from its best
 # span resolves the value coarsely, as on the board.
 RES_PULLUPS = (10e3, 100e3, 1e6)
+RES_RANGE_KEYS = ("10k", "100k", "1m")
+RES_TEST_S = 120   # config.h RES_TEST_MS: the hold test ends by itself
 RES_VDD_V, RES_OPEN_V, RES_SHORT_V = 3.3, 3.05, 0.05
 RES_MEASURE_INTERVAL_MS = 2000   # sensor powered only while measured
 RES_SCAN_KEYS = ("res_10k_log10", "res_100k_log10", "res_1m_log10")
@@ -181,6 +184,7 @@ class VirtualDevice:
         self.baseline_counts = None
         self.relay_enabled = False
         self.manual = {"relay": None, "heater": None, "cap_heater": None}   # (mode, until uptime_s); RAM only
+        self.res_hold = None   # Diagnostics hold test: (range key, until t) or None
         self.heater_on_ms = dict.fromkeys(HEATERS, 0)   # total on-time since boot (firmware HeaterNow.onMs)
         self._heater_was_on = dict.fromkeys(HEATERS, False)
         self._heater_t = 0.0
@@ -433,6 +437,16 @@ class VirtualDevice:
                           for k, l in zip(("ohm_10k", "ohm_100k", "ohm_1m"), logs)},
                        "open": False, "short": False, "switches": 0, "on_ms": 40,
                        "interval_ms": RES_MEASURE_INTERVAL_MS}
+            if self.res_hold and self.t >= self.res_hold[1]:
+                self.res_hold = None
+                self.con_print("[res] pull-up hold test ended: sensor unpowered, normal readings again\n")
+            if self.res_hold:   # firmware: values.hold while one pull-up is held on
+                i = RES_RANGE_KEYS.index(self.res_hold[0])
+                ohm = 10 ** w["res_log10"] if seen else 1e5
+                v = round(RES_VDD_V * ohm / (ohm + RES_PULLUPS[i]), 3)
+                res["hold"] = {"range": self.res_hold[0], "pullup_ohm": int(RES_PULLUPS[i]), "volts": v,
+                               "ohm": round(RES_PULLUPS[i] * v / (RES_VDD_V - v), 1) if RES_SHORT_V < v < RES_OPEN_V else None,
+                               "left_ms": max(0, int((self.res_hold[1] - self.t) * 1000))}
             return {"uptime_ms": int(self.t * 1000), "samples": self.seq * int(self.window_s * SAMPLE_RATE_HZ),
                     "sample_rate_hz": SAMPLE_RATE_HZ, "sensors": [
                         entry("temp_main", "Main PCB temperature", "LM75A, Wire 0x48", {"temp_c": temp}),
@@ -684,6 +698,17 @@ class VirtualDevice:
             self._heater_account()
             self.con_print(f"[out] manual {output} test: {mode}\n")
         return self.state_json()
+
+    def set_res_hold(self, body: dict) -> dict:
+        """Firmware POST /api/res/hold: {"range": "10k"|"100k"|"1m"|"off"} holds that pull-up on for RES_TEST_S."""
+        r = body.get("range")
+        if not isinstance(r, str) or r not in RES_RANGE_KEYS + ("off",):
+            raise ValueError("'range' must be 10k, 100k, 1m or off")
+        with self.lock:
+            self.res_hold = None if r == "off" else (r, self.t + RES_TEST_S)
+            if r != "off":
+                self.con_print(f"[res] pull-up hold test: {r} on for {RES_TEST_S} s, normal readings paused\n")
+        return {"hold": None} if r == "off" else {"hold": r, "for_ms": RES_TEST_S * 1000}
 
     def restart(self) -> dict:
         self.con_print("[web] restart requested from the web page (simulator: ignored)\n")
@@ -1294,6 +1319,8 @@ def make_handler(dev: VirtualDevice, password: str | None, user="service"):
                     self._json(dev.set_relay(body["enabled"]))
                 elif self.path == "/api/manual":
                     self._json(dev.set_manual(body))
+                elif self.path == "/api/res/hold":
+                    self._json(dev.set_res_hold(body))
                 elif self.path == "/api/restart":
                     self._json(dev.restart())
                 elif self.path == "/api/log":

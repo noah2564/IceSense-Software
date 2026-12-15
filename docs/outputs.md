@@ -26,8 +26,10 @@ $$\Delta C_{pct}=\left[\left(\frac{code_{base}}{code_{window}}\right)^2-1\right]
 `res-1` reports `voltage_v` (ADC, last sample of the window), `pullup_ohm` (10k / 100k / 1M chosen by the last reading:
 the one closest to 1.65 V), `resistance_ohm` (geometric mean of the window's samples) and `log10_resistance` (= the detector's
 `res_log10`). The measurable span is ~150 ohm to ~12 MOhm. `open_circuit` (most samples at or above ~12 MOhm) is
-normal and means dry, not a health fault. `short_circuit`, a reading without a usable value, or pins not configured
-(`PIN_RES_* = -1`) degrade health.
+normal and means dry, not a health fault. `short_circuit` (key kept for compatibility) means 0 V on every range: a
+sensor below ~150 ohm OR no signal from the board (no +3V3, MCP6002 unpowered, Out not on the ADC pin), which the
+firmware cannot tell apart; the page says "0 V on every range", not "short circuit". It, a reading without a usable
+value, or pins not configured (`PIN_RES_* = -1`) degrade health. Diagnostics "Hold one pull-up on" helps find which.
 
 The divider uses a nominal 3.3 V supply that must be measured and set as `RES_VDD_V`. Bring-up: check known
 resistors (1k, 47k, 470k, 4.7M) in place of the sensor and set `RES_OFFSET_V`.

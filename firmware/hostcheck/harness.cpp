@@ -167,7 +167,7 @@ static std::string consoleText(uint32_t from = 0, uint32_t* firstFrom = nullptr)
 static bool consoleHas(const char* t) { return consoleText().find(t) != std::string::npos; }
 // Resistive board: the Signal pins written LOW switch their pull-ups on; the sensor is the trace's resistance.
 // The ADC saturates at 3.1 V like the ESP32-S3 at 12 dB.
-static uint32_t resAdcCalls = 0, resMeasurements = 0, resLeftOn = 0, resTicks = 0;
+static uint32_t resAdcCalls = 0, resMeasurements = 0, resLeftOn = 0, resTicks = 0, resHoldTicks = 0;
 static uint32_t fakeResAdc(int pin) {
   if (pin != PIN_RES_ADC) return 0;
   resAdcCalls++;
@@ -181,9 +181,12 @@ static uint32_t fakeResAdc(int pin) {
 }
 // One sensor tick, checking the excitation duty cycle: the sensor must be unpowered (every Signal pin HIGH)
 // whenever the tick is over, and measured only every RES_MEASURE_INTERVAL_MS.
+// Ticks of the Diagnostics hold test (a pull-up on on purpose) are counted apart.
 static void tickSensors() {
   const uint32_t before = resAdcCalls;
+  const bool hold = resTest.range >= 0;
   sensorTick();
+  if (hold || resTest.range >= 0) { resHoldTicks++; return; }
   resTicks++;
   if (resAdcCalls != before) resMeasurements++;
   if (g_pin_level[PIN_RES_SIGNAL_10K] == LOW || g_pin_level[PIN_RES_SIGNAL_100K] == LOW || g_pin_level[PIN_RES_SIGNAL_1M] == LOW)
@@ -282,6 +285,32 @@ int main() {
   while (g_millis < 640000) {
     feed(g_millis / 1000.0);
     if (g_millis >= nextSensor) { tickSensors(); nextSensor += 1000 / SAMPLE_RATE_HZ; }
+    // Diagnostics "hold one pull-up on" test (run.sh: RES_TEST_MS 3 s, so normal readings pause < RES_HOLD_MS)
+    auto resPins = [](int a, int b, int c) {
+      return g_pin_level[PIN_RES_SIGNAL_10K] == a && g_pin_level[PIN_RES_SIGNAL_100K] == b && g_pin_level[PIN_RES_SIGNAL_1M] == c;
+    };
+    if (at(150, 81)) {
+      http("POST", "/api/res/hold", R"({"range":"2k"})");
+      if (web.code != 400) { fprintf(stderr, "res hold: bad range not refused (%d)\n", web.code); return 1; }
+      http("POST", "/api/res/hold", R"({"range":"10k"})");
+      if (web.code != 200 || !consoleHas("[res] pull-up hold test: 10k on")) { fprintf(stderr, "res hold: 10k refused\n"); return 1; }
+    }
+    if (at(151, 82)) {
+      http("GET", "/api/raw");
+      if (!resPins(LOW, HIGH, HIGH) || web.out.find(R"("hold":{"range":"10k","pullup_ohm":10000,"volts":)") == std::string::npos) {
+        fprintf(stderr, "res hold: 10k not held on or not in /api/raw: %s\n", web.out.c_str()); return 1;
+      }
+      http("POST", "/api/res/hold", R"({"range":"1m"})");               // another range: restarts the timer
+    }
+    if (at(152, 83) && !resPins(HIGH, HIGH, LOW)) { fprintf(stderr, "res hold: 1M not the only pull-up on\n"); return 1; }
+    if (at(157, 84)) {                                                  // ended by itself (154 s)
+      http("GET", "/api/raw");
+      if (!resPins(HIGH, HIGH, HIGH) || !consoleHas("[res] pull-up hold test ended") ||
+          web.out.find(R"("hold")") != std::string::npos) { fprintf(stderr, "res hold: did not end by itself\n"); return 1; }
+      http("POST", "/api/res/hold", R"({"range":"100k"})");
+    }
+    if (at(158, 85)) http("POST", "/api/res/hold", R"({"range":"off"})");
+    if (at(159, 86) && !resPins(HIGH, HIGH, HIGH)) { fprintf(stderr, "res hold: off did not switch it off\n"); return 1; }
 #if SERVER_UPLOAD_ENABLED
     if (g_millis >= nextSrv) { srvStep(g_millis); nextSrv += 200; }   // the upload task: every 200 ms
     if (at(3, 50)) {                                                    // Settings > Data server
@@ -808,7 +837,13 @@ int main() {
     return 1;
   }
   fclose(httpLog);
-  fprintf(stderr, "[hc] resistance duty: ticks=%u measurements=%u left_on=%u\n", resTicks, resMeasurements, resLeftOn);
+  fprintf(stderr, "[hc] resistance duty: ticks=%u measurements=%u left_on=%u hold_ticks=%u switches=%u\n", resTicks, resMeasurements, resLeftOn, resHoldTicks, (unsigned)resSwitches);
+  // range switches = changes of the chosen range between measurements (it once counted every reading not on 1M)
+  if (!resHoldTicks || resSwitches * 4 > resMeasurements) {
+    fprintf(stderr, "resistance: %u hold-test ticks, %u range switches in %u measurements\n", resHoldTicks,
+            (unsigned)resSwitches, resMeasurements);
+    return 1;
+  }
 #if SERVER_UPLOAD_ENABLED
   FILE* up = fopen("upload.jsonl", "w");                               // every request to the fake server
   for (const HttpReq& r : g_http.log) {

@@ -133,7 +133,14 @@ static const bool RES_WIRED = PIN_RES_ADC >= 0 && PIN_RES_SIGNAL_10K >= 0 && PIN
 static const resrange::Config RES_CFG{RES_VDD_V, RES_OFFSET_V, RES_SERIES_OHM, RES_PULLUP_OHMS, 3,
                                       RES_OPEN_V, RES_SHORT_V};
 static uint8_t resRange = 2;           // range chosen by the last measurement
-static uint32_t resSwitches = 0;       // changes of the chosen range since boot (raw tab)
+static uint8_t resPin = 3;             // pull-up switched on right now (3 = none)
+static bool resChosenYet = false;      // a measurement has chosen a range (the first choice is no switch)
+static uint32_t resSwitches = 0;       // changes of the chosen range between measurements since boot (raw tab)
+static const char* const RES_RANGE_KEY[3] = {"10k", "100k", "1m"};
+// Diagnostics hold test (POST /api/res/hold): pull-up `range` (0..2, -1 = off) stays on until untilMs.
+// Written by the web handler, read by the sensor task, both under sensorMux.
+struct ResTest { int8_t range; uint32_t untilMs; };
+static ResTest resTest{-1, 0};
 static uint32_t resOnMs = 0;           // how long the sensor was powered in the last measurement (raw tab)
 struct ResHeld { bool valid; uint32_t ms; double log10; bool open, shortCircuit; };
 static ResHeld resHeld{};              // last good measurement, reused by windows without a new one
@@ -315,6 +322,7 @@ struct RawNow {
   // *Ms = millis() of the last GOOD reading (0 = none yet); *Ok / *Err describe the latest attempt.
   uint32_t capMs; bool capOk, capAmp; uint8_t capErr; uint32_t capCode; uint16_t capStatus;
   uint32_t resMs; bool resOk, resOpen, resShort; uint8_t resErr, resRange; float resV; double resOhm, resScanOhm[3];
+  int8_t testRange; uint32_t testUntilMs; float testV;   // hold test: pull-up held on (-1 = none), its latest reading
   uint32_t tMs[2]; bool tOk[2]; float tC[2];
 };
 static RawNow rawNow{};
@@ -625,12 +633,12 @@ static void resPinsInit() {
   for (int pin : RES_SIGNAL_PIN) { digitalWrite(pin, HIGH); pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); }
   analogSetPinAttenuation(PIN_RES_ADC, ADC_11db);   // 0..~3.1 V
 }
-static void resOff() { for (int pin : RES_SIGNAL_PIN) digitalWrite(pin, HIGH); }
+static void resOff() { for (int pin : RES_SIGNAL_PIN) digitalWrite(pin, HIGH); resPin = 3; }
 // Never two pull-ups on at once: the others off first.
 static void resSelect(uint8_t range) {
   for (uint8_t i = 0; i < 3; i++) if (i != range) digitalWrite(RES_SIGNAL_PIN[i], HIGH);
   digitalWrite(RES_SIGNAL_PIN[range], LOW);
-  resRange = range;
+  resPin = range;
 }
 static void resInitLine() {
   if (!RES_WIRED) { Console.println("Resistance board (10k/100k/1M) failed: " "not configured (PIN_RES_* = -1 in config.h)"); return; }
@@ -662,9 +670,12 @@ static resrange::Reading resSample(float& volts, float scanV[3], ResErr& err) {
     v[i] = scanV[i] = resReadVolts();
   }
   const uint8_t best = resrange::bestRange(v, RES_CFG);
-  if (best != resRange) resSwitches++;
-  resRange = best < 3 ? best : resRange;
-  if (resRange != 2) {   // the 1M pull-up (last in the scan) is still on and settled
+  if (best < 3) {   // compare with the previous measurement's choice, not with the pin the scan left on
+    if (resChosenYet && best != resRange) resSwitches++;
+    resRange = best;
+    resChosenYet = true;
+  }
+  if (resPin != resRange) {   // the 1M pull-up (last in the scan) is still on and settled
     resSelect(resRange);
     if (RES_SETTLE_MS) delay(RES_SETTLE_MS);
   }
@@ -827,10 +838,27 @@ static void sensorTick() {
   if (capOk) { stCap.add(capCode); if (capAmp) reportFdcAmplitudeWarning(); }
   else { windowFdcFault = true; reportFdcFailure(fdcError); }
 
+  // Hold test from the Diagnostics tab: one pull-up stays on and is read every tick, normal readings pause.
+  xSemaphoreTake(sensorMux, portMAX_DELAY);
+  if (resTest.range >= 0 && (int32_t)(millis() - resTest.untilMs) >= 0) resTest.range = -1;
+  const int8_t testRange = RES_WIRED ? resTest.range : -1;
+  const uint32_t testUntilMs = resTest.untilMs;
+  xSemaphoreGive(sensorMux);
+  static int8_t testWas = -1;
+  float testV = NAN;
+  if (testRange >= 0) {
+    if (resPin != (uint8_t)testRange) { resSelect(testRange); if (RES_SETTLE_MS) delay(RES_SETTLE_MS); }
+    testV = resReadVolts();
+  } else if (testWas >= 0) {
+    resOff();
+    Console.println("[res] pull-up hold test ended: sensor unpowered, normal readings again");
+  }
+  testWas = testRange;
+
   // Resistance only every RES_MEASURE_INTERVAL_MS: the sensor is powered just for that measurement.
   static uint32_t lastResMs = 0;
   static bool resYet = false;
-  const bool resDue = !resYet || millis() - lastResMs >= RES_MEASURE_INTERVAL_MS;
+  const bool resDue = testRange < 0 && (!resYet || millis() - lastResMs >= RES_MEASURE_INTERVAL_MS);
   float resV = NAN, scanV[3] = {NAN, NAN, NAN};
   double scanOhm[3] = {NAN, NAN, NAN};
   ResErr resErr = RES_OK;
@@ -882,6 +910,7 @@ static void sensorTick() {
   }
   if (!isnan(resV)) { rawNow.resV = resV; rawNow.resRange = resRange; }
   if (res.valid) { rawNow.resOhm = res.ohm; rawNow.resOpen = res.open; rawNow.resShort = res.shortCircuit; rawNow.resMs = seen; }
+  rawNow.testRange = testRange; rawNow.testUntilMs = testUntilMs; rawNow.testV = testV;
   for (int i = 0; i < 2; i++) {
     if (!tempRead) continue;
     rawNow.tOk[i] = tOk[i];
@@ -1715,7 +1744,7 @@ static void processWindow(RawWindow& w) {
   if (resFault != resFaultActive) {
     resFaultActive = resFault;
     sendEvent("sensor_fault", resFault ? "warning" : "info", resFault ? "raised" : "cleared",
-              "resistive sensor short, not configured or no stable range");
+              "resistive sensor: 0 V on every range (below ~150 ohm, no supply or Out not wired), not configured or no stable range");
   }
   if (out.state != prev) {
     char m[64];
@@ -2590,6 +2619,14 @@ static void rawJson(JsonDocument& d) {
   v["switches"] = resSwitches;
   v["on_ms"] = resOnMs;
   v["interval_ms"] = RES_MEASURE_INTERVAL_MS;
+  if (r.testRange >= 0) {   // hold test running (the page shows it under the table, not as a value row)
+    JsonObject h = v["hold"].to<JsonObject>();
+    h["range"] = RES_RANGE_KEY[r.testRange];
+    setNum(h, "pullup_ohm", RES_CFG.pullupOhm[r.testRange], 0);
+    setNum(h, "volts", r.testV, 4);
+    setNum(h, "ohm", resrange::rangeOhm(r.testV, r.testRange, RES_CFG), 1);   // null at a rail
+    h["left_ms"] = (int32_t)(r.testUntilMs - now) > 0 ? r.testUntilMs - now : 0;
+  }
 }
 static void sendJson(const JsonDocument& d, int code = 200) { String s; serializeJson(d, s); web.send(code, "application/json", s); }
 static void sendState() { String s; stateJson(s); web.send(200, "application/json", s); }
@@ -2959,6 +2996,24 @@ static void setupWeb() {
     const char* err = setManual(d["output"] | "", d["mode"] | "", notFitted);
     if (err) { web.send(notFitted ? 409 : 400, "text/plain", err); return; }
     sendState();
+  });
+  // Diagnostics: {"range": "10k"|"100k"|"1m"|"off"} holds that pull-up on for RES_TEST_MS (RAM only).
+  web.on("/api/res/hold", HTTP_POST, []() {
+    if (!authed()) return;
+    JsonDocument d;
+    if (!bodyJson(d)) return;
+    const char* s = d["range"] | "";
+    int8_t range = strcmp(s, "off") ? -2 : -1;
+    for (int8_t i = 0; i < 3; i++) if (!strcmp(s, RES_RANGE_KEY[i])) range = i;
+    if (range == -2) { web.send(400, "text/plain", "'range' must be 10k, 100k, 1m or off"); return; }
+    if (!RES_WIRED) { web.send(409, "text/plain", "resistive board not configured (PIN_RES_* = -1 in config.h)"); return; }
+    xSemaphoreTake(sensorMux, portMAX_DELAY);
+    resTest = {range, millis() + RES_TEST_MS};
+    xSemaphoreGive(sensorMux);
+    if (range >= 0) Console.printf("[res] pull-up hold test: %s on for %lu s, normal readings paused\n", s, (unsigned long)(RES_TEST_MS / 1000));
+    JsonDocument o;
+    if (range >= 0) { o["hold"] = s; o["for_ms"] = RES_TEST_MS; } else o["hold"] = nullptr;
+    sendJson(o);
   });
   web.on("/api/restart", HTTP_POST, []() {
     if (!authed()) return;

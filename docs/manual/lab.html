@@ -96,7 +96,7 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
     <tr><th>Ticks</th><th></th></tr>
     <tr><td><i class="d" style="background:#22b35e"></i>1 green</td><td>No code active</td></tr>
     <tr><td><i class="d" style="background:#f2b705"></i>1 yellow</td><td>Saved WiFi not joined or MQTT down for &gt; 60 s</td></tr>
-    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some FDC reads failed, a temperature chip or resistance fault (short, not configured)</td></tr>
+    <tr><td><i class="d" style="background:#f2b705"></i>2 yellow</td><td>Some FDC reads failed, a temperature chip or resistance fault (0 V, not configured)</td></tr>
     <tr><td><i class="d" style="background:#f2b705"></i>3 yellow</td><td>Output test, log not writable, windows dropped, <code>SKIP_LOGIN</code></td></tr>
     <tr><td><i class="d" style="background:#e5322d"></i>1 red / 2 red</td><td>No capacitive samples / web page not uploaded</td></tr>
   </table>
@@ -120,8 +120,8 @@ bash firmware/hostcheck/run.sh  <span class="c"># real main.cpp</span></pre>
   <h2>HTTP API (login cookie or basic auth)</h2>
   <p><code>GET /api/state</code> &middot; <code>/api/raw</code> &middot; <code>/api/history.csv?since=</code> &middot; <code>/api/log.csv</code> &middot;
   <code>/api/console?from=</code> &middot; <code>POST /api/baseline</code> &middot; <code>/api/params</code> &middot; <code>/api/relay</code> &middot;
-  <code>/api/manual</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
-  <code>/api/led/identify</code> &middot; <code>/api/restart</code> &middot; <code>/api/server[/test|/defaults]</code> &middot;
+  <code>/api/manual</code> &middot; <code>/api/res/hold</code> &middot; <code>/api/log</code> &middot; <code>/api/wifi</code> &middot; <code>/api/time</code> &middot; <code>/api/led</code> &middot;
+  <code>/api/led/identify</code> &middot; <code>/api/restart</code> &middot; <code>/api/server[/*]</code> &middot;
   <code>/api/phone-relay[/ack]</code> &middot; <code>/api/rawcap[/download]</code>. Details: <code>docs/architecture.md</code>. MQTT (1.2.0): off in <code>secrets.h</code>.</p>
 
   <div class="box warn"><b>Open items:</b> thresholds and thickness are placeholders until calibrated on the real evaporator;

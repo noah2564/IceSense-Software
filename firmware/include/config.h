@@ -192,6 +192,11 @@
 // -> ~2 % duty at one measurement per 2 s (was 100 %).
 #define RES_MEASURE_INTERVAL_MS 2000UL  // one measurement per default window; raise to measure less often
 #define RES_HOLD_MS        (3 * RES_MEASURE_INTERVAL_MS)  // a window without a new measurement reuses one this young
+// Diagnostics "hold one pull-up on" test (POST /api/res/hold): keeps one pull-up on so Sens and Out can be measured
+// with a meter; normal readings pause meanwhile. Ends by itself after this (DC on the sensor corrodes it).
+#ifndef RES_TEST_MS
+#define RES_TEST_MS        120000UL
+#endif
 #define RES_ADC_READS      16    // analogReadMilliVolts() calls averaged per sample
 #ifndef RES_SETTLE_MS
 #define RES_SETTLE_MS      10    // wait after switching a pull-up on before reading (node RC + MCP6002 + C9/C10 on Out)

@@ -95,6 +95,22 @@ def test_raw_endpoint(dev, api):
     assert {"ohm_10k", "ohm_100k", "ohm_1m"} <= set(s["res"]["values"])   # the scan: every range's reading
 
 
+def test_res_hold_test(dev, api):
+    run_windows(dev, 3)
+    assert call(api + "/api/res/hold", {"range": "2k"})[0] == 400
+    assert call(api + "/api/res/hold", {})[0] == 400
+    code, body = call(api + "/api/res/hold", {"range": "100k"})
+    assert code == 200 and json.loads(body) == {"hold": "100k", "for_ms": 120000}
+    res = {x["id"]: x for x in json.loads(call(api + "/api/raw")[1])["sensors"]}["res"]["values"]
+    h = res["hold"]
+    assert h["range"] == "100k" and h["pullup_ohm"] == 100000 and 0 < h["volts"] < 3.3 and h["left_ms"] > 0
+    assert json.loads(call(api + "/api/res/hold", {"range": "off"})[1]) == {"hold": None}
+    assert "hold" not in {x["id"]: x for x in json.loads(call(api + "/api/raw")[1])["sensors"]}["res"]["values"]
+    call(api + "/api/res/hold", {"range": "1m"})
+    run_windows(dev, int(130 / dev.window_s) + 1)             # ends by itself after 2 minutes
+    assert "hold" not in {x["id"]: x for x in json.loads(call(api + "/api/raw")[1])["sensors"]}["res"]["values"]
+
+
 def test_history_csv_columns_and_rows(dev, api):
     run_windows(dev, 10)
     code, body = call(api + "/api/history.csv")
