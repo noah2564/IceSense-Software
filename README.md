@@ -46,7 +46,8 @@ Two heaters, one output pin each, each with its own thermostat on its own LM75A 
 The heaters are on GPIO17 (main) and GPIO18 (capacitive), DevKit left header (the main PCB has no heater driver).
 They are **active low**: pin HIGH = off, LOW = on (`HEATER_*_ACTIVE_LEVEL`). The firmware writes HIGH before making the
 pin an output, but the pin floats from reset until setup() runs, so each driver needs a pull-up to stay off then.
-A pin set to `-1` (now: `PIN_RELAY`) is never touched: the page shows "not fitted", the data columns stay empty.
+**For now both heaters are held off** (`HEATER_FORCE_OFF 1` in `config.h`: pins HIGH, output test "on" refused);
+set it to 0 to let the thermostats run. A pin set to `-1` (now: `PIN_RELAY`) is never touched: the page shows "not fitted", the data columns stay empty.
 
 Each heater counts its exact on-time since boot (milliseconds, added up where the pin is switched, not sampled per log
 row). Every data-log / history row and every upload carries `heater_on_time_ms` and `cap_heater_on_time_ms`, so the

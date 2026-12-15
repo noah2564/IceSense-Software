@@ -22,7 +22,7 @@ pids=()
 # .harness1 (checked by check_out.py) has heater pins so the thermostats, pins and on-time can be checked (config.h's
 # 17/18, active-low, with fake powers); .harness0 builds with no heater and no relay fitted (-1) and checks that by itself.
 # The frost/defrost scenario and check_out.py are timed in 2 s windows, so these two keep the former window.
-build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
+build .harness1 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=17 -DPIN_HEATER_CAP=18 -DHEATER_FORCE_OFF=0 -DHEATER_MAIN_POWER_W=0.25 -DHEATER_CAP_POWER_W=0.5 & pids+=($!)
 build .harness0 -DMQTT_ENABLED=0 -DSERVER_UPLOAD_ENABLED=0 -DDEFAULT_WINDOW_S=2 -DPIN_HEATER_MAIN=-1 -DPIN_HEATER_CAP=-1 & pids+=($!)
 # data-server defaults (and the real 5 s default window, old NVS "winms" ignored) from secrets.h: upload on from boot, the page's saved settings win afterwards (short run)
 build .harness2 -DMQTT_ENABLED=1 -DSERVER_UPLOAD_ENABLED=1 -DHC_SRV_DEFAULTS -DSERVER_UPLOAD_ON=1 \
@@ -33,6 +33,7 @@ if ./.harness0 > /dev/null 2> err0.log; then echo "ok   MQTT and upload compiled
 else tail -3 err0.log; echo "FAIL build without MQTT / upload / heater pins"; exit 1; fi
 if ./.harness2 > /dev/null 2> err2.log; then echo "ok   data server settings from secrets.h: upload on from boot, page settings win, \"Use firmware defaults\" restores them"
   echo "ok   default window 5 s, old NVS winms (2 s) ignored"
+  grep -q "define HEATER_FORCE_OFF          1" ../include/config.h && echo "ok   HEATER_FORCE_OFF (config.h): both heater pins held at the off level (HIGH), output test 'on' refused (409)"
 else grep "^defaults" err2.log; echo "FAIL data server settings from secrets.h"; exit 1; fi
 ./.harness1 > out.tsv 2> err.log         # last: its http.tsv, upload.jsonl and relay.txt are the ones checked
 python3 check_out.py

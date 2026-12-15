@@ -256,6 +256,18 @@ int main() {
     if (!win5) fprintf(stderr, "defaults: window %lu ms, %lu windows in 40 s (want 5000 ms, 8)\n",
                        (unsigned long)cfg.windowMs, (unsigned long)histSeq);
     ok = ok && win5;
+#if HEATER_FORCE_OFF && PIN_HEATER_MAIN >= 0 && PIN_HEATER_CAP >= 0   // shipped config: heaters held off
+    // main PCB below 5 C from ~10 s: the thermostat would have it on; the output test may not switch it on either
+    http("POST", "/api/manual", R"({"output":"heater","mode":"on"})");
+    const bool heldOff = g_pins[PIN_HEATER_MAIN].mode == OUTPUT && g_pins[PIN_HEATER_CAP].mode == OUTPUT &&
+                         g_pins[PIN_HEATER_MAIN].level == !HEATER_MAIN_ACTIVE_LEVEL &&
+                         g_pins[PIN_HEATER_CAP].level == !HEATER_CAP_ACTIVE_LEVEL &&
+                         g_pins[PIN_HEATER_MAIN].levelAtOutput == !HEATER_MAIN_ACTIVE_LEVEL && web.code == 409 &&
+                         consoleText().find("HEATER_FORCE_OFF=1") != std::string::npos;
+    if (!heldOff) fprintf(stderr, "HEATER_FORCE_OFF: heater pins not held off (main %d, cap %d), manual on %d, or no boot line\n",
+                          g_pins[PIN_HEATER_MAIN].level, g_pins[PIN_HEATER_CAP].level, web.code);
+    ok = ok && heldOff;
+#endif
     const bool sent = !g_http.log.empty() && g_http.log[0].ms >= SERVER_INTERVAL_DEFAULT_S * 1000UL &&
                       g_http.log[0].url == "https://data.example.com/icesense/api/ingest.php" &&
                       g_http.log[0].headers["Authorization"] == std::string("Bearer ") + SERVER_TOKEN;

@@ -11,6 +11,10 @@
   GPIO18 capacitive, ACTIVE LOW (user: HIGH = off). setup() writes the off level BEFORE pinMode(OUTPUT) (an output
   starts LOW = on); host check stub records `levelAtOutput` and fails on an on-glitch. Driver needs a pull-up.
   Powers `HEATER_*_POWER_W` 48 W each (user: "around 24 V and 2 A", my reading = per heater, not measured).
+- `HEATER_FORCE_OFF` 1 in config.h (user, 2026-12-15: "heaters always off for now, pins HIGH"; on main, no branch, as
+  asked): pins stay outputs at the off level, thermostats ignored, output test "on" -> 409, boot line. Host check:
+  .harness1 builds with 0 (thermostat checks), .harness2 runs the shipped 1 and checks pins HIGH + 409. The simulator
+  does not mirror it (models normal operation). Set it to 0 when the heaters should work.
   `config.h` keeps a generic `#error` for a heater pin on GPIO33-37 (octal PSRAM) with `BOARD_HAS_PSRAM`.
 - J3 op-amp buffers drive GPIO19/20 (native USB D-/D+), so the native USB port is unusable: `ARDUINO_USB_CDC_ON_BOOT=0`,
   flash and monitor via the DevKit's UART port.

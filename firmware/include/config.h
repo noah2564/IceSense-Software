@@ -116,6 +116,11 @@
 #define HEATER_MIN_OFF_MS         30000UL
 #define HEATER_MAX_ON_MS          900000UL
 #define HEATER_COOLDOWN_MS        300000UL
+// FOR NOW (user, 2026-12-15): 1 = both heaters always OFF. Their pins are still outputs, held at the off level (HIGH,
+// active low), the thermostats never switch them on and the output test refuses "on" (409). 0 = normal thermostats.
+#ifndef HEATER_FORCE_OFF
+#define HEATER_FORCE_OFF          1
+#endif
 #define HEATER_SENSOR_TIMEOUT_MS  5000UL   // no good reading of its own LM75A for this long -> that heater off
 
 // Manual output test (web page, Diagnostics tab): forces a heater or the relay on or off. RAM only, never saved:

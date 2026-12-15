@@ -773,6 +773,7 @@ static bool heaterApply(int i, uint32_t now) {
   bool on = heater[i].update(now, valid, valid ? h.tempC : NAN);   // keeps running during a manual test
   const bool ended = manualEnded(heaterMan[i], now);
   if (heaterMan[i].mode) on = heaterMan[i].mode > 0 && valid && h.tempC < d.hardMaxC;
+  if (HEATER_FORCE_OFF) on = false;                                  // config.h: heaters held off for now
   if (d.pin < 0) { h.on = false; return ended; }                  // not fitted: never touch a pin
   if (h.on) h.onMs += now - h.appliedMs;                           // on since the previous call
   h.appliedMs = now;
@@ -1008,6 +1009,10 @@ static const char* setManual(const char* output, const char* mode, bool& notFitt
   if (!relay && hi < 0) return "'output' must be relay, heater or cap_heater";
   notFitted = relay ? PIN_RELAY < 0 : !heaterFitted(hi);
   if (notFitted) return relay ? "no relay output on this board (PIN_RELAY in config.h)" : HEATER_DEF[hi].notFitted;
+  if (!relay && HEATER_FORCE_OFF && m > 0) {
+    notFitted = true;                                                  // 409 like a missing output
+    return "heaters are held off in this firmware (HEATER_FORCE_OFF in config.h)";
+  }
   const ManualOut set{m, (uint32_t)(millis() + MANUAL_OUTPUT_MS)};
   if (relay) {
     relayMan = set;
@@ -3467,6 +3472,8 @@ void setup() {
                      i == HEAT_MAIN ? "main PCB" : "sensor board", HEATER_DEF[i].enabled ? "" : " (disabled in config.h)");
     else Console.printf("Output: %s not fitted (%s -1)\n", HEATER_DEF[i].name, HEATER_DEF[i].pinName);
   }
+  if (HEATER_FORCE_OFF && (heaterFitted(HEAT_MAIN) || heaterFitted(HEAT_CAP)))
+    Console.println("[out] HEATER_FORCE_OFF=1: both heaters held off (pins at the off level), thermostats not used");
   if (PIN_RELAY >= 0) Console.printf("Output: relay on GPIO%d\n", PIN_RELAY);
   else Console.println("Output: relay not fitted (PIN_RELAY -1)");
   if (!strcmp(UI_PASS, "change-me-now")) Console.println("WARNING: default UI password, change it in secrets.h");
