@@ -188,7 +188,7 @@
         $('t-res').textContent = l && l.res_log10 != null ? fmtOhm(Math.pow(10, l.res_log10)) : '–';
         const rr = l ? RES_SERIES.find((x) => x.ohm === l.res_pullup_ohm) : null;   // pull-up in use, in its line colour
         const rs = $('t-res-range');
-        rs.textContent = rr ? rr.label + ' pull-up' : '';
+        rs.textContent = rr ? rr.label : '';
         rs.style.color = rr ? css(rr.color) : '';
         $('t-temp').textContent = l && num(l.temp_c, 1) !== null ? num(l.temp_c, 1) + ' °C' : '–';
         $('t-captemp').textContent = l && num(l.cap_temp_c, 1) !== null ? num(l.cap_temp_c, 1) + ' °C' : '–';
@@ -456,7 +456,7 @@
 
         const rl = $('res-legend');
         rl.textContent = '';
-        [['chosen', '--res-band', 'sw band'], ...RES_SERIES.map((x) => [x.label + ' pull-up', x.color, 'sw line'])]
+        [['chosen', '--res-band', 'sw band'], ...RES_SERIES.map((x) => [x.label, x.color, 'sw line'])]
             .forEach(([label, v, cls]) => {
                 const item = el('span');
                 const sw = el('span', null, cls);

@@ -916,7 +916,7 @@ function showVals(cap,res,pull,temp,capT){
   $("cap").textContent=fmt(cap,1);
   $("res").textContent=fmt(res,2);
   const rr=RES_RANGES.find(x=>x[0]===pull),rg=$("resRange");   // pull-up in use, in its chart colour
-  rg.textContent=rr?"· "+rr[1]+" pull-up":"";rg.style.color=rr?"var("+rr[2]+")":"";
+  rg.textContent=rr?"· "+rr[1]:"";rg.style.color=rr?"var("+rr[2]+")":"";
   $("temp").textContent=fmt(temp,1);
   $("capT").textContent=fmt(capT,1);
 }
