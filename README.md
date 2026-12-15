@@ -162,7 +162,7 @@ a Signal pin LOW switches that pull-up ON. An MCP6002 follower drives Sens into 
 It then picks the one whose voltage is closest to 1.65 V (best resolution; the choice changes at 31.6 k and 316 k)
 and averages `RES_FINAL_READS` more reads on it: that is the value used. To spare the plating (DC corrodes it in a
 moist environment) the sensor is powered only during this: one reading every 2 s (`RES_MEASURE_INTERVAL_MS`),
-~35-45 ms on, all pull-ups off in between. The window value is the mean of log10 R. The page's resistance chart
+~85-115 ms on, all pull-ups off in between. The window value is the mean of log10 R. The page's resistance chart
 shows the chosen value as a grey band with the three range lines over it. The
 range is about 150 ohm to 12 MOhm (the ESP32 ADC saturates near 3.1 V). Above that is "open" (dry, not a fault).
 The four pins are placeholders (-1) until the wiring is decided; until then resistance reports "not configured".

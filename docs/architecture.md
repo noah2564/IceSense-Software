@@ -62,7 +62,7 @@ $$V = V_{cc}\,\frac{R_s}{R_s+R_{pullup}} \quad\Rightarrow\quad R_s = R_{pullup}\
 
 Each reading (`resSample()`, every `RES_MEASURE_INTERVAL_MS` = 2 s) is:
 
-1. **Scan:** 10k, 100k, 1M in turn: on, `RES_SETTLE_MS` (10 ms), read (16 averaged `analogReadMilliVolts`). Each
+1. **Scan:** 10k, 100k, 1M in turn: on, `RES_SETTLE_MS` (25 ms), read (16 averaged `analogReadMilliVolts`). Each
    range's value (`resrange::rangeOhm`, blank when its reading is at a rail: <= `RES_SHORT_V` or >= `RES_OPEN_V`)
    goes to the chart history (`res_10k_log10`, `res_100k_log10`, `res_1m_log10`) and `/api/raw` (`ohm_10k`...).
 2. **Choose** (`resrange::bestRange`): the range whose reading is closest to Vcc/2, where the divider resolves
@@ -74,7 +74,7 @@ Each reading (`resSample()`, every `RES_MEASURE_INTERVAL_MS` = 2 s) is:
    reads averaged -> `res_log10`, the value detection, the log, the server and MQTT use.
 4. All pull-ups off.
 
-The sensor is powered only during a reading: DC through a wet sensor corrodes the plating. ~35-45 ms on per 2 s,
+The sensor is powered only during a reading: DC through a wet sensor corrodes the plating. ~85-115 ms on per 2 s,
 ~2 % duty instead of 100 %. A window with no new reading (window <= interval) reuses the last one while it is at
 most `RES_HOLD_MS` (3 intervals) old. Current always flows the same way (sensor to GND); reversing it would need
 hardware. At most one Signal is LOW at a time. A window averages log10 R (`res_log10` = geometric mean), not volts.

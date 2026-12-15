@@ -188,7 +188,7 @@
 #define RES_SHORT_V        0.05  // at/below: bottom rail, no value; on 10k = short circuit, reported as ~150 ohm
 // Excitation duty cycle: DC through a wet sensor corrodes the plating (electrolysis), so the sensor is powered only
 // while it is measured (the scan and the averaged reads), then every pull-up is off again.
-// ~35-45 ms on per measurement (3 x settle for the scan, + 1 when the best range is not the last one scanned)
+// ~85-115 ms on per measurement (3 x settle for the scan, + 1 when the best range is not the last one scanned)
 // -> ~2 % duty at one measurement per 2 s (was 100 %).
 #define RES_MEASURE_INTERVAL_MS 2000UL  // one measurement per default window; raise to measure less often
 #define RES_HOLD_MS        (3 * RES_MEASURE_INTERVAL_MS)  // a window without a new measurement reuses one this young
@@ -199,7 +199,8 @@
 #endif
 #define RES_ADC_READS      16    // analogReadMilliVolts() calls averaged per sample
 #ifndef RES_SETTLE_MS
-#define RES_SETTLE_MS      10    // wait after switching a pull-up on before reading (node RC + MCP6002 + C9/C10 on Out)
+#define RES_SETTLE_MS      25    // wait after switching a pull-up on before reading (node RC + MCP6002 + C9/C10 on Out);
+                                 // 10 ms read 0.04-0.06 V low on the board (2026-12-15 test sketch), 25 ms matched
 #endif
 
 // =====================================================================================================

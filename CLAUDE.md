@@ -43,14 +43,17 @@
   `PIN_RES_SIGNAL_10K/_100K/_1M` 39/40/41 (DevKit right header). ADC must be ADC1 (ADC2 = GPIO11..20 fails while
   WiFi runs; the right header has no free ADC1 pin). Any pin -1: boot line "not configured", `/api/raw` res error,
   health degraded, LED 2 yellow.
+- Board test 2026-12-15 (standalone sketch `~/Desktop/Development/res_pin_test`, Serial Plotter): the firmware's
+  0 V and later 3.147 V (ADC max) on every range were the hardware/sensor; the sketch read the same at those times.
+  Neither temperatureRead(), WiFi nor 16-read averaging disturbs the ADC; 10 ms settle read 0.04-0.06 V low -> 25 ms.
 - `lib/resrange` (header only, C++11, `tests/test_resrange.py` + `tests/cpp/resrange_test.cpp`). User's design
-  (2026-12-15): every reading scans all 3 pull-ups (on, `RES_SETTLE_MS` 10, read), saves them, picks the best and
+  (2026-12-15): every reading scans all 3 pull-ups (on, `RES_SETTLE_MS` 25, read), saves them, picks the best and
   averages `RES_FINAL_READS` (4) more reads on it. Best = reading closest to Vcc/2 (`bestRange`; flips at 31.6 k / 316 k =
   the curves' T1/T2; tie, e.g. all saturated when open, -> larger pull-up above Vcc/2). No hysteresis needed (nothing
   stays switched). Scan value blank at a rail (<= 0.05 V / >= 3.05 V). Open = 1M >= 3.05 V (~12 MOhm: ESP32 ADC saturates
   ~3.1 V, the curves' 100 MOhm is unreachable), short = 10k <= 0.05 V.
 - Sensor powered only during a reading (user: DC corrodes the plating in moist air): every `RES_MEASURE_INTERVAL_MS`
-  (2 s), ~35-45 ms on, then all off. Windows without a reading reuse the last one up to `RES_HOLD_MS`
+  (2 s), ~85-115 ms on, then all off. Windows without a reading reuse the last one up to `RES_HOLD_MS`
   (`ResWindow.held`). Host check asserts the pins are all HIGH after every tick and one reading per 2 s (`tickSensors()`
   in harness.cpp). Window = mean of log10 ohm. MQTT `res-1` has `pullup_ohm` (schema 1.2.0); `/api/raw` one `res`
   entry (`volts`, `pullup_ohm`, `ohm`, `ohm_10k/_100k/_1m`, `open`, `short`, `switches`, `on_ms`, `interval_ms`).
